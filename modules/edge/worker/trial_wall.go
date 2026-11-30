@@ -398,7 +398,7 @@ func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string
 // cannot say its minimal roots with /dev/shm closed: with its default roots
 // every wall reads Linux's /opt (the SDK, serialize in it), and the host's
 // /dev/shm carries bytes between walls.
-var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not report `roots --system-roots minimal` with shm=none (or shm=private), so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it) or share the host's /dev/shm: install the nova-sandbox with --system-roots minimal")
+var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not report `roots --system-roots minimal` with shm=none, so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it) or share the host's /dev/shm: install the nova-sandbox with --system-roots minimal")
 
 // sandboxProbeRetry is how long a failed probe of nova-sandbox stands
 // before the next trial wall asks again.
@@ -407,9 +407,9 @@ const sandboxProbeRetry = 10 * time.Minute
 // trialSandbox_internal is the bench's nova-sandbox minimal system roots,
 // asked (`nova-sandbox roots --system-roots minimal`: one absolute root a
 // line, then a shm=<value> line) and kept. The value must be none (Linux:
-// /dev/shm closed, SysV IPC and mqueue refused by seccomp) or private (a
-// per-wall /dev/shm); host, another, or no line refuses: the host's
-// /dev/shm would carry bytes between walls. A failed answer is
+// /dev/shm closed, SysV IPC and mqueue refused by seccomp), the one value
+// nova-sandbox's minimal mode reports; any other (host, private), or no
+// line, refuses: a value no implementation produces is no promise. A failed answer is
 // ErrNoMinimalRoots, kept sandboxProbeRetry, then asked again.
 func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, error) {
 	w.probeMu.Lock()
@@ -434,7 +434,7 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 		}
 	}
 	w.minimalRoots, w.minimalErr = roots, nil
-	if err != nil || res.ExitCode != 0 || (shm != "none" && shm != "private") || len(roots) == 0 {
+	if err != nil || res.ExitCode != 0 || shm != "none" || len(roots) == 0 {
 		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d, shm=%q, %d roots, %v)", ErrNoMinimalRoots, bin, res.ExitCode, shm, len(roots), err)
 	}
 	if ctx.Err() == nil { // a stop mid-probe is no answer

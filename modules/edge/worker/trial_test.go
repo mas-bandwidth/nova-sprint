@@ -569,8 +569,8 @@ func TestTrialRefusesWhatSystemRootsExpose(t *testing.T) {
 
 // Every trial wall passes --system-roots minimal; an ordinary one does not.
 // A bench whose nova-sandbox cannot report its minimal roots, or reports
-// shm=host or no shm line (only none, Linux's closed /dev/shm, or private
-// pass), has every trial wall refused before anything runs (the
+// shm=host, shm=private or no shm line (only none, the closed /dev/shm,
+// passes), has every trial wall refused before anything runs (the
 // answer kept, asked again after sandboxProbeRetry), while an ordinary wall
 // runs.
 func TestTrialWallMinimalSystemRoots(t *testing.T) {
@@ -583,20 +583,20 @@ func TestTrialWallMinimalSystemRoots(t *testing.T) {
 	if flags := strings.Join(sandboxFlags_internal(WallConfig{}, j, nil), " "); strings.Contains(flags, "--system-roots") {
 		t.Fatalf("reversed: an ordinary wall's flags %q", flags)
 	}
-	for _, kase := range []*trialExec_internal{{oldSandbox: true}, {sharedShm: true}, {noShmLine: true}} {
+	for _, kase := range []*trialExec_internal{{oldSandbox: true}, {sharedShm: true}, {noShmLine: true}, {privateShm: true}} {
 		dir := t.TempDir()
 		clock := time.Unix(1000, 0)
 		w := &OSReserveWall{Exec: kase, Env: noPathEnv_internal, ProbeNow: func() time.Time { return clock }, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
 		for range 2 {
 			if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); !errors.Is(err, ErrNoMinimalRoots) {
-				t.Fatalf("old %v shared %v: want ErrNoMinimalRoots, got %v", kase.oldSandbox, kase.sharedShm, err)
+				t.Fatalf("old %v host %v no line %v private %v: want ErrNoMinimalRoots, got %v", kase.oldSandbox, kase.sharedShm, kase.noShmLine, kase.privateShm, err)
 			}
 		}
 		if len(kase.cmds) != 0 || kase.probes != 1 {
 			t.Fatalf("%d wall commands ran and it was probed %d times, want none and once", len(kase.cmds), kase.probes)
 		}
 		clock = clock.Add(sandboxProbeRetry + time.Second)
-		kase.oldSandbox, kase.sharedShm, kase.noShmLine = false, false, false
+		kase.oldSandbox, kase.sharedShm, kase.noShmLine, kase.privateShm = false, false, false, false
 		if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); err != nil || kase.probes != 2 || len(kase.cmds) != 1 {
 			t.Fatalf("asked again after the retry: %v, %d probes, %d commands", err, kase.probes, len(kase.cmds))
 		}
@@ -688,6 +688,7 @@ type trialExec_internal struct {
 	oldSandbox bool // its nova-sandbox has no roots verb
 	sharedShm  bool // it reports shm=host
 	noShmLine  bool // it reports no shm= line
+	privateShm bool // it reports shm=private, which no nova-sandbox does
 	probes     int
 }
 
@@ -701,6 +702,8 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 			return edge.Result{ExitCode: 2, Stderr: "nova-sandbox: unknown verb roots"}, nil
 		case e.sharedShm:
 			return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=host\n"}, nil
+		case e.privateShm:
+			return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=private\n"}, nil
 		case e.noShmLine:
 			return edge.Result{Stdout: "/usr\n/bin\n/dev\n"}, nil
 		}
