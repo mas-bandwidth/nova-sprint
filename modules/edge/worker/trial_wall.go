@@ -361,10 +361,15 @@ func trialToolEnv_internal(env []string, jobDir string, reads []string) ([]strin
 	if coursier != "" {
 		set["COURSIER_CACHE"], set["COURSIER_MODE"] = coursier, "offline"
 	}
+	path, err := trialPath_internal(env, reads)
+	if err != nil {
+		return env, err
+	}
+	set["PATH"] = path
 	out := make([]string, 0, len(env)+len(set))
 	for _, kv := range env {
 		name, val, _ := strings.Cut(kv, "=")
-		if _, ours := set[name]; ours {
+		if _, ours := set[strings.ToUpper(name)]; ours {
 			continue
 		}
 		if name == "GOROOT" && !slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(resolvePath_internal(val), r) }) {
@@ -404,4 +409,50 @@ func (w *OSReserveWall) minimalRoots_internal(ctx context.Context) error {
 		w.minimalProbed = true
 	}
 	return w.minimalErr
+}
+
+// trialTools are the programs a trial's gates and referee run by name: each
+// that the trial wall's PATH finds must resolve (through its links) into a
+// directory the wall grants, never a distro's (/usr/bin/go) the grants do
+// not name.
+var trialTools = []string{"go", "gofmt", "zig", "odin", "java", "javac", "kotlin", "kotlinc", "scala-cli", "godot", "haxe", "haxelib"}
+
+// trialPath_internal is a trial wall's PATH: the granted directories'
+// program directories first (each read itself, its bin, a macOS JDK's
+// Contents/Home/bin and Godot.app's Contents/MacOS, those that exist), then
+// env's PATH; refused when a trial tool it finds resolves outside every
+// read (a closed toolchain falling through to a system one).
+func trialPath_internal(env, reads []string) (string, error) {
+	var dirs []string
+	for _, r := range reads {
+		for _, d := range []string{r, filepath.Join(r, "bin"), filepath.Join(r, "Contents", "Home", "bin"), filepath.Join(r, "Godot.app", "Contents", "MacOS")} {
+			if fi, err := os.Stat(d); err == nil && fi.IsDir() && !slices.Contains(dirs, d) {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	for _, kv := range env {
+		if name, val, _ := strings.Cut(kv, "="); strings.ToUpper(name) == "PATH" {
+			for _, d := range filepath.SplitList(val) {
+				if d != "" && !slices.Contains(dirs, d) {
+					dirs = append(dirs, d)
+				}
+			}
+		}
+	}
+	for _, tool := range trialTools {
+		for _, d := range dirs {
+			p := filepath.Join(d, tool)
+			fi, err := os.Stat(p)
+			if err != nil || fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
+				continue
+			}
+			real := resolvePath_internal(p)
+			if !slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(real, resolvePath_internal(r)) }) {
+				return "", fmt.Errorf("trial refused: %s on the trial wall's PATH is %s, outside the trial's toolchains: add its toolchain's own directory to --trial-read (a closed toolchain must not fall through to another)", tool, real)
+			}
+			break
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator)), nil
 }

@@ -497,7 +497,7 @@ func TestTrialWallRunsUnderTheReaper(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	fx := &trialExec_internal{}
-	w := &OSReserveWall{Exec: fx, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
+	w := &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
 	j := Job{Consumer: "c1", Row: "r1", JobDir: dir, WorktreeDir: dir}
 	if _, err := w.RunWalled(context.Background(), j, []string{"go", "build"}, nil, nil, time.Minute, 4096); err != nil {
 		t.Fatal(err)
@@ -558,7 +558,7 @@ func TestTrialWallMinimalSystemRoots(t *testing.T) {
 	}
 	dir := t.TempDir()
 	fx := &trialExec_internal{oldSandbox: true}
-	w := &OSReserveWall{Exec: fx, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
+	w := &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
 	for range 2 {
 		if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); !errors.Is(err, ErrNoMinimalRoots) {
 			t.Fatalf("an old nova-sandbox: want ErrNoMinimalRoots, got %v", err)
@@ -689,7 +689,7 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 		Trial: true, RefereeDir: refDir, ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}, TrialRead: zig}
 	fx := &trialExec_internal{}
 	w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, SDKRoots: []string{sdk}, WorkRoot: "/w/clones", MirrorRoot: "/w/mirror"}}
-	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, nil, time.Minute); err != nil {
+	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if len(fx.cmds) != 1 {
@@ -712,12 +712,12 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 		g := j
 		g.TrialRead = grant
 		w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
-		if _, err := w.RunHarness(context.Background(), g, []string{"opencode", "run"}, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "never reads") || len(fx.cmds) != 0 {
+		if _, err := w.RunHarness(context.Background(), g, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err == nil || !strings.Contains(err.Error(), "never reads") || len(fx.cmds) != 0 {
 			t.Errorf("a --trial-read of %s reaches the referee's directory: want a refusal before the wall, got %v and %d commands", grant, err, len(fx.cmds))
 		}
 	}
 	rx := &trialExec_internal{}
-	rw := &OSReserveWall{Exec: rx, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, NetDeny: true}}
+	rw := &OSReserveWall{Exec: rx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, NetDeny: true}}
 	scratch := filepath.Join(home, "referee", "c1")
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		t.Fatal(err)
@@ -789,5 +789,84 @@ func TestTrialReadAllowList(t *testing.T) {
 	}
 	if got := w.effectiveConfig_internal(Job{JobDir: "/w/jobs/c1"}).ReadPaths; !slices.Contains(got, sdk) {
 		t.Fatalf("reversed: an ordinary job's wall reads %q, want the whole SDK root", got)
+	}
+}
+
+// noPathEnv_internal is a wall's environment with a PATH that finds
+// nothing: the host's tools never decide a unit test.
+func noPathEnv_internal() []string { return []string{"PATH=/nonexistent"} }
+
+// exe_internal writes an executable file at p.
+func exe_internal(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The bench's shape on Linux: ~/sdk is a link to /opt/nova/sdk. A grant
+// through a link widens to its target, so every trial read is resolved:
+// ~/sdk, the target itself, and another link to it are the SDK root and
+// refused; ~/sdk/zig-0.17.1 is granted as its target, the toolchain alone.
+func TestTrialReadThroughTheSDKLink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	opt, home := filepath.Join(base, "opt", "nova", "sdk"), filepath.Join(base, "home", "nova")
+	for _, d := range []string{filepath.Join(opt, "zig-0.17.1"), filepath.Join(opt, "serialize-v2.1.1"), home} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sdk, other := filepath.Join(home, "sdk"), filepath.Join(home, "tools")
+	for _, l := range []string{sdk, other} {
+		if err := os.Symlink(opt, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := WallConfig{SDKRoots: []string{sdk}}
+	for _, bad := range []string{sdk, opt, other, filepath.Dir(opt), filepath.Join(sdk, "serialize-v2.1.1")} {
+		if got, err := trialReads_internal(cfg, Job{JobDir: "/w/jobs/c1", Trial: true, TrialRead: bad}); err == nil {
+			t.Errorf("--trial-read %s granted %q: it is, holds or reaches the SDK root's serialize through the link", bad, got)
+		}
+	}
+	got, err := trialReads_internal(cfg, Job{JobDir: "/w/jobs/c1", Trial: true, TrialRead: filepath.Join(sdk, "zig-0.17.1")})
+	if err != nil || !slices.Equal(got, []string{resolvePath_internal(filepath.Join(opt, "zig-0.17.1"))}) {
+		t.Fatalf("the toolchain through the link: %q %v, want its resolved directory alone", got, err)
+	}
+}
+
+// A trial wall's PATH puts the granted toolchains first, and a tool it
+// would find outside them (a distro's go, a link in the SDK's bin to a
+// toolchain not granted) refuses the run. Reversed: with the toolchain
+// granted the same PATH runs it.
+func TestTrialPathRunsOnlyGrantedTools(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	goroot, distro, sdkBin, zig := filepath.Join(base, "sdk", "go1.26.10"), filepath.Join(base, "usr", "bin"), filepath.Join(base, "sdk", "bin"), filepath.Join(base, "sdk", "zig-0.17.1")
+	exe_internal(t, filepath.Join(goroot, "bin", "go"))
+	exe_internal(t, filepath.Join(distro, "go"))
+	exe_internal(t, filepath.Join(zig, "zig"))
+	if err := os.MkdirAll(sdkBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(zig, "zig"), filepath.Join(sdkBin, "zig")); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=" + distro}
+	path, err := trialPath_internal(env, []string{goroot})
+	if err != nil || !strings.HasPrefix(path, goroot+string(os.PathListSeparator)+filepath.Join(goroot, "bin")) {
+		t.Fatalf("granted go: PATH %q %v, want the toolchain's directories first", path, err)
+	}
+	if _, err := trialPath_internal(env, nil); err == nil || !strings.Contains(err.Error(), filepath.Join(distro, "go")) {
+		t.Fatalf("go not granted, the distro's on PATH: want a refusal naming it, got %v", err)
+	}
+	if _, err := trialPath_internal(nil, []string{goroot, sdkBin}); err == nil || !strings.Contains(err.Error(), "zig") {
+		t.Fatalf("the SDK's bin links to zig, not granted: want a refusal, got %v", err)
+	}
+	if _, err := trialPath_internal(nil, []string{goroot, sdkBin, zig}); err != nil {
+		t.Fatalf("reversed: zig granted: %v", err)
 	}
 }
