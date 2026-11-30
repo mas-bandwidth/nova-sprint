@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
 const (
@@ -31,7 +33,8 @@ type (
 	// Presence is one line of nova-bus who: the name, how long its hook
 	// has been up, and the hook's session id, new each time the hook is
 	// started and kept across its reconnects ("" from a nova-bus that
-	// prints none).
+	// prints none). Name is the bus name as who printed it (nexus/rowan
+	// for a Nexus AI); ParseWho keys it by its seat (rowan).
 	Presence struct{ Name, Uptime, Session string }
 	Config   struct {
 		Exec        edge.Exec
@@ -46,6 +49,8 @@ type (
 		timeout     time.Duration
 		env         []string
 		allowNew    bool
+		mu          sync.Mutex
+		busNames    map[string]string // seat -> the bus name its hook showed in the last who
 	}
 )
 
@@ -60,8 +65,14 @@ func New(cfg Config) *Edge {
 // Send runs `nova-bus send` and returns the message id only when nova-bus
 // exited 0 and printed `<to> <id>`; anything else is an error and the caller's
 // cursor does not move.
+// to is a row (a seat): it is sent to the bus name that row's hook showed in
+// this edge's last who (nexus/rowan for row rowan hooked by Nexus), else to
+// the row's own name.
 func (e *Edge) Send(ctx context.Context, to, subject, body string) (string, error) {
-	return e.send(ctx, to, subject, body)
+	e.mu.Lock()
+	name := cmp.Or(e.busNames[to], to)
+	e.mu.Unlock()
+	return e.send(ctx, name, subject, body)
 }
 
 func (e *Edge) send(ctx context.Context, to, subject, body string) (string, error) {
@@ -106,11 +117,28 @@ func (e *Edge) Who(ctx context.Context) (map[string]Presence, error) {
 	if res.ExitCode != 0 {
 		return nil, fmt.Errorf("bus who: %w; check NOVA_BUS_REDIS and daemon status", edge.Failed(cmd, res, nil))
 	}
-	return ParseWho([]byte(res.Stdout))
+	who, err := ParseWho([]byte(res.Stdout))
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(who))
+	for seat, p := range who {
+		if p.Name != seat {
+			names[seat] = p.Name
+		}
+	}
+	e.mu.Lock()
+	e.busNames = names
+	e.mu.Unlock()
+	return who, nil
 }
 
 // ParseWho is the one parse of `nova-bus who`: "WHO OK present=<n>", then
-// n lines of name<TAB>uptime[<TAB>session], each name once.
+// n lines of name<TAB>uptime[<TAB>session], each name once. The map is
+// keyed by each name's seat (store.Seat): nexus/rowan, a Nexus AI's hook,
+// is row rowan's presence. When both rowan and nexus/rowan are present (a
+// hook moving to the prefix), the nexus/ hook is the seat's: Nexus holds
+// it. A name holding any other '/' is no seat and is left out.
 func ParseWho(out []byte) (map[string]Presence, error) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if !strings.HasPrefix(lines[0], "WHO OK present=") {
@@ -123,11 +151,11 @@ func ParseWho(out []byte) (map[string]Presence, error) {
 	if n != len(lines)-1 {
 		return nil, fmt.Errorf("bus who: %s", edge.ParseRefused(fmt.Sprintf("present=%d but %d name lines", n, len(lines)-1), len(lines[0]), out))
 	}
-	who := make(map[string]Presence, n)
+	who, names := make(map[string]Presence, n), make(map[string]bool, n)
 	at := len(lines[0]) + 1
 	for _, line := range lines[1:] {
 		parts := strings.SplitN(line, "\t", 3)
-		if _, seen := who[parts[0]]; len(parts) < 2 || parts[0] == "" || seen {
+		if len(parts) < 2 || parts[0] == "" || names[parts[0]] {
 			return nil, fmt.Errorf("bus who: %s", edge.ParseRefused("a name line is not a new name<TAB>uptime", at, out))
 		}
 		at += len(line) + 1
@@ -135,7 +163,12 @@ func ParseWho(out []byte) (map[string]Presence, error) {
 		if len(parts) == 3 {
 			p.Session = parts[2]
 		}
-		who[p.Name] = p
+		names[p.Name] = true
+		seat, ok := store.Seat(p.Name)
+		if had, taken := who[seat]; !ok || (taken && had.Name != seat) {
+			continue // no seat, or the seat's nexus/ hook is already in
+		}
+		who[seat] = p
 	}
 	return who, nil
 }

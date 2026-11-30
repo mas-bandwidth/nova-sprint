@@ -83,3 +83,49 @@ func TestParseWho(t *testing.T) {
 		}
 	}
 }
+
+// A Nexus AI's hook shows in who as nexus/<name>, the seat of <name>: who is
+// keyed by the seat with the bus name kept, a seat hooked both ways is the
+// nexus/ hook's, and a name with any other '/' is no seat and is left out.
+func TestParseWhoKeysBySeat(t *testing.T) {
+	t.Parallel()
+	who, err := ParseWho([]byte("WHO OK present=5\nnexus/rowan\t1m\tnx-r\nemma\t2m\tbare-e\nnexus/emma\t3m\tnx-e\nother/x\t1m\nnexus/a/b\t1m\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]Presence{
+		"rowan": {Name: "nexus/rowan", Uptime: "1m", Session: "nx-r"},
+		"emma":  {Name: "nexus/emma", Uptime: "3m", Session: "nx-e"},
+	}, who)
+	who, err = ParseWho([]byte("WHO OK present=2\nnexus/emma\t3m\tnx-e\nemma\t2m\tbare-e\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "nexus/emma", who["emma"].Name, "the nexus/ hook holds the seat whatever the order")
+	who, err = ParseWho([]byte("WHO OK present=2\nnexus/sprint\t1m\tnx-s\nsprint\t9m\trun\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]Presence{"sprint": {Name: "sprint", Uptime: "9m", Session: "run"}}, who, "nexus/sprint never stands in for the run's hook")
+	_, err = ParseWho([]byte("WHO OK present=2\nnexus/rowan\t1m\nnexus/rowan\t2m\n"))
+	require.Error(t, err, "a bus name twice is refused, as before")
+}
+
+// A send to a row goes to the bus name its hook showed in the edge's last
+// who: nexus/rowan for row rowan; a row with no such hook is sent to by its
+// own name.
+func TestEdgeSendsToTheSeatsBusName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fex := edge.NewFakeExec()
+	b := New(Config{Exec: fex})
+	fex.Enqueue("nova-bus", edge.FakeOutcome{Stdout: "WHO OK present=2\nnexus/rowan\t1m\tnx-r\nalice\t1m\ts-a\n"})
+	_, err := b.Who(ctx)
+	require.NoError(t, err)
+	fex.Enqueue("nova-bus", edge.FakeOutcome{Stdout: "nexus/rowan 1-0\n"}, edge.FakeOutcome{Stdout: "alice 2-0\n"}, edge.FakeOutcome{Stdout: "bob 3-0\n"})
+	for _, to := range []string{"rowan", "alice", "bob"} {
+		_, err := b.Send(ctx, to, "DEAL", "DEAL")
+		require.NoError(t, err)
+	}
+	var tos []string
+	for _, c := range fex.Calls() {
+		if c.Cmd.Argv[1] == "send" {
+			tos = append(tos, c.Cmd.Argv[5])
+		}
+	}
+	assert.Equal(t, []string{"nexus/rowan", "alice", "bob"}, tos)
+}
