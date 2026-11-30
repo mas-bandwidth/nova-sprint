@@ -617,8 +617,10 @@ landed when its work is on the repository's default branch: on a `--base` that
 is not main, its merge onto the base waits for a promotion of the base to main.
 For a long-lived branch that never merges into main (a trial `port/<lang>`),
 add `--land base`: its cards are landed when merged onto the base, and nothing
-is promoted (`stream set <stream> --land base` switches an existing stream; a
-card already waiting on base lands at the landing's next pass). Review the stream's setup before
+is promoted (`stream set <stream> --land base` switches an existing stream once
+no promotion to main is in flight or due for its cards; a card already on base
+then lands on the base at the landing's next pass, and switching back to main
+leaves cards landed on the base landed). Review the stream's setup before
 adding cards:
 
 ```sh
