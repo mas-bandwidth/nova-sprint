@@ -193,6 +193,28 @@ func TestTickLandsOnItsBase(t *testing.T) {
 		assert.False(t, slices.ContainsFunc(p.Edges, func(r EdgeRequest) bool { return r.Kind == "promote" }), "nothing is promoted")
 		assert.Empty(t, s.openJudgements("engine"))
 	})
+	t.Run("its base is main", func(t *testing.T) {
+		t.Parallel()
+		s := newSim(t)
+		s.stream("m")
+		s.must("land", store.SetStreamLand{Stream: "m", Land: store.StreamLandBase})
+		s.row("r1", 2, "pro")
+		s.row("r2", 1, "pro", "heavy")
+		s.producer("p1", "m", "pro", "a/x")
+		s.run(2)
+		s.take("p1.w1")
+		s.report("p1.w1", "ok", sha(1), "done")
+		s.tick()
+		s.take("p1.r1.1")
+		s.report("p1.r1.1", "ok", sha(1), "fine")
+		s.tick()
+		s.tick()
+		req := s.request("land", "m")
+		s.landWith(req, InboxItem{Kind: "land", Request: req.ID, Outcome: "landed", Landed: req.Heads, Merge: sha(50), Main: true})
+		s.tick()
+		s.requireState("p1", "landed")
+		assert.Equal(t, "landed on main at "+sha(50), s.card("p1").Reason, "one spelling for landing on main")
+	})
 	t.Run("set after the merge", func(t *testing.T) {
 		t.Parallel()
 		s := newSim(t)
@@ -205,12 +227,13 @@ func TestTickLandsOnItsBase(t *testing.T) {
 		assert.Empty(t, s.openJudgements("engine"), "the card on base is asked to land")
 		req := s.request("land", "c2")
 		assert.Equal(t, []string{"p1"}, req.Cards)
-		// LandPass finds every head already on base: landed at base's tip
+		// LandPass finds every head already on base: landed at base's tip,
+		// recorded at the card's own base merge
 		s.landWith(req, InboxItem{Kind: "land", Request: req.ID, Outcome: "landed", Landed: req.Heads, Merge: sha(70)})
 		s.tick()
 		require.Empty(t, s.rejected)
 		s.requireState("p1", "landed")
-		assert.Equal(t, "landed on base port/c2 at "+sha(70), s.card("p1").Reason)
+		assert.Equal(t, "landed on base port/c2 at "+sha(50), s.card("p1").Reason, "its own recorded merge, not base's tip")
 	})
 }
 
@@ -505,4 +528,67 @@ func TestTickBriefJudgementSaysWhatReworkDoes(t *testing.T) {
 	assert.Contains(t, j.Question, "rework closes this and nothing more: the fix is dealt on the brief as it is")
 	assert.Contains(t, j.Question, "nova-sprint replace p1 --by <card>")
 	assert.Contains(t, j.Command, "choices: rework | drop")
+}
+
+// The review of 2026-11-30, two requests on different lanes: on a stream
+// landing on main whose base is a trial branch, p1 is on base with its
+// promotion in flight (lane main) while p2's land request is in flight
+// (lane port/c2). The promotion is due for p1, so stream set --land base
+// refuses (PromotionDue). Should the switch land anyway (a writer that
+// raced it), p2's landed result lands p2 on the base, the promotion's
+// abandoned result (the edge reads the land again) is a land judgement on
+// p1 with nothing moved, and the retry lands p1 on the base at its own
+// recorded merge, not the base's tip.
+func TestTickPromotionInFlightWhenTheStreamLandsOnItsBase(t *testing.T) {
+	t.Parallel()
+	s := newSim(t)
+	s.trialStream("c2", store.StreamLandMain)
+	s.row("r1", 2, "pro")
+	s.row("r2", 2, "pro", "heavy")
+	s.producer("p1", "c2", "pro", "a/x")
+	s.producer("p2", "c2", "pro", "b/x")
+	s.run(2)
+	s.take("p1.w1")
+	s.take("p2.w1")
+	s.report("p1.w1", "ok", sha(1), "done")
+	s.report("p2.w1", "ok", sha(2), "done")
+	s.tick()
+	s.take("p1.r1.1")
+	s.report("p1.r1.1", "ok", sha(1), "fine")
+	s.tick()
+	s.requireState("p1", "merging")
+	s.tick()
+	first := s.request("land", "c2")
+	require.Equal(t, []string{"p1"}, first.Cards)
+	s.take("p2.r1.1")
+	s.report("p2.r1.1", "ok", sha(2), "fine")
+	s.tick()
+	s.requireState("p2", "merging")
+	s.landWith(first, InboxItem{Kind: "land", Request: first.ID, Outcome: "landed", Landed: first.Heads, Merge: sha(50)})
+	s.tick()
+	s.tick()
+	prom, land := s.request("promote", "c2"), s.request("land", "c2")
+	require.Equal(t, []string{"p1"}, prom.Cards)
+	require.Equal(t, []string{"p2"}, land.Cards, "the land and the promote lanes are apart")
+	assert.Equal(t, []string{"p1"}, PromotionDue(s.snap(), "c2"), "the switch is refused while p1's promotion is in flight")
+
+	s.must("land", store.SetStreamLand{Stream: "c2", Land: store.StreamLandBase}) // a raced writer
+	s.landWith(land, InboxItem{Kind: "land", Request: land.ID, Outcome: "landed", Landed: land.Heads, Merge: sha(60)})
+	s.landWith(prom, InboxItem{Kind: "land", Request: prom.ID, Outcome: "abandoned", Reason: "stream c2 now lands on its base"})
+	s.tick()
+	require.Empty(t, s.rejected)
+	s.requireState("p2", "landed")
+	assert.Equal(t, "landed on base port/c2 at "+sha(60), s.card("p2").Reason)
+	s.requireState("p1", "merging")
+	require.Equal(t, []string{"land.p1.1"}, s.openJudgements("land"), "the abandoned promotion is a judgement")
+	_, ref := s.verb(Request{Actor: "rowan", Judgement: "land.p1.1", Answer: "retry"})
+	require.Nil(t, ref)
+	p := s.tick()
+	assert.False(t, slices.ContainsFunc(p.Edges, func(r EdgeRequest) bool { return r.Kind == "promote" }), "no promotion after the switch")
+	again := s.request("land", "c2")
+	require.Equal(t, []string{"p1"}, again.Cards)
+	s.landWith(again, InboxItem{Kind: "land", Request: again.ID, Outcome: "landed", Landed: again.Heads, Merge: sha(80)})
+	s.tick()
+	s.requireState("p1", "landed")
+	assert.Equal(t, "landed on base port/c2 at "+sha(50), s.card("p1").Reason, "its own merge, not base's tip")
 }

@@ -195,23 +195,89 @@ func TestStreamLandsOnItsBase(t *testing.T) {
 	}
 }
 
-// A card left on base waiting for main when its stream is set to land on
-// its base: set base is not refused for it, and a hand landing records it
-// landed on the base with no second merge.
-func TestLandOnBaseAfterTheSwitch(t *testing.T) {
+// onBase2 is p2 merging on base (its base merge recorded) with its land
+// judgement open: a promotion that did not land it.
+func onBase2(s *store.Snapshot) {
+	landJudged2(s)
+	setCard("p2", func(c *store.Card) { c.Reason = store.OnBaseReason(s.Streams["s"].Base, strings.Repeat("e", 40)) })(s)
+}
+
+// A card on base waiting for main: stream set --land base is refused while
+// its promotion is in flight or due (no land judgement on it), and taken
+// once a judgement stops it (the review of 2026-11-30, item 1).
+func TestLandBaseRefusedWhilePromotionDue(t *testing.T) {
 	t.Parallel()
 	s := sprint()
 	landJudged2(&s)
 	w := worldFrom(t, s)
 	w.lander.offMain = true
-	merge := strings.Repeat("e", 40)
 	want(t, w.do("carol", "land", "p2", "--reason", "looked"), 0, "ON BASE p2")
-	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "land=base applied")
-	want(t, w.do("carol", "land", "p2", "--reason", "a trial base"), 0, "LANDED p2 head="+head+" merge="+merge)
-	if c := w.snap(t).Cards["p2"]; c.State != "landed" || !strings.HasPrefix(c.Reason, store.LandedOnBaseReason) {
-		t.Fatalf("p2 %+v", c)
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 1, "promotion to main in flight or due for p2", "set --land base again")
+	if got := w.snap(t).Streams["s"].Land; got != store.StreamLandMain {
+		t.Fatalf("a refused switch wrote land %q", got)
 	}
-	if got := w.lander.landed; len(got) != 1 {
-		t.Fatalf("merged %v, want one merge", got)
+	w = worldFrom(t, func() store.Snapshot { s := sprint(); onBase2(&s); return s }())
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "land=base applied")
+}
+
+// A card on base when its stream is set to land on its base: a hand
+// landing checks its recorded merge on the base the stream has now and
+// records it landed there with no second merge; a merge on main is landed
+// on main, the one spelling (items 2 and 5).
+func TestLandOnBaseAfterTheSwitch(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("e", 40)
+	for _, c := range []struct {
+		name             string
+		offMain, offBase bool
+		exit             int
+		want             []string
+		reason           string
+	}{
+		{"off main", true, false, 0, []string{"LANDED p2 head=" + head + " merge=" + merge + " on port/c2 by hand"}, store.LandedOnBaseReason + "port/c2 at " + merge},
+		{"merge not on base", true, true, 1, []string{"recorded merge " + merge + " is not on", "fix"}, ""},
+		{"on main", false, false, 0, []string{"LANDED p2 head=" + head + " merge=" + merge + " on main by hand"}, store.LandedReason},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := sprint()
+			onBase2(&s)
+			s.Streams["s"] = func() store.Stream { x := s.Streams["s"]; x.Base, x.Land = "port/c2", store.StreamLandBase; return x }()
+			w := worldFrom(t, s)
+			w.lander.offMain, w.lander.offBase = c.offMain, c.offBase
+			want(t, w.do("carol", "land", "p2", "--reason", "a trial base"), c.exit, c.want...)
+			got := w.snap(t).Cards["p2"]
+			if c.exit == 0 && (got.State != "landed" || !strings.HasPrefix(got.Reason, c.reason)) {
+				t.Fatalf("p2 %+v", got)
+			}
+			if c.exit != 0 && got.State != "merging" {
+				t.Fatalf("a refused landing moved p2: %+v", got)
+			}
+			if len(w.lander.landed) != 0 {
+				t.Fatalf("merged %v, want no second merge", w.lander.landed)
+			}
+		})
+	}
+}
+
+// --land base --base port/new with a card recorded on the old base is
+// refused: a hand landing would record it landed on a base it was never
+// merged onto (the review of 2026-11-30, item 2).
+func TestLandBaseNewBaseRefusedWhileCardsOnTheOldOne(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	onBase2(&s)
+	w := worldFrom(t, s)
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base", "--base", "port/new"), 1, "has cards recorded on main (p2)", "then set the base again")
+	if st := w.snap(t).Streams["s"]; st.Base != "main" || st.Land != store.StreamLandMain {
+		t.Fatalf("a refused set wrote %+v", st)
+	}
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "land=base applied")
+	want(t, w.do("carol", "stream", "set", "s", "--base", "port/new"), 1, "has cards recorded on main (p2)")
+	// the stream's base is main, the repository's default branch: landed on
+	// main, the automatic landing's spelling (item 5)
+	want(t, w.do("carol", "land", "p2", "--reason", "on the old base"), 0, "LANDED p2", "on main by hand")
+	if c := w.snap(t).Cards["p2"]; c.State != "landed" || !strings.HasPrefix(c.Reason, store.LandedReason+" at ") {
+		t.Fatalf("p2 %+v", c)
 	}
 }

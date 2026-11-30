@@ -9,6 +9,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -147,6 +148,9 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
+	if err := promotionDue(snap, name, s.Land, land); err != nil {
+		return "", err
+	}
 	oldBase, base := s.Base, orWord(in.str("base"), s.Base)
 	var merging, working []string
 	if base != oldBase {
@@ -156,7 +160,7 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			_, onBase := store.BaseMerge(c.Reason)
 			switch {
 			case c.Stream != name || c.Kind != "producer":
-			case c.State == "merging" && onBase && land != store.StreamLandBase:
+			case c.State == "merging" && onBase:
 				based = append(based, id)
 			case c.State == "merging":
 				merging = append(merging, id)
@@ -164,7 +168,12 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 				working = append(working, id)
 			}
 		}
-		if len(based) > 0 {
+		switch {
+		case len(based) > 0 && (s.Land == store.StreamLandBase || land == store.StreamLandBase):
+			// a card recorded on the old base would be landed on the new one
+			return "", refuse("stream "+name+" has cards recorded on "+oldBase+" ("+strings.Join(based, ", ")+")",
+				"let the landing land them on "+oldBase+" (its next pass, or nova-sprint land <card> --reason \"<why>\"), then set the base again")
+		case len(based) > 0:
 			return "", refuse("stream "+name+" has cards merged onto "+oldBase+" that wait for their promotion to main ("+strings.Join(based, ", ")+")",
 				"let the promotion land them on main (nova-sprint show "+name+"), then set the base again")
 		}
@@ -212,8 +221,20 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	// coordinator); another stream, this one's hold, or another row's hook
 	// written between is not its own: it reads again (fenced)
 	plan := func(cur store.Snapshot) (store.Op, error) {
+		if err := promotionDue(cur, name, s.Land, land); err != nil {
+			return store.Op{}, err
+		}
 		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, land)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
+		if land != s.Land && land == store.StreamLandBase {
+			// a card of the stream that goes on base after this read (a land
+			// result) asks a promotion: the switch reads again
+			for _, id := range slices.Sorted(maps.Keys(cur.Cards)) {
+				if c := cur.Cards[id]; c.Kind == "producer" && c.Stream == name && c.State == "merging" {
+					op.Expect = append(op.Expect, store.CardGen{Card: id, Gen: c.Gen})
+				}
+			}
+		}
 		op.Writes = ws
 		return op, nil
 	}
@@ -362,6 +383,23 @@ func gateLines(gates []string) []string {
 		out = append(out, "GATE "+g)
 	}
 	return out
+}
+
+// promotionDue refuses switching stream name to land on its base (was ->
+// land) while a promotion of its base to main is in flight or due for any
+// of its cards (steps.PromotionDue): it would merge the base into main
+// after the switch. The coordinator retries once it settles: the promotion
+// lands them, or a land judgement on each stops it.
+func promotionDue(snap store.Snapshot, name, was, land string) error {
+	if land != store.StreamLandBase || was == store.StreamLandBase {
+		return nil
+	}
+	due := steps.PromotionDue(snap, name)
+	if len(due) == 0 {
+		return nil
+	}
+	return refuse("stream "+name+" has a promotion to main in flight or due for "+strings.Join(due, ", "),
+		"let it settle (it lands them on main, or opens a land judgement on each: nova-sprint show "+name+"), then set --land base again")
 }
 
 // streamLand is --land over the stream's own: main (stored as "") or base.

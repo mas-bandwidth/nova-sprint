@@ -155,3 +155,48 @@ func TestLandLetsGoOfTheGateWhenTheStreamsBaseChanges(t *testing.T) {
 		t.Fatalf("results %+v, want the verdict on the gate built on sprint-s1", got)
 	}
 }
+
+// promoteGit is a stream's origin for a promotion: main at "b...", the
+// base at "c..." containing main and the card's base merge "a...", which is
+// not on main yet.
+type promoteGit struct{ onGit }
+
+func (promoteGit) LsRemote(_ context.Context, _, ref string) (string, bool, error) {
+	if ref == "refs/heads/main" {
+		return strings.Repeat("b", 40), true, nil
+	}
+	return strings.Repeat("c", 40), true, nil
+}
+
+func (promoteGit) IsAncestor(_ context.Context, _, ancestor, descendant string) (bool, error) {
+	return descendant != strings.Repeat("b", 40), nil
+}
+
+// stream set --land base while a promotion is in flight (the review of
+// 2026-11-30): the promotion reads the stream's land before each pass and,
+// once the stream lands on its base, is abandoned with nothing merged into
+// main (pendingForge has no Merge: a merge would panic); the result is the
+// tick's land judgement.
+func TestPromotionAbandonedWhenTheStreamLandsOnItsBase(t *testing.T) {
+	t.Parallel()
+	reads, passes := 0, 0
+	e := &Edges{Git: promoteGit{}, Forge: pendingForge{}, ReposDir: t.TempDir(),
+		Pause: func(context.Context, time.Duration) error { passes++; return nil },
+		Streams: func() map[string]store.Stream {
+			land := store.StreamLandMain
+			if reads++; reads > 2 {
+				land = store.StreamLandBase
+			}
+			return map[string]store.Stream{"s1": {Name: "s1", Repo: "o/r", Base: "port/c2", Forge: "github", Land: land}}
+		}}
+	a := strings.Repeat("a", 40)
+	e.land(context.Background(), steps.EdgeRequest{ID: "promote.s1.x", Kind: "promote", Stream: "s1", Heads: []string{a}, Branches: []string{"sprint/s1/x"}, Merges: []string{a}},
+		store.Stream{Name: "s1", Repo: "o/r", Base: "port/c2", Forge: "github"})
+	got := e.Results()
+	if len(got) != 1 || got[0].Outcome != OutcomeAbandoned || got[0].Landed != nil || !strings.Contains(got[0].Reason, "now lands on its base port/c2") {
+		t.Fatalf("results %+v, want the promotion abandoned", got)
+	}
+	if passes != 2 {
+		t.Fatalf("%d passes, want the two before the switch", passes)
+	}
+}

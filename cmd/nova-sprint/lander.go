@@ -68,6 +68,22 @@ func (l *lander) OnMain(ctx context.Context, s store.Stream, sha string) (bool, 
 	return on, errors.Join(err, lock.Close())
 }
 
+// OnBase is whether sha is on the stream's base at origin, read in the
+// clone after a fetch of the base: a merge recorded on base is checked on
+// the base the stream has now, never trusted from the record.
+func (l *lander) OnBase(ctx context.Context, s store.Stream, sha string) (bool, error) {
+	dir, lock, err := l.locked(ctx, s, "refs/heads/"+s.Base)
+	if err != nil {
+		return false, err
+	}
+	tip, ok, err := l.clones.git.LsRemote(ctx, dir, "refs/heads/"+s.Base)
+	on := false
+	if err == nil && ok {
+		on, err = l.clones.git.IsAncestor(ctx, dir, sha, tip)
+	}
+	return on, errors.Join(err, lock.Close())
+}
+
 // Land merges head (the tip of branch) into the stream's base: base's tip
 // when head is on it already; else the PR branch -> base merged by the
 // repository's allowed method (opened when there is none) only when its

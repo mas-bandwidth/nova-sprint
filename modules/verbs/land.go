@@ -31,6 +31,8 @@ type Lander interface {
 	CreateGroup(ctx context.Context, s store.Stream, sha string) error
 	// OnMain is whether sha is on the default branch at the stream's origin.
 	OnMain(ctx context.Context, s store.Stream, sha string) (bool, error)
+	// OnBase is whether sha is on the stream's base at origin.
+	OnBase(ctx context.Context, s store.Stream, sha string) (bool, error)
 }
 
 // runLand is `land <card> --reason <why> [--head <sha>]`: the hand merge of
@@ -76,7 +78,7 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 	// landed means on main: a merge onto another base is recorded on base;
 	// on a stream that lands on its base the merge onto it is the landing
 	if s.Land == store.StreamLandBase {
-		return e.handLandOnBase(ctx, in, snap, c, s, merge, reason, judgement)
+		return e.handLandOnBase(ctx, in, snap, c, s, merge, onBase, reason, judgement)
 	}
 	on, err := e.Lander.OnMain(ctx, s, cmp.Or(merge, c.Head))
 	if err != nil {
@@ -109,13 +111,36 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 // handLandOnBase records producer c, merged onto s's base at merge (its
 // head when "": a card already on base with no merge recorded), landed on
 // that base: s lands on its base (store.StreamLandBase), so nothing waits
-// for main (LANDING.md, "A stream that lands on its base").
-func (e *Engine) handLandOnBase(ctx context.Context, in *input, snap store.Snapshot, c store.Card, s store.Stream, merge, reason, judgement string) (string, error) {
+// for main (LANDING.md, "A stream that lands on its base"). A merge the
+// card's record names (recorded) is checked on the base the stream has
+// now, through the git edge, never trusted from the record: a base set
+// since is refused. A merge on main (a stream whose base is main) is
+// landed on main, as the landing records it.
+func (e *Engine) handLandOnBase(ctx context.Context, in *input, snap store.Snapshot, c store.Card, s store.Stream, merge string, recorded bool, reason, judgement string) (string, error) {
+	merge = cmp.Or(merge, c.Head)
+	again := "nova-sprint land " + c.ID + " --reason \"<why>\" again"
+	if recorded {
+		on, err := e.Lander.OnBase(ctx, s, merge)
+		if err != nil {
+			return "", RefusalOr(err, broken("reading whether "+c.ID+"'s merge "+merge+" is on "+s.Base+" failed: "+errText(err), "make "+s.Repo+" readable from this host, then "+again))
+		}
+		if !on {
+			return "", refuse(c.ID+"'s recorded merge "+merge+" is not on "+s.Base+", the stream's base", "answer its land judgement fix (nova-sprint judge), so its head lands onto "+s.Base+" afresh")
+		}
+	}
+	main, err := e.Lander.OnMain(ctx, s, merge)
+	if err != nil {
+		return "", RefusalOr(err, broken("reading whether "+c.ID+" is on main failed: "+errText(err), "make "+s.Repo+" readable from this host, then "+again))
+	}
 	if judgement == "" {
 		judgement = openLand(snap, c.ID)
 	}
-	merge = cmp.Or(merge, c.Head)
-	r := steps.Request{Card: c.ID, Event: card.Landed{Head: c.Head, Merge: merge, Reason: "by hand: " + reason, Base: s.Base}, Judgement: judgement}
+	ev := card.Landed{Head: c.Head, Merge: merge, Reason: "by hand: " + reason}
+	where := " on main"
+	if !main {
+		ev.Base, where = s.Base, " on "+s.Base
+	}
+	r := steps.Request{Card: c.ID, Event: ev, Judgement: judgement}
 	if judgement != "" {
 		r.Answer = "land"
 	}
@@ -123,7 +148,7 @@ func (e *Engine) handLandOnBase(ctx context.Context, in *input, snap store.Snaps
 	if err != nil {
 		return "", RefusalOr(err, broken("merged at "+merge+" but not recorded: "+errText(err), "nova-sprint land "+c.ID+" --reason \"<why>\" again (the head is on base, so it records at once)"))
 	}
-	return fmt.Sprintf("LANDED %s head=%s merge=%s on %s by hand: %s", c.ID, c.Head, merge, s.Base, line), nil
+	return fmt.Sprintf("LANDED %s head=%s merge=%s%s by hand: %s", c.ID, c.Head, merge, where, line), nil
 }
 
 // branchOf is producer c's branch: its latest work consumer's (a producer

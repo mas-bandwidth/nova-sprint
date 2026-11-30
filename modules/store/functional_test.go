@@ -1241,8 +1241,11 @@ func TestFunctionalSchemaEnforces(t *testing.T) {
 		// rows, judgements, cursors and the events' policy
 		"UPDATE sprint.rows SET role = 'boss'": "rows_role_check",
 		// round 22: a stream's landing settings, the restore's digest
-		"UPDATE sprint.streams SET mode = 'fast'":        "streams_mode_check",
-		"UPDATE sprint.streams SET forge = NULL":         `"forge"`,
+		"UPDATE sprint.streams SET mode = 'fast'": "streams_mode_check",
+		"UPDATE sprint.streams SET forge = NULL":  `"forge"`,
+		// round 34: where a stream lands
+		"UPDATE sprint.streams SET land = 'dev'":         "streams_land_check",
+		"UPDATE sprint.streams SET land = NULL":          `"land"`,
 		"UPDATE sprint.meta SET restored_digest = 'abc'": "meta_restored_digest_check",
 		"UPDATE sprint.rows SET tiers = NULL":            `"tiers"`,
 		"UPDATE sprint.rows SET model = NULL":            `"model"`,

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
@@ -35,6 +36,21 @@ func modelDefaults(t *testing.T) {
 	t.Cleanup(func() { Engine.Limits.EscalateAfter = was })
 }
 
+// TraceVerb runs one nova-sprint command line as actor on st, the verbs
+// layer for real, and is its exit and output (set by traceverbs_test.go,
+// package steps_test: the verbs import steps, so only the external test
+// package reaches them). The landbase walk drives stream set --land and
+// land through it.
+var TraceVerb func(st store.Store, now time.Time, l TraceLander, actor string, args ...string) (int, string)
+
+// TraceLander is the git edge's answers to a hand landing in the walk:
+// the merge a landing makes, and whether a sha is on main (the model's
+// HandOnMain); a merge recorded on base is on it (the walk moves no base).
+type TraceLander struct {
+	Merge  string
+	OnMain func(stream, sha string) bool
+}
+
 // traceScenarios are the model's five, with the constants its cfgs carry.
 var traceScenarios = map[string]struct {
 	budget, pack int
@@ -55,7 +71,8 @@ type traceWalk struct {
 	raced    bool     // a move came after the fold
 	truth    *View    // the store as it is, for the records; the tick's view (w.v) is folded only at Snap
 	tcursor  int64
-	counting bool // picks count toward the depth: a producer is not final
+	landing  string // the producer the walk's hand landing is of
+	counting bool   // picks count toward the depth: a producer is not final
 	picked   int
 	legal    int
 }
@@ -126,10 +143,10 @@ func newTraceWalk(t *testing.T, scen string, seed int64) *traceWalk {
 		s2.Base = "sprint/s2"
 		w.must("s2 base", store.PutStream{Name: s2.Name, Repo: s2.Repo, Base: s2.Base, Pos: s2.Pos})
 	}
-	if scen == "landbase" { // the model's BaseLands: s2 lands on its base
-		w.must("s2 land", store.SetStreamLand{Stream: "s2", Land: store.StreamLandBase})
-	}
 	w.row("r1", 1, "pro")
+	if scen == "landbase" { // r1 is the coordinator too: the walk drives its verbs (TraceVerb)
+		w.must("coordinator", store.PutRow{Name: "r1", Session: "hook-r1", Role: "coordinator"})
+	}
 	w.row("r2", 2, "pro", "heavy")
 	qStream, qPath := "s1", "a/z"
 	if landLike {
@@ -253,7 +270,7 @@ func (w *traceWalk) step() {
 	if blind || slices.ContainsFunc(w.inflight, func(r EdgeRequest) bool { _, sent := w.sent[r.ID]; return !sent }) {
 		moves = append(moves, w.edgeOne)
 	}
-	if blind || w.scen != "burst" && w.scen != "landbase" {
+	if blind || w.scen != "burst" {
 		moves = append(moves, w.envOne)
 	}
 	if len(w.openLand()) > 0 { // the coordinator answers only what is open
@@ -367,7 +384,7 @@ func (w *traceWalk) admTLA() string {
 // envOne is the scenario's environment: pre lifts s2's hold and flips r2;
 // deal flips r1, takes r2 off the bus and back (D1'), or moves s1's base
 // under p so the re-proof refuses it and admits it again (Refuse, Admit);
-// land holds and lifts s1; landbase and burst have none.
+// land holds and lifts s1; landbase switches s2's land; burst has none.
 func (w *traceWalk) envOne() {
 	w.pick()
 	s := w.snap()
@@ -387,6 +404,8 @@ func (w *traceWalk) envOne() {
 		default:
 			w.flip("r1")
 		}
+	case "landbase":
+		w.setLand()
 	case "land":
 		if s.Streams["s1"].Held {
 			w.unhold("s1")
@@ -460,7 +479,11 @@ func (w *traceWalk) edgeOne() {
 		if req.Kind == "promote" {
 			it.Landed = req.Merges
 		}
-		if (w.scen == "land" || w.scen == "landbase" || w.scen == "burst") && w.rng.Intn(2) == 0 {
+		if req.Kind == "promote" && w.snap().Streams[req.Stream].Land == store.StreamLandBase {
+			// the edge reads the land again: the promotion is abandoned (run.OutcomeAbandoned)
+			it.Outcome, it.Landed = "abandoned", nil
+		}
+		if (w.scen == "land" || w.scen == "landbase" || w.scen == "burst") && it.Outcome != "abandoned" && w.rng.Intn(2) == 0 {
 			it.Outcome, it.Landed = "red", nil
 		}
 	}
@@ -499,12 +522,13 @@ func (w *traceWalk) answerOne() {
 	c := w.snap().Cards[p]
 	head := c.Head
 	switch choice {
-	case "land": // landed only on main: s1's base, or s2's merged into main by hand (the model's HandOnMain); in landbase s2's on its base (HandLands)
+	case "land": // landed only on main: s1's base, or s2's merged into main by hand (the model's HandOnMain)
+		if w.scen == "landbase" { // verbs' hand landing for real: on main, on base, or landed on s2's base (HandLands)
+			w.handLand(p, c)
+			return
+		}
 		r.Card, r.Event = p, card.Landed{Head: head, Merge: Sha(90), Reason: "by hand: the walk"}
-		switch {
-		case c.Stream == "s2" && w.scen == "landbase":
-			r.Event = card.Landed{Head: head, Merge: Sha(90), Reason: "by hand: the walk", Base: "sprint/s2"}
-		case c.Stream == "s2" && !onBase(c):
+		if c.Stream == "s2" && !onBase(c) {
 			r.Event = card.OnBase{Head: head, Merge: Sha(90), Base: "sprint/s2"}
 		}
 	case "fix":
@@ -517,6 +541,47 @@ func (w *traceWalk) answerOne() {
 	}
 	w.ok()
 	w.moved("Answer", []string{fmt.Sprintf("p |-> %q", p), fmt.Sprintf("choice |-> %q", choice)})
+}
+
+// verb runs one nova-sprint command line as r1, the landbase walk's
+// coordinator, through the verbs layer (TraceVerb), on the walk's store
+// and clock; exit 0 is applied.
+func (w *traceWalk) verb(args ...string) bool {
+	w.t.Helper()
+	require.NotNil(w.t, TraceVerb, "traceverbs_test.go sets TraceVerb")
+	w.now = w.now.Add(time.Second)
+	onMain := func(stream, sha string) bool { // the model's HandOnMain: s1's base is main; on base a coordinator merged into main
+		c, ok := w.snap().Cards[w.landing]
+		return stream == "s1" || ok && onBase(c) && w.snap().Streams["s2"].Land != store.StreamLandBase
+	}
+	exit, out := TraceVerb(w.f, w.now, TraceLander{Merge: Sha(90), OnMain: onMain}, "r1", args...)
+	require.Contains(w.t, []int{0, 1}, exit, "%v: %s", args, out)
+	return exit == 0
+}
+
+// handLand is the coordinator's land answer as the verbs make it (land
+// <card>, which answers its open land judgement): the model's Answer land.
+func (w *traceWalk) handLand(p string, c store.Card) {
+	w.landing = p
+	if !w.verb("land", p, "--reason", "the walk") {
+		return
+	}
+	w.ok()
+	w.moved("Answer", []string{fmt.Sprintf("p |-> %q", p), `choice |-> "land"`})
+}
+
+// setLand is stream set s2 --land base|main, the verbs' own refusal
+// included (the model's SetLand, SetLandOK).
+func (w *traceWalk) setLand() {
+	land := "base"
+	if w.snap().Streams["s2"].Land == store.StreamLandBase {
+		land = "main"
+	}
+	if !w.verb("stream", "set", "s2", "--land", land) {
+		return
+	}
+	w.ok()
+	w.moved("SetLand", nil)
 }
 
 // episodes is how many land judgements p has had (the open one is the last).

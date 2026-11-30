@@ -76,7 +76,11 @@ func (t *tick) landGroup(it InboxItem, req EdgeRequest) {
 		var e card.Event = card.Landed{Head: c.Head, Merge: it.Merge, Reason: it.Reason}
 		switch {
 		case req.Kind == "land" && !it.Main && t.landsOnBase(req.Stream):
-			e = card.Landed{Head: c.Head, Merge: it.Merge, Reason: it.Reason, Base: t.v.Streams[req.Stream].Base}
+			// a card on base before its stream was set to land on its base
+			// keeps its own merge: the landing found its head on base and
+			// answers base's tip, which is not the commit that put it there
+			merge, _ := store.BaseMerge(c.Reason)
+			e = card.Landed{Head: c.Head, Merge: cmp.Or(merge, it.Merge), Reason: it.Reason, Base: t.v.Streams[req.Stream].Base}
 		case req.Kind == "land" && !it.Main:
 			e = card.OnBase{Head: c.Head, Merge: it.Merge, Base: t.v.Streams[req.Stream].Base}
 		}
@@ -276,6 +280,31 @@ func onBase(c store.Card) bool {
 // lands there (LANDING.md, "A stream that lands on its base").
 func (t *tick) promoted(c store.Card) bool {
 	return onBase(c) && !t.landsOnBase(c.Stream)
+}
+
+// PromotionDue is the merging producers of stream s in snap that wait for a
+// promotion of its base to main, or have one in flight: on base (their
+// base merge recorded) with no open land judgement. Every tick asks one
+// promotion for them while its lane is free (landRequests), so while any
+// is due the stream's land is not switched to its base: a promotion in
+// flight would merge the base into main after the switch (stream set
+// --land base refuses; tla/Steps.tla SetLandOK).
+func PromotionDue(snap store.Snapshot, s string) []string {
+	var out []string
+	for _, id := range sortedKeys(snap.Cards) {
+		c := snap.Cards[id]
+		if c.Kind != "producer" || c.Stream != s || !onBase(c) {
+			continue
+		}
+		judged := false
+		for _, j := range snap.Judgements {
+			judged = judged || j.Kind == "land" && j.About == id && j.State == "open"
+		}
+		if !judged {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // landsOnBase is whether stream s lands its producers on its base, never
