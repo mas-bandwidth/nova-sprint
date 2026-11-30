@@ -396,6 +396,19 @@ function renderStreams(d) {
   return { sum: sum, all: all };
 }
 
+// Every bar cell's pulse runs on one clock: a CSS animation starts when its cell is made (or when
+// .stopped comes off), so cells added or re-shared later pulsed out of step with the rest (the owner
+// 2026-11-30: "all cards have this bug"). Pinning every pulse's startTime to the document timeline's
+// origin puts all cells, old and new, in every state, on one phase; the per-state delays in
+// index.html keep the 0.15 s stagger. Set before paint, so nothing jumps; cells already pinned are
+// left alone.
+function syncPulse(box) {
+  if (!box || !box.getAnimations) return;
+  box.getAnimations({ subtree: true }).forEach(function (a) {
+    if (a.animationName === "pulse" && a.startTime !== 0) a.startTime = 0;
+  });
+}
+
 var overallLast = null;
 function renderOverall(sum, all) {
   overallLast = { sum: sum, all: all };
@@ -403,6 +416,7 @@ function renderOverall(sum, all) {
   var share = allocate(sum, all, n), classes = [];
   STATES.forEach(function (st) { for (var i = 0; i < share[st]; i++) classes.push(st); });
   setCells(box, classes, n);
+  syncPulse(box);
   var lg = $("legend");
   if (!lg._items) {
     lg._items = {};
@@ -532,7 +546,7 @@ function setMachine(line) {
   // the machine chip is gone (the owner 2026-10-12 ~00:58Z): STOPPED shows in the ETA tile instead
   // the bar pulses only while the machine runs (the owner 2026-10-04 9:14 AM)
   var running = /^(running|STALE)\b/.test(text);
-  var box = $("overall"); if (box) box.classList.toggle("stopped", !running);
+  var box = $("overall"); if (box) { box.classList.toggle("stopped", !running); syncPulse(box); }
 }
 
 // Providers (SPEC.md, the owner 8:03 and 8:18 AM): shown only when the store carries tables.providers
