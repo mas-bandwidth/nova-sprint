@@ -41,8 +41,8 @@
 #   AttemptGroup.tla with AttemptGroup.cfg, AttemptGroupSmall.cfg and
 #     AttemptGroupNoReview.cfg (ultracode mode: a worker's attempts and
 #     reviewers on one card) must pass; its witnesses AttemptGroup{LateSibling,
-#     NoQuorum,NoWait,KeepsReviewers,NoSweep} and reach checks
-#     AttemptGroupNever{Submits,Fixes,Drops} must report a violation
+#     NoQuorum,NoWait,KeepsReviewers,NoSweep,FixRaces,NoSlotMiscount} and reach
+#     checks AttemptGroupNever{Submits,Fixes,Drops,NoSlot} must report a violation
 #   Hook.tla with Hook.cfg (the sprint hook bound to the bus hook)
 #                                      must pass            (TLC exit 0);
 #     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole} and reach checks
@@ -287,11 +287,13 @@ done
 # AttemptGroup's reversed witnesses (a sibling reports after the winner; a
 # winner without its review quorum; a winner handed on before its siblings
 # end; a deadline that leaves the reviewers running; a restart with no
-# sweep) and reach checks (a submit, a fix round, a drop), each violated.
-for m in LateSibling NoQuorum NoWait KeepsReviewers NoSweep; do
+# sweep; a fix round started while its reviewers still read; a fix round's
+# missing slot counted as no attempt run) and reach checks (a submit, a fix
+# round, a drop, a job left staged for a slot), each violated.
+for m in LateSibling NoQuorum NoWait KeepsReviewers NoSweep FixRaces NoSlotMiscount; do
     run "witness-AttemptGroup$m" violate . "AttemptGroup$m.cfg" "AttemptGroup$m.tla" 1
 done
-for m in NeverSubmits NeverFixes NeverDrops; do
+for m in NeverSubmits NeverFixes NeverDrops NeverNoSlot; do
     run "reach-AttemptGroup$m" violate . "AttemptGroup$m.cfg" AttemptGroup.tla 1
 done
 

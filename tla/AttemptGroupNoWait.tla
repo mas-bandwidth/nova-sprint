@@ -9,7 +9,7 @@ SubmitNoWait ==
   /\ submitted' = submitted \cup {cand}
   /\ dir' = [dir EXCEPT ![cand] = FALSE]
   /\ phase' = "submitted"
-  /\ UNCHANGED <<att, fixed, queue, cand, rev, worker, cleared, cancelled>>
+  /\ UNCHANGED <<att, fixed, ran, noslots, queue, cand, rev, worker, cleared, cancelled>>
 
 SpecNoWait == Init /\ [][Next \/ SubmitNoWait]_vars
 =============================================================================

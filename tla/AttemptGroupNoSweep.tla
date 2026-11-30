@@ -7,12 +7,13 @@ EXTENDS AttemptGroup
 RestartNoSweep ==
   /\ worker = "down"
   /\ worker' = "up"
-  /\ UNCHANGED <<att, dir, fixed, queue, cand, rev, phase, submitted, cleared, cancelled>>
+  /\ UNCHANGED <<att, dir, fixed, ran, noslots, queue, cand, rev, phase, submitted, cleared, cancelled>>
 
 NextNoSweep ==
-  \/ \E a \in Attempts : Pass(a) \/ Fail(a) \/ BeginReview(a) \/ Stopped(a)
-  \/ \E r \in Reviewers : RevStopped(r) \/ \E v \in {"clear", "finding", "fault"} : Answer(r, v)
-  \/ Reject \/ Unreviewed \/ Win \/ Timeout \/ WinnerSubmits \/ Exhausted \/ StopDone
+  \/ \E a \in Attempts : AttemptStep(a)
+  \/ \E r \in Reviewers : ReviewStep(r)
+  \/ \E a \in Attempts, r \in Reviewers : RevStopped(a, r)
+  \/ GroupStep
   \/ Crash \/ RestartNoSweep
 
 SpecNoSweep == Init /\ [][NextNoSweep]_vars

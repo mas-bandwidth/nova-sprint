@@ -7,10 +7,10 @@ EXTENDS AttemptGroup
 WinNoQuorum ==
   /\ Racing /\ cand # None /\ ~Found
   /\ CancelAll(cand)
-  /\ rev' = [r \in Reviewers |-> "idle"]
+  /\ rev' = [CancelAllRev EXCEPT ![cand] = IdleRev]
   /\ queue' = {}
   /\ phase' = "winning"
-  /\ UNCHANGED <<dir, fixed, cand, worker, submitted, cleared>>
+  /\ UNCHANGED <<dir, fixed, ran, noslots, cand, worker, submitted, cleared>>
 
 SpecNoQuorum == Init /\ [][Next \/ WinNoQuorum]_vars
 =============================================================================

@@ -9,13 +9,13 @@ TimeoutAttemptsOnly ==
   /\ CancelAll(None)
   /\ queue' = {}
   /\ phase' = "stopping"
-  /\ UNCHANGED <<dir, fixed, cand, rev, worker, submitted, cleared>>
+  /\ UNCHANGED <<dir, fixed, ran, noslots, cand, rev, worker, submitted, cleared>>
 
 StopDoneAttemptsOnly ==
   /\ Up /\ phase = "stopping"
   /\ \A a \in Attempts : ~Live(a) /\ ~dir[a] /\ att[a] # "passed"
   /\ phase' = "stopped"
-  /\ UNCHANGED <<att, dir, fixed, queue, cand, rev, worker, submitted, cleared, cancelled>>
+  /\ UNCHANGED <<att, dir, fixed, ran, noslots, queue, cand, rev, worker, submitted, cleared, cancelled>>
 
 SpecKeeps == Init /\ [][Next \/ TimeoutAttemptsOnly \/ StopDoneAttemptsOnly]_vars
 =============================================================================
