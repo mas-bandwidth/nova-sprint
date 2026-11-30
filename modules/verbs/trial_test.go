@@ -88,18 +88,40 @@ func TestTakeOfATrialCard(t *testing.T) {
 	if got.Isolation != store.StreamTrial || got.Referee != "./dispatch" || got.RefereeDir != refDir || got.TrialRead != "~/sdk/bin" {
 		t.Fatalf("receipt %+v, want the trial and its referee", got)
 	}
+	if got.PriorHead != "" || got.Finding != "" || got.PriorFinished {
+		t.Fatalf("receipt %+v: a trial attempt starts from the pinned base with no finding", got)
+	}
 	if out := w.ok(t, "bob", "take", "p2.r1@1", "--json"); strings.Contains(out, "referee") || strings.Contains(out, "isolation") {
 		t.Fatalf("a read's receipt carries the trial: %s", out)
 	}
+	d := sprint()
+	trialStream(&d)
+	dw := worldFrom(t, d)
+	a := dw.roster.ro.Workers["alice"]
+	a.OS = "darwin"
+	dw.roster.ro.Workers["alice"] = a
+	want(t, dw.do("alice", "take", "p1.w1@1", "--json", "--isolation", "trial"), 1, "only on Linux bench rows")
 	k := sprint()
 	trialStream(&k)
 	c := k.Cards["p1.w1"]
 	c.Holder = "carol"
 	k.Cards["p1.w1"] = c
 	kw := worldFrom(t, k)
-	want(t, kw.do("carol", "take", "p1.w1@1", "--json", "--isolation", "trial"), 1, "its work cards run only on bench rows, and carol is not one")
+	want(t, kw.do("carol", "take", "p1.w1@1", "--json", "--isolation", "trial"), 1, "its work cards run only on Linux bench rows, and carol is not one")
 	plain := newWorld(t)
 	if out := plain.ok(t, "alice", "take", "p1.w1@1", "--json"); strings.Contains(out, "isolation") {
 		t.Fatalf("an ordinary stream's receipt carries isolation: %s", out)
+	}
+}
+
+// A trial stream lands nothing: its mode is hand (another --mode with the
+// trial is refused) and land refuses its cards.
+func TestTrialStreamLandsNothing(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	want(t, w.do("carol", "stream", "set", "s", "--isolation", "trial", "--mode", "auto"), 2, "a trial stream lands nothing")
+	want(t, w.do("carol", "stream", "set", "s", "--isolation", "trial"), 0, "mode=hand")
+	if got := w.snap(t).Streams["s"].Mode; got != "hand" {
+		t.Fatalf("a trial stream's mode %q", got)
 	}
 }

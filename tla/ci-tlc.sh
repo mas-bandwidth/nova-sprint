@@ -20,7 +20,8 @@
 #     attempt, the collect after the move, the two-tier referee and its
 #     nonce) must pass; its witnesses TrialIsolation{Early,Leak,Excused,
 #     NoNonce,MissingPasses,InPlace,CandidateInDriver,SamePath,SharedShm,
-#     FaultRetries} and reach check
+#     FaultRetries,AgentFault,GateFault,BaseNoTime,NoSignalScope,PtraceOpen}
+#     and reach check
 #     TrialIsolationNeverOk must be violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
@@ -310,9 +311,11 @@ for m in NeverOpens NeverReplaced; do
 done
 run reach-TrialIsolationNeverOk violate . TrialIsolationNeverOk.cfg TrialIsolation.tla 1
 # TrialIsolation's witnesses that are cfgs on it: one path for every
-# attempt, one /dev/shm for every wall (NoCrossAttempt), a broken tree a
-# fault (BrokenIsFail).
-for m in SamePath SharedShm FaultRetries; do
+# attempt, one /dev/shm for every wall, no signal scoping, ptrace open
+# (NoCrossAttempt); a broken tree a fault (BrokenIsFail); the attempt's
+# own fault or its gate's words a fault (FaultIsBench); a base run with no
+# time passing (GreenNeedsBaseRed).
+for m in SamePath SharedShm FaultRetries AgentFault GateFault BaseNoTime NoSignalScope PtraceOpen; do
     run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Trial isolation (CARD-CONTRACT "Trial isolation"; Glenn, 2026-11-30: "I
@@ -425,4 +426,58 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 // git cannot read): its fail, never a fault dealt again.
 func trialTreeOutcome_internal(err error) Outcome {
 	return Outcome{Result: "fail", Reason: TailBytes([]byte(err.Error()), MaxReasonBytes)}
+}
+
+// trialHarnessOutcome_internal is a trial attempt's harvest outcome. Only
+// the worker's own evidence is a fault: the wall could not start the
+// harness (a refusal, an exec failure: runErr other than the wall's
+// timeout), or the worker's key proxy saw the provider refuse (402, 429,
+// 5xx: ProxyStatus, never the attempt's text). Everything the attempt can
+// write or cause (a result.json fault or fail, a refutation, a reason's
+// words, a rate limit in its output, an exit above 128, 125 to 127, the
+// wall's timeout) decides nothing: the head it left is judged
+// (harvestWorkHead_internal, the DONE-WHENs, the referee), a head that adds
+// nothing failing there. A fault would deal it again with no attempt spent.
+func trialHarnessOutcome_internal(j Job, out Outcome, runErr error) Outcome {
+	var own *WallTimeoutError
+	switch {
+	case runErr != nil && !errors.As(runErr, &own):
+		return Outcome{Result: "fault", Reason: "wall execution fault: " + runErr.Error()}
+	case j.ProxyStatus == 429:
+		return Outcome{Result: "fault", Reason: "rate limited on " + cmp.Or(j.Model, "the model") + ": provider HTTP 429 at the worker's key proxy"}
+	case j.ProxyStatus == 402 || j.ProxyStatus >= 500:
+		return Outcome{Result: "fault", Reason: fmt.Sprintf("provider HTTP %d at the worker's key proxy", j.ProxyStatus)}
+	}
+	return Outcome{Result: "ok", Reason: TailBytes([]byte("the attempt's own word, which decides nothing on a trial: "+cmp.Or(out.Result, "none")+" "+out.Reason), MaxReasonBytes)}
+}
+
+// trialGateOutcome_internal is a trial's DONE-WHEN or stream gate that did
+// not pass: what the candidate's code printed or exited with is red, never
+// a route fault or an infra fault (its words decide nothing); the wall's
+// timeout is red; only a run the worker could not start (no slot, a
+// refusal before the command, an exec failure) is a fault. The toolchain is
+// checked before the attempt (ProbeTrial), the one place it is a fault.
+func trialGateOutcome_internal(rec JobRecord, kind gateKind, cmd string, bound time.Duration, tres WallRunResult, err error) (Outcome, bool, bool) {
+	var own *WallTimeoutError
+	switch {
+	case err != nil && errors.As(err, &own):
+		return Outcome{Result: "fail", Head: rec.PushedHead, Reason: fmt.Sprintf("%s (%s) timed out after %s: %s", kind.name, cmd, bound.Round(time.Second), cmp.Or(GateTail(tres.Output, MaxReasonBytes), "no output"))}, true, false
+	case err != nil:
+		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: TailBytes([]byte(fmt.Sprintf("%s (%s) did not run: %v", kind.name, cmd, err)), MaxReasonBytes)}, true, false
+	}
+	return Outcome{Result: "fail", Head: rec.PushedHead, Reason: fmt.Sprintf("%s (%s) exit %d: %s", kind.red, cmd, tres.ExitCode, GateTail(tres.Output, MaxReasonBytes))}, true, true
+}
+
+// probeTrial_internal checks, before the attempt, what a trial runs on
+// (TrialProber): the wall's sandbox and kernel, and the toolchains.
+func (r *Runner) probeTrial_internal(ctx context.Context, j Job) error {
+	p, ok := r.Wall.(TrialProber)
+	if !ok {
+		return errors.New("this worker's wall cannot check a trial's sandbox and toolchains")
+	}
+	h, err := r.harnessOf_internal(j.HarnessName, j.Model)
+	if err == nil {
+		j.Needs = h.Needs()
+	}
+	return p.ProbeTrial(ctx, j)
 }

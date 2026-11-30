@@ -166,6 +166,7 @@ type (
 		Isolation       string `json:",omitempty"`
 		TrialRead       string `json:",omitempty"`
 		RefereeRequired bool   `json:",omitempty"`
+		RefereeBaseRed  bool   `json:",omitempty"` // the referee runs at the base too: twice its budget is reserved
 		RefereeHead     string `json:",omitempty"`
 		RefereeBase     string `json:",omitempty"`
 	}

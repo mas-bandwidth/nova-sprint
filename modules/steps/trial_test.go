@@ -8,9 +8,9 @@ import (
 )
 
 // TestTickTrialDealsOnlyToBenchRows: a trial stream's work card is dealt
-// only to a bench row, whose worker walls the attempt (CARD-CONTRACT
-// "Trial isolation"); a kin row serving the tier is passed over, and a
-// bench row is dealt to. Reversed: the same kin row is dealt an ordinary
+// only to a Linux bench row, whose worker walls the attempt (CARD-CONTRACT
+// "Trial isolation"); a kin row and a macOS bench serving the tier are
+// passed over, and a Linux bench row is dealt to. Reversed: the same kin row is dealt an ordinary
 // stream's card.
 func TestTickTrialDealsOnlyToBenchRows(t *testing.T) {
 	t.Parallel()
@@ -21,7 +21,16 @@ func TestTickTrialDealsOnlyToBenchRows(t *testing.T) {
 	s.producer("p1", "s1", "pro")
 	s.run(3)
 	s.requireState("p1", "ready")
+	s.row("m1", 1, "pro") // a macOS bench: trials are Linux-only
+	w := s.roster.Workers["m1"]
+	w.OS = "darwin"
+	s.roster.Workers["m1"] = w
+	s.run(2)
+	s.requireState("p1", "ready")
 	s.row("r1", 1, "pro")
+	w = s.roster.Workers["r1"]
+	w.OS = "linux"
+	s.roster.Workers["r1"] = w
 	s.run(2)
 	s.requireState("p1", "working")
 	for _, c := range s.snap().Cards {

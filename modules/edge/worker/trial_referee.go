@@ -82,13 +82,22 @@ const (
 	refereeMaxPlanBytes    = 4 << 20
 	refereeDefRequest      = 1 << 20
 	refereeCapRequest      = 16 << 20
-	refereeDefResponse     = 1 << 20
-	refereeCapResponse     = 16 << 20
+	refereeDefResponse     = 512 << 10 // a case's stdout and stderr, each: 1 MiB together
+	refereeCapResponse     = 512 << 10
+	refereeCapResults      = 64 << 20 // every case's output together: over it is red
 	refereeDefCaseSeconds  = 60
 	refereeCapCaseSeconds  = 600
 	refereeDefBuildSeconds = 600
 	// RefereePass starts the judge's last line when every case passed.
 	RefereePass = "NOVA-REFEREE-PASS "
+	// TrialRefereeBudget is the referee's own time, reserved out of the
+	// card's deadline before the attempt (buildJob_internal,
+	// doneWhenBound_internal): the attempt can spend none of it, and a
+	// referee step that runs over it within it is the bench's fault.
+	TrialRefereeBudget = 30 * time.Minute
+	// refereeJudgeReserve is kept, of each run's budget, for the judge
+	// after the cases.
+	refereeJudgeReserve = 5 * time.Minute
 )
 
 var refereeCaseID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -129,13 +138,11 @@ type refereeVerdict struct {
 }
 
 // refereeRun_internal is the referee protocol at rev (above).
-func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Referee, refDir, rev string, brief string, paths []string, rw RefereeWall, tg TrialGit) refereeVerdict {
-	bound, left, _ := r.doneWhenBound_internal(rec)
-	if bound <= 0 { // the attempt spent the deadline (its harness, its DONE-WHENs): red, never a fault that buys a try
-		r.logStep_internal(rec.Row, rec.Consumer, "referee", fmt.Sprintf("red: only %s of the card's deadline was left", left.Round(time.Second)), 0)
-		return refereeVerdict{}
+func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Referee, refDir, rev string, brief string, paths []string, rw RefereeWall, tg TrialGit, budget time.Duration) refereeVerdict {
+	if budget <= 0 { // the reserved budget is gone: the bench's delay, never a pass
+		return refereeVerdict{fault: "no time is left of the referee's reserved budget"}
 	}
-	deadline := r.Now().Add(bound)
+	deadline := r.Now().Add(budget)
 	remaining := func() time.Duration { return deadline.Sub(r.Now()) }
 	driverDir, err := r.trialDir_internal(rec.Consumer, TrialDriver)
 	if err != nil {
@@ -156,6 +163,10 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	phase := func(name string, reads []string, extra ...string) (WallRunResult, error) {
 		res, err := rw.RunWalled(ctx, driver, argv, reads, append(append(env[:len(env):len(env)], "NOVA_SPRINT_REFEREE_PHASE="+name), extra...), remaining(), 0)
 		r.keepRefereeLog_internal(rec, "driver "+name, rev, res)
+		var own *WallTimeoutError
+		if errors.As(err, &own) { // the referee's own step over its own budget: the bench's
+			return res, fmt.Errorf("the referee's %s ran over its budget: %w", name, err)
+		}
 		return res, err
 	}
 	// 1, 2: the driver alone, before any candidate byte exists
@@ -172,6 +183,14 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	if len(p.Cases) == 0 {
 		return refereeVerdict{} // an empty case set is red
 	}
+	// the plan must fit the budget whatever the candidate does: a build and
+	// every case at their bounds, and the judge after; else the referee's
+	// plan, not the candidate, is at fault
+	buildTimeout := time.Duration(limit_internal(p.Build.TimeoutSeconds, refereeDefBuildSeconds, int(TrialRefereeBudget/time.Second))) * time.Second
+	caseTimeout := time.Duration(limit_internal(p.CaseTimeoutSeconds, refereeDefCaseSeconds, refereeCapCaseSeconds)) * time.Second
+	if need := buildTimeout + time.Duration(len(p.Cases))*caseTimeout + refereeJudgeReserve; need > remaining() {
+		return refereeVerdict{fault: fmt.Sprintf("the referee's plan needs %s at its bounds (build, %d cases, the judge), more than the %s left of its budget", need, len(p.Cases), remaining().Round(time.Second))}
+	}
 	// 3: the candidate's build
 	candDir, err := r.trialDir_internal(rec.Consumer, TrialCandidate)
 	if err != nil {
@@ -187,7 +206,6 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		}
 	}
 	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
-	buildTimeout := min(time.Duration(limit_internal(p.Build.TimeoutSeconds, refereeDefBuildSeconds, int(remaining()/time.Second)))*time.Second, remaining())
 	res, err := rw.RunWalled(ctx, cand, p.Build.Argv, nil, nil, buildTimeout, 0)
 	r.keepRefereeLog_internal(rec, "candidate build", rev, res)
 	if verdict, done := candidateFault_internal(err); done {
@@ -201,11 +219,8 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	}
 	// 4: one fresh wall per case, reading the build and its request
 	maxReq, maxResp := limit_internal(p.MaxRequestBytes, refereeDefRequest, refereeCapRequest), limit_internal(p.MaxResponseBytes, refereeDefResponse, refereeCapResponse)
-	caseTimeout := time.Duration(limit_internal(p.CaseTimeoutSeconds, refereeDefCaseSeconds, refereeCapCaseSeconds)) * time.Second
+	total := 0
 	for i, c := range p.Cases {
-		if remaining() <= 0 { // the candidate's cases took the deadline: its own time, red
-			return refereeVerdict{}
-		}
 		run := filepath.Join(candDir, "run-"+strconv.Itoa(i))
 		req := filepath.Join(run, "request.json")
 		if err := os.MkdirAll(filepath.Join(run, "home"), 0o755); err != nil {
@@ -218,9 +233,12 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 			return refereeVerdict{fault: fmt.Sprintf("the referee's request %s: %v", c.ID, err)}
 		}
 		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
-		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(build, "repo")}, min(caseTimeout, remaining()), maxResp)
+		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(build, "repo")}, caseTimeout, maxResp)
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
+		}
+		if total += len(res.Stdout) + len(res.Stderr); total > refereeCapResults { // the candidate's output over every case's bound: red
+			return refereeVerdict{}
 		}
 		if err := keepResult_internal(filepath.Join(results, c.ID), res, err); err != nil {
 			return refereeVerdict{fault: err.Error()}
@@ -237,10 +255,14 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		return refereeVerdict{fault: err.Error()}
 	}
 	res, err = phase("judge", nil, "NOVA_SPRINT_REFEREE_DIR="+staged, "NOVA_SPRINT_NONCE_FILE="+nonceFile)
-	if verdict, done := candidateFault_internal(err); done {
-		return verdict
+	if err != nil { // the judge did not run, or ran over the referee's own budget: the bench's
+		return refereeVerdict{fault: "the referee's judge: " + err.Error()}
 	}
-	return refereeVerdict{green: err == nil && res.ExitCode == 0 && lastLine_internal(res.Stdout) == RefereePass+nonce}
+	switch res.ExitCode {
+	case 125, 126, 127, 137: // the wall's refusal, a judge it could not run, a kill: the bench's
+		return refereeVerdict{fault: fmt.Sprintf("the referee's judge exited %d (the wall's or the kernel's, not a verdict): see the referee log", res.ExitCode)}
+	}
+	return refereeVerdict{green: res.ExitCode == 0 && lastLine_internal(res.Stdout) == RefereePass+nonce}
 }
 
 // candidateFault_internal: a walled run the worker could not start (no
@@ -388,7 +410,14 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 		return fault(err.Error())
 	}
 	logPath := r.refereeLogPath_internal(*rec)
-	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg)
+	budget := func() time.Duration { // the reserved budget, never past the card's deadline less the push
+		if rec.DeadlineAt <= 0 {
+			return TrialRefereeBudget
+		}
+		left := time.Unix(rec.DeadlineAt, 0).Sub(r.Now()) - r.Timeouts.Push
+		return min(TrialRefereeBudget, left)
+	}
+	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg, budget())
 	if v.fault != "" {
 		return fault(v.fault)
 	}
@@ -397,7 +426,7 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 		return Outcome{Result: "fail", Head: rec.PushedHead, Reason: "referee red; the DONE-WHENs were green; the referee's log is kept on " + r.Host + " at " + logPath}, true
 	}
 	if ref.BaseRed && rec.BaseSHA != "" {
-		b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg)
+		b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget())
 		if b.fault != "" {
 			return fault("at the base: " + b.fault)
 		}
@@ -436,4 +465,17 @@ func (r *Runner) keepRefereeLog_internal(rec JobRecord, what, rev string, res Wa
 	}
 	_, err = fmt.Fprintf(f, "== %s at %s: exit %d\n%s\n", what, rev, res.ExitCode, res.Output)
 	r.report("keeping the referee's log", errors.Join(err, f.Close()))
+}
+
+// refereeReserve_internal is the referee's time reserved out of a trial
+// card's deadline: its budget, twice with the base's run; none without a
+// referee.
+func refereeReserve_internal(referee, baseRed bool) time.Duration {
+	switch {
+	case !referee:
+		return 0
+	case baseRed:
+		return 2 * TrialRefereeBudget
+	}
+	return TrialRefereeBudget
 }

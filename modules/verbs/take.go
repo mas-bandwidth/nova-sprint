@@ -122,8 +122,8 @@ func trialTaker(in *input, snap store.Snapshot, ro roster.Roster, c store.Card) 
 	if c.Kind != "work" || snap.Streams[c.Stream].Isolation != store.StreamTrial {
 		return nil
 	}
-	if _, bench := ro.Workers[in.actor]; !bench {
-		return refuse("stream "+c.Stream+" is a trial stream: its work cards run only on bench rows, and "+in.actor+" is not one", "nova-sprint release "+fmtCard(c.ID, c.Gen)+" --as "+in.actor+" --reason \"trial stream: bench rows only\"")
+	if w, bench := ro.Workers[in.actor]; !bench || w.OS != "linux" {
+		return refuse("stream "+c.Stream+" is a trial stream: its work cards run only on Linux bench rows, and "+in.actor+" is not one", "nova-sprint release "+fmtCard(c.ID, c.Gen)+" --as "+in.actor+" --reason \"trial stream: Linux bench rows only\"")
 	}
 	if in.str("isolation") == store.StreamTrial {
 		return nil
@@ -216,6 +216,9 @@ func (e *Engine) takenOutput(ctx context.Context, in *input, snap store.Snapshot
 		CommitName: snap.Identity.Name, CommitEmail: snap.Identity.Email}
 	if c.Kind == "work" && s.Isolation == store.StreamTrial {
 		t.Isolation, t.Referee, t.RefereeDir, t.RefereeBaseRed, t.TrialRead = s.Isolation, s.Referee, s.RefereeDir, s.RefereeBaseRed, s.TrialRead
+		// every attempt starts from the pinned base, with no earlier
+		// attempt's head and no reader's finding: each is measured alone
+		t.PriorHead, t.PriorFinished, t.Finding = "", false, ""
 	}
 	if in.has("json") {
 		b, err := json.Marshal(t)

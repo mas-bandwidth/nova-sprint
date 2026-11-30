@@ -123,10 +123,34 @@ entry under a nova-sandbox system root (Linux: /usr /bin /sbin /lib /lib64
 /opt/homebrew /opt/local /Library /private/etc /private/var/select
 /private/var/db/timezone /dev) is refused: every wall reads those.
 
-**Who takes it.** The deal gives a trial stream's work card only to bench
-rows, and take refuses it to any other row and to a bench caller without
-`--isolation trial` (an older worker), before the acknowledgement. Reads are
-staged as ever: only work attempts are isolated.
+**Who takes it.** Trials are Linux-only for now (a subreaper, Landlock's
+signal scoping, a closed /dev/shm; macOS's nova-sandbox grants /dev whole).
+The deal gives a trial stream's work card only to Linux bench rows
+(nova-config's machine os), and take refuses it to any other row and to a
+bench caller without `--isolation trial` (an older worker), before the
+acknowledgement. Reads are staged as ever: only work attempts are isolated.
+Several trials may run on one bench at once (width matters); see the limits
+for what they share.
+
+**One attempt, measured alone.** Every attempt starts from the card's pinned
+base: take sends no prior head and no reader's finding, and the worker heeds
+none; staging merges nothing in, and the head is judged on that base, no
+stream merged in after. A trial stream lands nothing: its mode is hand and
+`land` refuses its cards.
+
+**A fault is the bench's only.** A fault deals the card again with no
+attempt spent, so on a trial nothing the attempt can write or cause is one:
+its result.json (a fault, a fail, a refutation), its words (a toolchain not
+installed, a path outside PATHS, a rate limit), an exit of 125 to 127 or
+above 128, the wall's timeout. The head it left decides. Only the worker's
+own evidence is a fault: the wall refusing or failing to start before the
+agent runs, the snapshot or an export failing, the worker's key proxy seeing
+the provider refuse (402, 429, 5xx). A trial relaunches its harness only on
+the proxy's own 5xx. A DONE-WHEN or stream gate's red output is red, never a
+missing route or an infra fault: the toolchain is checked before the attempt
+(every `--trial-read` entry present and allowed, every trial tool on the
+wall's PATH inside the grants), the one place a missing toolchain is a fault
+(a route fault naming it, so the card waits for the coordinator).
 
 **The attempt** (`modules/edge/worker/trial.go`, `trial_wall.go`):
 
@@ -151,7 +175,11 @@ staged as ever: only work attempts are isolated.
    among the grants, or an `rw` grant that is not a device file under
    `/dev`. So no shared storage carries
    bytes between walls, an earlier attempt's survivor's among them. Without
-   that answer every trial wall is refused; a failed answer stands ten minutes, then it asks again. The
+   that answer every trial wall is refused. The same probe requires Linux,
+   Landlock ABI 6 or later (its scoping keeps one wall's signals and
+   abstract sockets from another's) and kernel.yama.ptrace_scope 1 or more
+   (no wall traces another's processes). Every answer, good or bad, stands
+   ten minutes, then it asks again. The
    roots it reports are the ones a closed directory may not lie under: the
    worker keeps no copy. A trial wall's PATH puts the granted toolchains'
    program directories first, and a trial tool (go, gofmt, zig, odin, java,
@@ -182,9 +210,8 @@ staged as ever: only work attempts are isolated.
    (`nova-sprint --internal-reap`, a child subreaper): what the command leaves
    running (setsid, a cleared environment, cwd /) is killed and reaped when
    it ends, and on the worker's timeout or stop (SIGTERM to its group) it
-   SIGKILLs every descendant, adopted or not, before the group's SIGKILL.
-   macOS has no subreaper: there the process group, the job sweep, step 4
-   and fresh paths are the containment. Every gate, driver, build and launch
+   SIGKILLs every descendant, adopted or not (through a pidfd where the
+   kernel has them), before the group's SIGKILL. Every gate, driver, build and launch
    directory is `<what>-<random>`, a path no earlier run or attempt used, so
    a survivor's grant never reaches a later run.
 4. After the harness the worker renames the attempt's tree out of the job
@@ -237,11 +264,19 @@ driver's ledger. Only the worker carries bytes between them. Each phase gets
    `NOVA-REFEREE-PASS <nonce>` as its last line, the nonce a random one the
    worker wrote at `NOVA_SPRINT_NONCE_FILE` for this run.
 
-Green is the DONE-WHENs green and that line from a judge that exited 0, never
-excused at the base. A stage or plan the driver could not make, a missing
-referee the receipt named (no kept referee, no referee directory on the
-bench, a worker that cannot run it), or a walled run the worker could not
-start, is a fault; anything the candidate did (a failed build, a crash, a
+The referee has its own budget, 30 minutes (twice with the base's run),
+reserved out of the card's deadline before the attempt: the harness and the
+DONE-WHENs never spend it. The plan must fit it at its bounds (the build, every
+case, five minutes for the judge), else it is the referee's fault. A
+candidate's case output is capped at 1 MiB (512 KiB of stdout and of
+stderr, truncated and marked), every case's together at 64 MiB, over which it
+is red. Green is the DONE-WHENs green and that line from a judge that exited
+0, never excused at the base. A stage or plan the driver could not make, a driver phase
+over the referee's own budget, a judge that exits 125, 126, 127 or 137 (the
+wall's or the kernel's, not a verdict), the base's run with no budget left
+(never a pass), a missing referee the receipt named (no kept referee, no
+referee directory on the bench, a worker that cannot run it), or a walled
+run the worker could not start, is a fault; anything the candidate did (a failed build, a crash, a
 timeout, an empty case set, a response the judge chokes on, exit 0 without
 the nonce line) is red. The report says only "referee red" or "referee
 green"; the driver's output goes to `<root>/referee-logs/<consumer>@<gen>.log`
@@ -254,16 +289,25 @@ A brief tags its card for the referee with `TAGS: lang=go slot=3`
 a letter and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z
 0-9 . _ -), refused at add otherwise.
 
-Limits: a launch still sees its own case's request (it must decode it), and
-every candidate wall reads the head it was built from; containment of
-survivors on macOS is the move of step 4 and fresh paths, not a
-subreaper; trials need a nova-sandbox with `--system-roots minimal`
+nova-sprint, which drives the protocol, holds no answer: it never reads the
+driver's staged ledger, and carries only requests (to candidate walls) and
+results (to the judge).
+
+Limits: trials running at once on one bench share the read-only toolchains,
+so flock, inotify and futexes on those files, and /proc/<pid>/cmdline of
+each other's processes, remain channels between them; they are accepted as
+low-bandwidth and collusion-only (two attempts would have to cooperate).
+A launch still sees its own case's request (it must decode it), and
+every candidate wall reads the head it was built from; trials need a nova-sandbox with `--system-roots minimal`
 (/dev/shm closed, SysV IPC and mqueue refused) and its `roots` verb on
 every bench (nova-tools #6527). The model:
 `tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, ExpectedNeverInCandidate,
-CollectSafe, RefereeAfterAgent, NoCrossAttempt, BrokenIsFail; survivors
-across retries, a shared /dev/shm, the candidate's grants as directories
-with their contents; reversed witnesses Early, Leak, Excused, NoNonce,
+CollectSafe, RefereeAfterAgent, NoCrossAttempt, BrokenIsFail, FaultIsBench,
+GreenNeedsBaseRed; survivors across retries, a shared /dev/shm, a concurrent
+trial on the bench, the attempt's own fault claims and its gates' output, the
+referee's own budget and its base run, the candidate's grants as directories
+with their contents; reversed witnesses AgentFault, GateFault, BaseNoTime,
+NoSignalScope, PtraceOpen, Early, Leak, Excused, NoNonce,
 MissingPasses, InPlace, CandidateInDriver, SamePath, SharedShm,
 FaultRetries; reach check NeverOk).
 

@@ -229,8 +229,8 @@ func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 	trial := false
 	if kind != "read" {
 		routes = card.NeedsRoutes(c.Brief) // only work runs gates or touches devices (#835)
-		// a trial stream's work runs only on bench rows, whose worker walls
-		// it (CARD-CONTRACT "Trial isolation"); take refuses any other
+		// a trial stream's work runs only on Linux bench rows, whose worker
+		// walls it (CARD-CONTRACT "Trial isolation"); take refuses any other
 		trial = t.v.Streams[c.Stream].Isolation == store.StreamTrial
 	}
 	key := c.Tier + "\x00" + strings.Join(routes, ",") + "\x00" + strconv.FormatBool(trial)
@@ -238,8 +238,9 @@ func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 	if !ok {
 		for _, n := range t.rowNames {
 			r := t.v.Rows[n]
-			_, bench := t.in.Roster.Workers[n]
-			if !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) || (trial && !bench) {
+			w, bench := t.in.Roster.Workers[n]
+			linuxBench := bench && w.OS == "linux" // trials are Linux-only: the reaper, Landlock's scoping, a closed /dev/shm
+			if !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) || (trial && !linuxBench) {
 				continue
 			}
 			work = append(work, t.rowFacts(r))

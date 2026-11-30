@@ -5,7 +5,7 @@ EXTENDS TrialIsolation
 
 RefereeEarly ==
   /\ phase = "running" /\ refOut' = "job"
-  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 NextW == Next \/ RefereeEarly
 

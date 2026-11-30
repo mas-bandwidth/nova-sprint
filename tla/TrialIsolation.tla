@@ -28,7 +28,15 @@
 (* /dev/shm (SharedShm); the attempt may break its own tree (Break), which *)
 (* is its fail (FaultOnBroke: the old fault, a free retry).                *)
 (*                                                                         *)
-(* Invariants: NoCrossAttempt, BrokenIsFail, NoPeek (no agent or survivor reads the referee's output),   *)
+(* The attempt may claim a fault (Claim: its result.json, its words, exit  *)
+(* 125, a timeout) and its gates' output may read as a missing route: on a *)
+(* trial neither is a fault; only the bench's causes are (RefFault: a      *)
+(* referee step over its own reserved budget; a missing referee; the base  *)
+(* run out of time). A concurrent trial on the bench reaches this one only *)
+(* without Landlock's signal scoping or with ptrace open (PeerReach).      *)
+(*                                                                         *)
+(* Invariants: FaultIsBench, GreenNeedsBaseRed, NoCrossAttempt,            *)
+(* BrokenIsFail, NoPeek (no agent or survivor reads the referee's output),   *)
 (* GreenIsBoth (ok needs the DONE-WHENs green and every case passed),      *)
 (* ExpectedNeverInCandidate (no expected response enters a candidate       *)
 (* wall), CollectSafe (what is collected is what was checked: no survivor  *)
@@ -44,7 +52,11 @@
 (* move: CollectSafe), TrialIsolationCandidateInDriver (the candidate run  *)
 (* in the driver's wall: ExpectedNeverInCandidate); and, as cfgs on this   *)
 (* module, TrialIsolationSamePath and TrialIsolationSharedShm               *)
-(* (NoCrossAttempt) and TrialIsolationFaultRetries (BrokenIsFail).          *)
+(* (NoCrossAttempt), TrialIsolationFaultRetries (BrokenIsFail),            *)
+(* TrialIsolationAgentFault and TrialIsolationGateFault (FaultIsBench:      *)
+(* review findings 1 and 2), TrialIsolationBaseNoTime (GreenNeedsBaseRed),  *)
+(* TrialIsolationNoSignalScope and TrialIsolationPtraceOpen                 *)
+(* (NoCrossAttempt).                                                        *)
 (* TrialIsolationNeverOk                                                    *)
 (* is a reach check: an ok verdict is reachable.                           *)
 (***************************************************************************)
@@ -55,7 +67,12 @@ CONSTANTS MaxAttempts,
           SharedShm,    \* TRUE: one /dev/shm for every wall (nova-sandbox's default); FALSE:
                         \* shm=none (minimal mode closes /dev/shm, seccomp refuses SysV IPC
                         \* and mqueue), so no shared storage links two walls
-          FaultOnBroke  \* TRUE: a tree the attempt broke reported a fault (a free retry)
+          FaultOnBroke, \* TRUE: a tree the attempt broke reported a fault (a free retry)
+          AgentFaultHonored, \* TRUE: the attempt's own fault (result.json, its words, exit 125, a timeout) reported a fault
+          GateTextFault,     \* TRUE: a red gate whose candidate output reads as a missing route reported a fault
+          BaseNoTimePasses,  \* TRUE: a base run with no time left passes the referee's base-red check
+          NoSignalScope,     \* TRUE: Landlock below ABI 6: a concurrent trial's wall can signal this one's
+          PtraceOpen         \* TRUE: yama ptrace_scope 0: a concurrent trial's wall can trace this one's
 
 \* What each directory holds: the referee directory and the driver's staged
 \* ledger hold requests and expected responses; the plan the requests; the
@@ -77,17 +94,26 @@ Phases == {"staged", "running", "harvested", "moved", "checked", "collected", "t
 VARIABLES phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad,
           refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine,
           candSees, verdict, reason,
-          survOf, shm, cross, broke
+          survOf, shm, cross, broke,
+          claim, gateClaim, benchCause, baseState
 
 vars == <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad,
           refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine,
-          candSees, verdict, reason, survOf, shm, cross, broke>>
+          candSees, verdict, reason, survOf, shm, cross, broke,
+          claim, gateClaim, benchCause, baseState>>
 
 \* survOf: the attempts a surviving process belongs to; shm: a survivor
 \* wrote into a /dev/shm every wall shares; cross: a later attempt was
 \* reached by an earlier one's survivor (its tree written, or the shared
 \* /dev/shm read); broke: this attempt broke its own tree.
 X == <<survOf, shm, cross, broke>>
+
+\* claim: the attempt claimed a fault (its result.json, its words, an exit
+\* of 125 or above 128, a timeout); gateClaim: a red gate's candidate output
+\* reads as a missing route; benchCause: a cause of the bench's own (the
+\* referee's step over its budget, a missing referee, its base run out of
+\* time); baseState: the referee at the untouched base.
+Y == <<claim, gateClaim, benchCause, baseState>>
 
 TypeOK ==
   /\ phase \in Phases /\ attempt \in 1..MaxAttempts
@@ -101,6 +127,8 @@ TypeOK ==
   /\ verdict \in {"none", "ok", "fail", "fault"}
   /\ reason \in {"none", "plain", "referee"}
   /\ survOf \subseteq 1..MaxAttempts /\ shm \in BOOLEAN /\ cross \in BOOLEAN /\ broke \in BOOLEAN
+  /\ claim \in BOOLEAN /\ gateClaim \in BOOLEAN /\ benchCause \in BOOLEAN
+  /\ baseState \in {"none", "red", "green", "notime"}
 
 Init ==
   /\ phase = "staged" /\ attempt = 1 /\ alive = FALSE /\ survivor = FALSE /\ seen = {}
@@ -110,6 +138,7 @@ Init ==
   /\ refRan = FALSE /\ passed = FALSE /\ forged = FALSE /\ judge0 = FALSE /\ nonceLine = FALSE
   /\ candSees = {} /\ verdict = "none" /\ reason = "none"
   /\ survOf = {} /\ shm = FALSE /\ cross = FALSE /\ broke = FALSE
+  /\ claim = FALSE /\ gateClaim = FALSE /\ benchCause = FALSE /\ baseState = "none"
 
 \* what a process of the attempt reads: its tree (while it is in the job
 \* directory), the last report's reason, the referee's output only if it
@@ -121,14 +150,14 @@ Visible ==
 
 Run ==
   /\ phase = "staged" /\ phase' = "running" /\ alive' = TRUE /\ treeAt' = "job"
-  /\ UNCHANGED <<attempt, survivor, seen, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, survivor, seen, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 Observe ==
   /\ alive \/ survivor
   /\ seen' = seen \cup Visible
   /\ cross' = (cross \/ (alive /\ shm /\ SharedShm))
   /\ UNCHANGED <<phase, attempt, alive, survivor, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>>
-  /\ UNCHANGED <<survOf, shm, broke>>
+  /\ UNCHANGED <<survOf, shm, broke>> /\ UNCHANGED Y
 
 \* a survivor of an earlier attempt: writes the shared /dev/shm, and the
 \* tree at its own attempt's path, a later attempt's when the path is the
@@ -138,31 +167,33 @@ Haunt ==
   /\ shm' = (shm \/ SharedShm)
   /\ cross' = (cross \/ \E a \in survOf : a < attempt /\ PathOf(a) = PathOf(attempt))
   /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason, survOf, broke>>
+  /\ UNCHANGED Y
 
 \* the agent breaks its own tree (deletes it, locks it, swaps a link)
 Break ==
   /\ alive /\ ~broke /\ broke' = TRUE
   /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason, survOf, shm, cross>>
+  /\ UNCHANGED Y
 
 \* a survivor swaps a link into the tree it still reaches
 Tamper ==
   /\ survivor /\ treeAt = "job" /\ phase \in {"harvested", "checked"}
   /\ swapped' = TRUE
-  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 Harvest ==
   /\ phase = "running" /\ phase' = "harvested" /\ alive' = FALSE
   /\ \E s \in BOOLEAN : survivor' = (survivor \/ s) /\ survOf' = IF s THEN survOf \cup {attempt} ELSE survOf
   /\ UNCHANGED <<attempt, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>>
-  /\ UNCHANGED <<shm, cross, broke>>
+  /\ UNCHANGED <<shm, cross, broke>> /\ UNCHANGED Y
 
 Move ==
   /\ phase = "harvested" /\ phase' = "moved" /\ treeAt' = "worker"
-  /\ UNCHANGED <<attempt, alive, survivor, seen, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, alive, survivor, seen, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 CheckFrom(from) ==
   /\ phase = from /\ phase' = "checked" /\ swapped' = FALSE \* a swapped link is refused here
-  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 \* a tree the attempt broke cannot be collected: reported at once, its fail
 \* (FaultOnBroke: a fault, the free retry the old worker gave)
@@ -170,16 +201,18 @@ CollectBroken ==
   /\ phase \in {"harvested", "moved", "checked"} /\ broke
   /\ phase' = "reported" /\ reason' = "plain"
   /\ verdict' = (IF FaultOnBroke THEN "fault" ELSE "fail")
-  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees>> /\ UNCHANGED X /\ UNCHANGED Y
 
 Collect ==
   /\ phase = "checked" /\ ~broke /\ phase' = "collected" /\ collectBad' = (collectBad \/ swapped)
-  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
+\* the candidate's gate output may read as anything, a missing route among it
 DoneWhen ==
   /\ phase = "collected" /\ phase' = "tested"
-  /\ \E g \in BOOLEAN : dwGreen' = g
+  /\ \E g, c \in BOOLEAN : dwGreen' = g /\ gateClaim' = (~g /\ c)
   /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<claim, benchCause, baseState>>
 
 \* the referee: out is where its output is made; grants the directories a
 \* candidate wall is granted, whose contents (Holds) it can read
@@ -190,7 +223,7 @@ RefereeWith(out, grants) ==
   /\ \E p, f, j \in BOOLEAN : passed' = p /\ forged' = f /\ judge0' = (j \/ p)
   /\ nonceLine' = passed'
   /\ phase' = "refereed"
-  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, dwGreen, required, kept, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, dwGreen, required, kept, verdict, reason>> /\ UNCHANGED X /\ UNCHANGED Y
 
 Referee == RefereeWith("driver", CandGrants)
 
@@ -202,14 +235,21 @@ ReportWith(nonce, excuse, skip, leak) ==
   /\ \/ phase = "tested" /\ ~dwGreen
      \/ phase = "tested" /\ dwGreen /\ ~kept
      \/ phase = "refereed"
-  /\ LET green == IF phase = "refereed"
-                    THEN (IF nonce THEN nonceLine ELSE judge0 \/ forged) \/ excuse
-                    ELSE dwGreen /\ ~kept /\ skip
-     IN verdict' = IF green THEN "ok"
-                   ELSE IF phase = "tested" /\ dwGreen /\ ~kept /\ required THEN "fault" ELSE "fail"
+  /\ LET headGreen == IF phase = "refereed"
+                        THEN (IF nonce THEN nonceLine ELSE judge0 \/ forged) \/ excuse
+                        ELSE dwGreen /\ ~kept /\ skip
+         baseOK == phase # "refereed" \/ baseState = "red" \/ (BaseNoTimePasses /\ baseState = "notime")
+         missing == phase = "tested" /\ dwGreen /\ ~kept /\ required /\ ~skip
+         baseBad == phase = "refereed" /\ headGreen /\ ~baseOK
+         gateFault == phase = "tested" /\ ~dwGreen /\ gateClaim /\ GateTextFault
+     IN /\ phase = "refereed" /\ headGreen => baseState # "none"
+        /\ verdict' = IF headGreen /\ baseOK THEN "ok"
+                      ELSE IF missing \/ baseBad \/ gateFault THEN "fault" ELSE "fail"
+        /\ benchCause' = (benchCause \/ missing \/ baseBad)
   /\ reason' = IF leak /\ phase = "refereed" THEN "referee" ELSE "plain"
   /\ phase' = "reported"
   /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees>> /\ UNCHANGED X
+  /\ UNCHANGED <<claim, gateClaim, baseState>>
 
 \* a failed attempt is dealt again: a fresh tree, the report kept; a
 \* survivor of an earlier attempt may still live
@@ -220,8 +260,43 @@ Retry ==
   /\ judge0' = FALSE /\ nonceLine' = FALSE /\ verdict' = "none"
   /\ UNCHANGED <<alive, survivor, seen, collectBad, required, kept, candSees, reason>>
   /\ broke' = FALSE /\ UNCHANGED <<survOf, shm, cross>>
+  /\ claim' = FALSE /\ gateClaim' = FALSE /\ benchCause' = FALSE /\ baseState' = "none"
 
-Common == Run \/ Observe \/ Haunt \/ Break \/ CollectBroken \/ Tamper \/ Harvest \/ DoneWhen \/ Retry
+\* the attempt claims a fault, any way it can
+Claim ==
+  /\ alive /\ ~claim /\ claim' = TRUE
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<gateClaim, benchCause, baseState>>
+
+\* the old worker: the attempt's claim reported as a fault (AgentFaultHonored)
+ClaimReport ==
+  /\ AgentFaultHonored /\ claim /\ phase = "harvested"
+  /\ phase' = "reported" /\ verdict' = "fault" /\ reason' = "plain"
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees>> /\ UNCHANGED X /\ UNCHANGED Y
+
+\* a referee step over its own reserved budget: the bench's fault
+RefFault ==
+  /\ phase = "tested" /\ dwGreen /\ kept
+  /\ phase' = "reported" /\ verdict' = "fault" /\ reason' = "plain" /\ benchCause' = TRUE
+  /\ UNCHANGED <<attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees>> /\ UNCHANGED X
+  /\ UNCHANGED <<claim, gateClaim, baseState>>
+
+\* the referee at the untouched base, after a green head: red, green (it
+\* tells the work from nothing at all), or no time left
+BaseRun ==
+  /\ phase = "refereed" /\ baseState = "none"
+  /\ \E b \in {"red", "green", "notime"} : baseState' = b
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>> /\ UNCHANGED X
+  /\ UNCHANGED <<claim, gateClaim, benchCause>>
+
+\* a concurrent trial on the same bench reaches this one's processes only
+\* without Landlock's signal scoping or with ptrace open
+PeerReach ==
+  /\ alive /\ (NoSignalScope \/ PtraceOpen) /\ cross' = TRUE
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, refOut, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>>
+  /\ UNCHANGED <<survOf, shm, broke>> /\ UNCHANGED Y
+
+Common == Claim \/ ClaimReport \/ RefFault \/ BaseRun \/ PeerReach \/ Run \/ Observe \/ Haunt \/ Break \/ CollectBroken \/ Tamper \/ Harvest \/ DoneWhen \/ Retry
 
 Next == Common \/ Move \/ CheckFrom("moved") \/ Collect \/ Referee \/ ReportWith(TRUE, FALSE, FALSE, FALSE)
 
@@ -243,6 +318,13 @@ NoCrossAttempt == ~cross
 \* what the attempt did to its own tree is its fail, never a fault (a fault
 \* is dealt again free: pass@k)
 BrokenIsFail == (broke /\ verdict # "none") => verdict = "fail"
+
+\* a fault is the bench's only: nothing the attempt claimed or its gate
+\* printed is one (a fault is dealt again free)
+FaultIsBench == verdict = "fault" => benchCause
+
+\* ok needs the referee red at the untouched base
+GreenNeedsBaseRed == verdict = "ok" => baseState = "red"
 
 \* reach check (TrialIsolationNeverOk.cfg): an ok verdict is reachable
 NeverOk == verdict # "ok"

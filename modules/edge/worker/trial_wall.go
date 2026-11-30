@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -201,10 +202,22 @@ func trialContentRefusal_internal(dir string) error {
 	return errors.New(why)
 }
 
+// TrialToolMissing is a trial read (a toolchain's directory) this bench
+// lacks: found before the attempt (ProbeTrial), a route fault, so the card
+// waits for the coordinator rather than run without its toolchain.
+type TrialToolMissing struct {
+	Dir string
+	Err error
+}
+
+func (e *TrialToolMissing) Error() string {
+	return fmt.Sprintf("trial refused: the toolchain directory %s is not on this bench (%v): install it, or take it out of --trial-read", e.Dir, e.Err)
+}
+
 // trialReads_internal are the directories j's walls read for its
 // toolchains, from the stream's allow-list (j.TrialRead, entries absolute or
 // ~/), each resolved through its links (EvalSymlinks); an entry absent on
-// this bench is left out. Refused: an entry CheckWallReads refuses (the home
+// this bench is TrialToolMissing. Refused: an entry CheckWallReads refuses (the home
 // or what holds it, a dot-directory of the home, the worker's own
 // directories); one that is an SDK root or holds one; one that is, holds or
 // lies in a closed directory (trialClosed_internal); one holding a
@@ -225,7 +238,7 @@ func trialReads_internal(cfg WallConfig, j Job) ([]string, error) {
 	for _, d := range RefereeDirs(j.TrialRead) {
 		fi, err := os.Stat(d)
 		if err != nil || !fi.IsDir() {
-			continue
+			return nil, &TrialToolMissing{Dir: d, Err: err}
 		}
 		if _, err := CheckWallReads([]string{d}, home, cfg.Own); err != nil {
 			return nil, fmt.Errorf("trial refused: --trial-read %s: %w", d, err)
@@ -414,7 +427,7 @@ const sandboxProbeRetry = 10 * time.Minute
 // /dev/shm or anything under it among the grants; an rw grant that is not
 // a device file under /dev; or no grant at all. The grants' paths are the
 // roots.
-func parseSandboxRoots_internal(out string) ([]string, error) {
+func parseSandboxRoots_internal(out string, isDevice func(string) bool) ([]string, error) {
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	if len(lines) < 2 || lines[len(lines)-1] != "shm=none" {
 		return nil, fmt.Errorf("the last line is %q, not shm=none, or no grant precedes it", lines[len(lines)-1])
@@ -431,11 +444,8 @@ func parseSandboxRoots_internal(out string) ([]string, error) {
 			return nil, fmt.Errorf("line %d grants %s, under /opt (the SDK and serialize on Linux)", i+1, p)
 		case p == "/dev" || pathUnder_internal(p, "/dev/shm"):
 			return nil, fmt.Errorf("line %d grants %s: /dev itself or /dev/shm is shared storage", i+1, p)
-		case f[1] == "rw":
-			fi, err := os.Stat(p)
-			if !pathUnder_internal(p, "/dev") || err != nil || fi.Mode()&os.ModeDevice == 0 {
-				return nil, fmt.Errorf("line %d grants %s rw, not a device file under /dev (%v)", i+1, p, err)
-			}
+		case f[1] == "rw" && (!pathUnder_internal(p, "/dev") || !isDevice(p)):
+			return nil, fmt.Errorf("line %d grants %s rw, not a device file under /dev", i+1, p)
 		}
 		roots = append(roots, p)
 	}
@@ -454,12 +464,35 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 	if w.ProbeNow != nil {
 		now = w.ProbeNow()
 	}
-	if !w.probedAt.IsZero() && (w.minimalErr == nil || now.Sub(w.probedAt) < sandboxProbeRetry) {
+	if !w.probedAt.IsZero() && now.Sub(w.probedAt) < sandboxProbeRetry {
 		return w.minimalRoots, w.minimalErr
+	}
+	goos := cmp.Or(w.Config.GOOS, runtime.GOOS)
+	if goos != "linux" {
+		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: trials run on Linux benches only (a subreaper, Landlock's signal scoping, a closed /dev/shm), not %s", ErrNoMinimalRoots, goos), now
+		return nil, w.minimalErr
+	}
+	abiOf, scopeOf, isDev := w.LandlockABI, w.PtraceScope, w.IsDevice
+	if abiOf == nil {
+		abiOf = landlockABI_internal
+	}
+	if scopeOf == nil {
+		scopeOf = ptraceScope_internal
+	}
+	if isDev == nil {
+		isDev = isDevice_internal
+	}
+	if abi, err := abiOf(); err != nil || abi < 6 {
+		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: Landlock ABI %d (%v), and a trial needs 6 or later, whose scoping keeps one wall's signals and abstract sockets from another's", ErrNoMinimalRoots, abi, err), now
+		return nil, w.minimalErr
+	}
+	if scope, err := scopeOf(); err != nil || scope < 1 {
+		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: kernel.yama.ptrace_scope is %d (%v), and a trial needs 1 or more, so no wall can trace another's processes", ErrNoMinimalRoots, scope, err), now
+		return nil, w.minimalErr
 	}
 	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "roots", "--system-roots", "minimal"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
-	roots, perr := parseSandboxRoots_internal(res.Stdout)
+	roots, perr := parseSandboxRoots_internal(res.Stdout, isDev)
 	w.minimalRoots, w.minimalErr = roots, nil
 	switch {
 	case err != nil || res.ExitCode != 0:
@@ -471,6 +504,45 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 		w.probedAt = now
 	}
 	return w.minimalRoots, w.minimalErr
+}
+
+// isDevice_internal: p is a device file (no link followed).
+func isDevice_internal(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode()&os.ModeDevice != 0
+}
+
+// ptraceScope_internal is kernel.yama.ptrace_scope.
+func ptraceScope_internal() (int, error) {
+	b, err := os.ReadFile("/proc/sys/kernel/yama/ptrace_scope")
+	if err != nil {
+		return -1, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(b)))
+}
+
+// TrialProber checks, before a trial attempt starts, what it will run on
+// (OSReserveWall has it; a wall without it faults a trial): the sandbox's
+// minimal roots and kernel, and every toolchain of the read list present
+// and allowed.
+type TrialProber interface {
+	ProbeTrial(ctx context.Context, j Job) error
+}
+
+// ProbeTrial: see TrialProber. A toolchain the bench lacks is
+// TrialToolMissing; a tool the wall's PATH would find outside the grants
+// refuses.
+func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
+	tc, err := w.trialConfig_internal(ctx)
+	if err != nil {
+		return err
+	}
+	reads, err := trialReads_internal(tc, j)
+	if err != nil {
+		return err
+	}
+	_, err = trialPath_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), reads)
+	return err
 }
 
 // goModFlag_internal is a trial's GOFLAGS: -mod=vendor when the tree

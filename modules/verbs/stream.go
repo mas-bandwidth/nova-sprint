@@ -34,6 +34,9 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
+	if mode, err = trialMode(in, trial, mode); err != nil {
+		return "", err
+	}
 	switch {
 	case !validName(name):
 		return "", misuse("stream add", "a stream's name is 1 to 128 of a-z A-Z 0-9 . _ -")
@@ -180,6 +183,9 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	trial, err := streamIsolation(in, s)
 	if err != nil {
+		return "", err
+	}
+	if mode, err = trialMode(in, trial, mode); err != nil {
 		return "", err
 	}
 	var ws []store.Write
@@ -521,4 +527,17 @@ func systemRootOf(d string) string {
 		}
 	}
 	return ""
+}
+
+// trialMode is a trial stream's landing mode: hand, so nothing lands it by
+// itself, and the land verb refuses its cards (they are measured, never
+// landed); another --mode with --isolation trial is refused.
+func trialMode(in *input, t store.SetStreamIsolation, mode string) (string, error) {
+	if t.Isolation != store.StreamTrial {
+		return mode, nil
+	}
+	if in.has("mode") && mode != "hand" {
+		return mode, misuse(in.verb, "a trial stream lands nothing: its --mode is hand")
+	}
+	return "hand", nil
 }
