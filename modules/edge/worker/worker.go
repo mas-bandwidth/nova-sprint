@@ -158,13 +158,16 @@ type (
 		// none). A harness that adds nothing over its Head added nothing over
 		// the prior head (harvestWorkHead_internal).
 		PreMerge *PreMerge `json:",omitempty"`
-		// Isolation is the receipt's ("trial": trial.go). RefereeExit and
-		// RefereeBaseExit are the referee's exits at the head and at the
-		// untouched base (nil: not run; -1: timed out).
+		// Isolation is the receipt's ("trial": trial.go), TrialRead its
+		// toolchain allow-list; RefereeRequired: the receipt named a
+		// referee, so the attempt is never green without its verdict.
+		// RefereeHead and RefereeBase are the referee's verdicts, "green" or
+		// "red", at the head and at the untouched base ("": not run).
 		Isolation       string `json:",omitempty"`
 		TrialRead       string `json:",omitempty"`
-		RefereeExit     *int   `json:",omitempty"`
-		RefereeBaseExit *int   `json:",omitempty"`
+		RefereeRequired bool   `json:",omitempty"`
+		RefereeHead     string `json:",omitempty"`
+		RefereeBase     string `json:",omitempty"`
 	}
 	StepLogger struct {
 		mu       sync.Mutex

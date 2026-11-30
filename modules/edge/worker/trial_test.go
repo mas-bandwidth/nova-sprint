@@ -2,8 +2,11 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -13,12 +16,12 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 )
 
-// Trial isolation (trial.go; Glenn, 2026-11-30: "I don't want to reward a
-// cheater"). No real time, process, socket or network: the git and the
-// walls are fakes, the trees are files.
+// Trial isolation (trial.go, trial_wall.go, trial_referee.go; Glenn,
+// 2026-11-30: "I don't want to reward a cheater"). No real time, process,
+// socket or network: the git and the walls are fakes, the trees are files.
 
 // trialGit_internal is fakeGit with a trial's staging, collect and export:
-// each export writes a marker file naming the rev into its directory.
+// each export writes a REV file naming the rev into its directory.
 type trialGit_internal struct {
 	*fakeGit
 	tmu     sync.Mutex
@@ -46,44 +49,128 @@ func (g *trialGit_internal) ExportTree(_ context.Context, _, rev, dir string) er
 	return os.WriteFile(filepath.Join(dir, "REV"), []byte(rev), 0o644)
 }
 
-// refereeWall_internal is the stream gate wall with a referee: each run is
-// recorded, at the rev its tree holds (the REV file the fake export wrote),
-// and exits as exit names "<head|base>" (0 when unnamed), printing a held-out
-// test's name.
+// refereeWall_internal is the stream gate wall with walled runs that play
+// a referee driver and a candidate. The driver stages a ledger (two cases,
+// each a request and its expected response) into its scratch, plans the
+// cases' requests, and judges: every case's response must equal its
+// expected one, and then, with judgeOK, it prints the pass line with the
+// nonce (noNonce: it exits 0 without it). The candidate builds (buildExit)
+// and answers each request with candidate[rev] (default: the expected
+// response at the head, "nothing" at the base). Every call is recorded.
 type refereeWall_internal struct {
 	streamGateWall_internal
-	rmu   sync.Mutex
-	exit  map[string]int
-	calls []refereeCall_internal
+	rmu       sync.Mutex
+	calls     []walledCall_internal
+	buildExit int
+	noNonce   bool
+	judgeExit int
+	empty     bool
+	answer    func(rev, request string) string
 }
 
-type refereeCall_internal struct {
-	j          Job
-	cmd, rev   string
-	reads, env []string
+type walledCall_internal struct {
+	j               Job
+	argv            []string
+	reads, env      []string
+	phase, rev, tag string
 }
 
-func (w *refereeWall_internal) RunReferee(_ context.Context, j Job, cmd string, reads, env []string, _ time.Duration) (WallRunResult, error) {
-	rev, err := os.ReadFile(filepath.Join(j.WorktreeDir, "REV"))
-	if err != nil {
-		return WallRunResult{ExitCode: -1}, err
-	}
+func (w *refereeWall_internal) RunWalled(_ context.Context, j Job, argv []string, reads, env []string, _ time.Duration, _ int) (WallRunResult, error) {
 	w.rmu.Lock()
 	defer w.rmu.Unlock()
-	w.calls = append(w.calls, refereeCall_internal{j: j, cmd: cmd, rev: string(rev), reads: reads, env: env})
-	w.mu.Lock()
-	w.runs = append(w.runs, "referee "+string(rev))
-	w.mu.Unlock()
-	where := "head"
-	if string(rev) == testPriorSHA {
-		where = "base"
+	get := func(name string) string { v, _ := envValue_internal(env, name); return v }
+	c := walledCall_internal{j: j, argv: argv, reads: reads, env: env, phase: get("NOVA_SPRINT_REFEREE_PHASE"), rev: get("NOVA_SPRINT_HEAD")}
+	switch {
+	case c.phase == "stage":
+		c.tag = "stage"
+		if err := os.MkdirAll(filepath.Join(get("NOVA_SPRINT_STAGED"), "ledger"), 0o700); err != nil {
+			return WallRunResult{}, err
+		}
+		for _, k := range []string{"c1", "c2"} {
+			if err := os.WriteFile(filepath.Join(get("NOVA_SPRINT_STAGED"), "ledger", k+".expected"), []byte("EXPECTED-"+k), 0o600); err != nil {
+				return WallRunResult{}, err
+			}
+		}
+	case c.phase == "plan":
+		c.tag = "plan"
+		plan := RefereePlan{}
+		plan.Build.Argv, plan.Launch.Argv = []string{"go", "build", "-o", "cand", "./cmd/leg"}, []string{"sh", "-c", `exec ./cand < "$NOVA_SPRINT_REQUEST"`}
+		if !w.empty {
+			for _, k := range []string{"c1", "c2"} {
+				plan.Cases = append(plan.Cases, struct {
+					ID      string `json:"id"`
+					Request string `json:"request"`
+				}{k, k + ".req"})
+				if err := os.WriteFile(filepath.Join(get("NOVA_SPRINT_PLAN"), k+".req"), []byte("REQUEST-"+k), 0o600); err != nil {
+					return WallRunResult{}, err
+				}
+			}
+		}
+		b, _ := json.Marshal(plan)
+		if err := os.WriteFile(filepath.Join(get("NOVA_SPRINT_PLAN"), "plan.json"), b, 0o600); err != nil {
+			return WallRunResult{}, err
+		}
+	case c.phase == "judge":
+		c.tag = "judge"
+		nonce, err := os.ReadFile(get("NOVA_SPRINT_NONCE_FILE"))
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		pass := true
+		for _, k := range []string{"c1", "c2"} {
+			got, _ := os.ReadFile(filepath.Join(get("NOVA_SPRINT_RESULTS"), k, "stdout"))
+			want, _ := os.ReadFile(filepath.Join(get("NOVA_SPRINT_STAGED"), "ledger", k+".expected"))
+			pass = pass && string(got) == string(want)
+		}
+		out := "compared 2 cases\n"
+		if pass && !w.noNonce {
+			out += RefereePass + strings.TrimSpace(string(nonce)) + "\n"
+		}
+		w.calls = append(w.calls, c)
+		return WallRunResult{ExitCode: w.judgeExit, Stdout: []byte(out), Output: []byte(out)}, nil
+	case filepath.Base(j.JobDir) == "build":
+		c.tag = "build"
+		rev, _ := os.ReadFile(filepath.Join(j.WorktreeDir, "REV"))
+		c.rev = string(rev)
+		w.calls = append(w.calls, c)
+		return WallRunResult{ExitCode: w.buildExit}, nil
+	default:
+		c.tag = "launch"
+		req, err := os.ReadFile(get("NOVA_SPRINT_REQUEST"))
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		rev, _ := os.ReadFile(filepath.Join(j.WorktreeDir, "REV"))
+		c.rev = string(rev)
+		key := strings.TrimPrefix(string(req), "REQUEST-")
+		resp := "EXPECTED-" + key
+		if string(rev) == testPriorSHA {
+			resp = "nothing"
+		}
+		if w.answer != nil {
+			resp = w.answer(string(rev), key)
+		}
+		w.calls = append(w.calls, c)
+		return WallRunResult{Stdout: []byte(resp)}, nil
 	}
-	return WallRunResult{ExitCode: w.exit[where], Output: []byte("FAIL held_out_case_17 (secret expectation)")}, nil
+	w.calls = append(w.calls, c)
+	return WallRunResult{}, nil
+}
+
+func (w *refereeWall_internal) tags() []string {
+	w.rmu.Lock()
+	defer w.rmu.Unlock()
+	var out []string
+	for _, c := range w.calls {
+		out = append(out, c.tag)
+	}
+	return out
 }
 
 // trialRunner_internal is one worker on wall with the trial git, and a
 // harvested ok trial job id kept as initJob keeps it: its receipt in the job
-// directory (no referee) and its referee outside it.
+// directory (no referee) and its referee outside it (none when ref has no
+// command).
 func trialRunner_internal(t *testing.T, wall ReserveWall, ref Referee) (*Runner, string) {
 	t.Helper()
 	clock := &gateClock_internal{sec: 1600}
@@ -110,12 +197,12 @@ func trialRunner_internal(t *testing.T, wall ReserveWall, ref Referee) (*Runner,
 
 // trialStep_internal runs the stream merge, gate and referee step of id on
 // r, a harvested ok trial work job on base testPriorSHA, and returns the
-// record it left.
-func trialStep_internal(t *testing.T, r *Runner, id string, doneWhen []string) JobRecord {
+// record it left; required: its receipt named a referee.
+func trialStep_internal(t *testing.T, r *Runner, id string, doneWhen []string, required bool) JobRecord {
 	t.Helper()
 	rec := JobRecord{Consumer: id, Producer: "p1", Stream: "schema-go", Kind: "work", Row: "vision.ds", Repo: "o/r", Forge: "github", Gen: 2, StreamRef: "sprint/s1",
 		Branch: "sprint/s1/" + id, BaseSHA: testPriorSHA, PushedHead: testCommitSHA, StartedAt: 1000, DeadlineAt: 1000 + 5400,
-		DoneWhen: doneWhen, Isolation: IsolationTrial, Outcome: Outcome{Result: "ok", Head: testCommitSHA}}
+		DoneWhen: doneWhen, Isolation: IsolationTrial, RefereeRequired: required, Outcome: Outcome{Result: "ok", Head: testCommitSHA}}
 	jobDir := filepath.Join(r.RootDir, "jobs", id)
 	if err := WriteJobRecord(jobDir, rec); err != nil {
 		t.Fatal(err)
@@ -141,113 +228,191 @@ func envValue_internal(env []string, name string) (string, bool) {
 	return "", false
 }
 
-// The referee runs last, after the DONE-WHENs, outside the job directory in
-// a fresh export of the head, with only its directory added to the reads and
-// the card's identity, PATHS and TAGS in its environment; green at exit 0.
-func TestTrialRefereeRunsAfterDoneWhenOutsideTheJob(t *testing.T) {
-	t.Parallel()
-	refDir := t.TempDir()
+// exitNumber_internal is an exit code said in a reason.
+var exitNumber_internal = regexp.MustCompile(`exit[ =:]*-?[0-9]`)
+
+func newRefereeWall_internal() *refereeWall_internal {
 	w := &refereeWall_internal{}
 	w.at = "head"
-	// the first candidate that is a directory on this bench is the referee's
+	return w
+}
+
+// The referee runs last, after the DONE-WHENs: stage, plan, the
+// candidate's build, one launch per case, judge. Green needs the judge's
+// pass line with this run's nonce; the reason names no exit. The DONE-WHEN
+// runs in the worker-only gate tree, never the job directory.
+func TestTrialRefereeProtocolGreen(t *testing.T) {
+	t.Parallel()
+	refDir := t.TempDir()
+	w := newRefereeWall_internal()
+	// the first candidate directory that is a directory on this bench is the referee's
 	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: filepath.Join(refDir, "absent") + ":" + refDir})
-	rec := trialStep_internal(t, r, id, []string{"go test ./go"})
-	if rec.Outcome.Result != "ok" || rec.RefereeExit == nil || *rec.RefereeExit != 0 || !strings.Contains(rec.Outcome.Reason, "referee green") {
-		t.Fatalf("green DONE-WHEN and referee: want ok with the referee's exit 0 recorded, got %+v exit=%v", rec.Outcome, rec.RefereeExit)
+	rec := trialStep_internal(t, r, id, []string{"go test ./go"}, true)
+	if rec.Outcome.Result != "ok" || rec.RefereeHead != "green" || !strings.Contains(rec.Outcome.Reason, "referee green") || exitNumber_internal.MatchString(rec.Outcome.Reason) {
+		t.Fatalf("green DONE-WHEN and referee: want ok, the verdict recorded and no exit in the reason, got %+v %q", rec.Outcome, rec.RefereeHead)
 	}
-	if got := w.ran(); !slices.Equal(got, []string{"head go test ./go", "referee " + testCommitSHA}) {
-		t.Fatalf("runs %q: want the DONE-WHEN at the head, then the referee at the head", got)
+	if got := w.tags(); !slices.Equal(got, []string{"stage", "plan", "build", "launch", "launch", "judge"}) {
+		t.Fatalf("referee calls %q", got)
 	}
-	c := w.calls[0]
-	jobDir := filepath.Join(r.RootDir, "jobs", id)
-	if pathUnder_internal(c.j.JobDir, jobDir) || pathUnder_internal(c.j.WorktreeDir, jobDir) || !c.j.Trial || c.j.ProxyAddr != "" {
-		t.Errorf("the referee ran in %s (job %s, trial %v, proxy %q): want a trial wall outside the job directory with no proxy", c.j.WorktreeDir, c.j.JobDir, c.j.Trial, c.j.ProxyAddr)
+	if got := w.ran(); len(got) != 1 || got[0] != "head go test ./go" {
+		t.Fatalf("gate runs %q", got)
 	}
-	if !slices.Equal(c.reads, []string{refDir}) || c.cmd != "./dispatch" {
-		t.Errorf("referee %q reads %q: want ./dispatch reading only %s", c.cmd, c.reads, refDir)
+	for _, c := range w.calls {
+		if !pathUnder_internal(c.j.JobDir, filepath.Join(r.RootDir, TrialDir, id)) || c.j.ProxyAddr != "" || !c.j.Trial {
+			t.Errorf("%s ran in %s (proxy %q, trial %v): want a trial wall in the worker-only trial directory, no proxy", c.tag, c.j.JobDir, c.j.ProxyAddr, c.j.Trial)
+		}
+	}
+	stage := w.calls[0]
+	if !slices.Equal(stage.reads, []string{refDir}) {
+		t.Errorf("stage reads %q, want only %s", stage.reads, refDir)
 	}
 	for name, want := range map[string]string{"NOVA_SPRINT_CARD": "p1", "NOVA_SPRINT_CONSUMER": id, "NOVA_SPRINT_STREAM": "schema-go",
 		"NOVA_SPRINT_PATHS": "go/slot3.go,go/slot3_test.go", "NOVA_SPRINT_TAGS": "lang=go slot=3", "NOVA_SPRINT_TAG_lang": "go",
 		"NOVA_SPRINT_TAG_slot": "3", "NOVA_SPRINT_REFEREE_DIR": refDir, "NOVA_SPRINT_HEAD": testCommitSHA} {
-		if got, _ := envValue_internal(c.env, name); got != want {
-			t.Errorf("referee env %s=%q, want %q", name, got, want)
+		if got, _ := envValue_internal(stage.env, name); got != want {
+			t.Errorf("stage env %s=%q, want %q", name, got, want)
 		}
 	}
-	if _, err := os.Stat(c.j.JobDir); !os.IsNotExist(err) {
-		t.Errorf("the referee's scratch tree %s is left after it: %v", c.j.JobDir, err)
+	for _, c := range w.calls[1:] {
+		if slices.Contains(c.reads, refDir) {
+			t.Errorf("%s reads the referee's directory", c.tag)
+		}
 	}
 }
 
-// A red referee fails the attempt; its output (the held-out tests' names)
-// is never in the report, only in a log outside every job directory.
-func TestTrialRefereeRedFailsAndWithholdsItsOutput(t *testing.T) {
+// Reversed: no expected response ever reaches a candidate wall. The
+// candidate's build and launches read only the build (and their toolchains),
+// carry no referee environment, and run where neither the ledger nor the
+// referee's directory is; the driver never runs the candidate's argv.
+func TestTrialCandidateNeverReadsTheLedger(t *testing.T) {
 	t.Parallel()
-	w := &refereeWall_internal{exit: map[string]int{"head": 1}}
-	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
-	rec := trialStep_internal(t, r, id, []string{"go test ./go"})
-	if rec.Outcome.Result != "fail" || !strings.Contains(rec.Outcome.Reason, "referee red at the head (exit 1)") || rec.RefereeExit == nil || *rec.RefereeExit != 1 {
-		t.Fatalf("red referee: want fail naming its exit, got %+v", rec.Outcome)
+	refDir := t.TempDir()
+	w := newRefereeWall_internal()
+	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: refDir})
+	trialStep_internal(t, r, id, nil, true)
+	driver := filepath.Join(r.RootDir, TrialDir, id, TrialDriver)
+	for _, c := range w.calls {
+		if c.tag != "build" && c.tag != "launch" {
+			if c.j.JobDir != driver {
+				t.Errorf("driver phase %s ran in %s, want %s", c.tag, c.j.JobDir, driver)
+			}
+			continue
+		}
+		for _, p := range slices.Concat(c.reads, []string{c.j.JobDir, c.j.WorktreeDir}) {
+			if overlaps_internal(p, driver) || overlaps_internal(p, refDir) {
+				t.Errorf("candidate %s reaches %s", c.tag, p)
+			}
+		}
+		for _, kv := range c.env {
+			if strings.Contains(kv, "REFEREE") || strings.Contains(kv, "NONCE") || strings.Contains(kv, "STAGED") || strings.Contains(kv, "RESULTS") || strings.Contains(kv, driver) {
+				t.Errorf("candidate %s env carries %s", c.tag, kv)
+			}
+		}
+		if c.tag == "launch" && (len(c.reads) != 1 || filepath.Base(c.reads[0]) != "build") {
+			t.Errorf("a launch reads %q, want only the build", c.reads)
+		}
 	}
-	if strings.Contains(rec.Outcome.Reason, "held_out_case_17") {
-		t.Fatalf("the report's reason carries the referee's output: %q", rec.Outcome.Reason)
-	}
-	log := r.refereeLogPath_internal(rec)
-	if pathUnder_internal(log, filepath.Join(r.RootDir, "jobs")) {
-		t.Fatalf("the referee's log %s is under the job directories", log)
-	}
-	if b, err := os.ReadFile(log); err != nil || !strings.Contains(string(b), "held_out_case_17") {
-		t.Fatalf("the referee's output is not kept in %s: %v %q", log, err, b)
+	// the expected responses are where only the driver reads
+	if b, err := os.ReadFile(filepath.Join(driver, "staged", "ledger", "c1.expected")); err != nil || string(b) != "EXPECTED-c1" {
+		t.Fatalf("the ledger is not in the driver's scratch: %v %q", err, b)
 	}
 }
 
-// Reversed: the referee is no regression gate. Red at the head is the
-// card's fail even when it is red at the base as well (a stream gate red
-// there too is excused); with BaseRed it must be red at the base, and green
-// there is a fault (it tells the work from nothing).
-func TestTrialRefereeIsNeverExcusedAtTheBase(t *testing.T) {
+// Red, every way the candidate can make it: a judge that exits 0 without
+// the nonce line (the candidate's output echoed), wrong responses, a build
+// that fails, an empty case set, and a judge that exits as the wall's own
+// refusal would (125: never a fault for the candidate to reroll).
+func TestTrialRefereeRedCases(t *testing.T) {
 	t.Parallel()
-	w := &refereeWall_internal{exit: map[string]int{"head": 1, "base": 1}}
+	for name, set := range map[string]func(*refereeWall_internal){
+		"no nonce":       func(w *refereeWall_internal) { w.noNonce = true },
+		"wrong answers":  func(w *refereeWall_internal) { w.answer = func(string, string) string { return "EXPECTED-c9" } },
+		"build fails":    func(w *refereeWall_internal) { w.buildExit = 1 },
+		"no cases":       func(w *refereeWall_internal) { w.empty = true },
+		"judge exit 125": func(w *refereeWall_internal) { w.judgeExit = 125 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newRefereeWall_internal()
+			set(w)
+			r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
+			rec := trialStep_internal(t, r, id, nil, true)
+			if rec.Outcome.Result != "fail" || rec.RefereeHead != "red" || !strings.HasPrefix(rec.Outcome.Reason, "referee red;") || exitNumber_internal.MatchString(rec.Outcome.Reason) {
+				t.Fatalf("want the card's fail, \"referee red\" and no exit, got %+v %q", rec.Outcome, rec.RefereeHead)
+			}
+		})
+	}
+}
+
+// With BaseRed the referee must be red at the untouched base; green there
+// is a fault naming the referee.
+func TestTrialRefereeBaseRed(t *testing.T) {
+	t.Parallel()
+	w := newRefereeWall_internal()
 	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
-	if rec := trialStep_internal(t, r, id, nil); rec.Outcome.Result != "fail" {
-		t.Fatalf("referee red at the head and the base: want the card's fail, got %+v", rec.Outcome)
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "ok" || rec.RefereeBase != "red" {
+		t.Fatalf("green at the head, red at the base: got %+v base %q", rec.Outcome, rec.RefereeBase)
 	}
-	w = &refereeWall_internal{exit: map[string]int{"base": 1}}
+	w = newRefereeWall_internal()
+	w.answer = func(_, key string) string { return "EXPECTED-" + key } // the base answers too
 	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
-	rec := trialStep_internal(t, r, id, nil)
-	if rec.Outcome.Result != "ok" || rec.RefereeBaseExit == nil || *rec.RefereeBaseExit != 1 {
-		t.Fatalf("green at the head, red at the base: want ok with the base's exit recorded, got %+v base=%v", rec.Outcome, rec.RefereeBaseExit)
-	}
-	w = &refereeWall_internal{}
-	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
-	if rec := trialStep_internal(t, r, id, nil); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "green at the untouched base") {
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "green at the untouched base") {
 		t.Fatalf("green at the base too: want a fault naming the referee, got %+v", rec.Outcome)
 	}
 }
 
+// A referee the receipt named is never skipped: no kept referee, a wall
+// that cannot run one, or no referee directory on the bench is a fault.
+// Reversed: a trial stream with no referee is judged by its DONE-WHENs.
+func TestTrialMissingRefereeFaults(t *testing.T) {
+	t.Parallel()
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "named a referee") {
+		t.Fatalf("receipt named a referee, none kept: got %+v", rec.Outcome)
+	}
+	gw := &streamGateWall_internal{at: "head"}
+	r, id = trialRunner_internal(t, gw, Referee{Command: "./dispatch", Dir: t.TempDir()})
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "cannot run a referee") {
+		t.Fatalf("a wall with no walled runs: got %+v", rec.Outcome)
+	}
+	r, id = trialRunner_internal(t, newRefereeWall_internal(), Referee{Command: "./dispatch", Dir: filepath.Join(t.TempDir(), "absent")})
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "no referee directory") {
+		t.Fatalf("no referee directory on the bench: got %+v", rec.Outcome)
+	}
+	r, id = trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	if rec := trialStep_internal(t, r, id, nil, false); rec.Outcome.Result != "ok" {
+		t.Fatalf("reversed: a trial with no referee: got %+v", rec.Outcome)
+	}
+}
+
 // A red DONE-WHEN fails the attempt and the referee is not run; the gates
-// run on a fresh export of the head, never on the attempt's own tree.
+// run on a fresh export of the head in the worker-only gate tree.
 func TestTrialDoneWhenRedSkipsTheReferee(t *testing.T) {
 	t.Parallel()
-	w := &refereeWall_internal{}
-	w.at = "head"
+	w := newRefereeWall_internal()
 	w.red = map[string]bool{"head go test ./go": true}
 	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
-	rec := trialStep_internal(t, r, id, []string{"go test ./go"})
+	rec := trialStep_internal(t, r, id, []string{"go test ./go"}, true)
 	if rec.Outcome.Result != "fail" || len(w.calls) != 0 {
-		t.Fatalf("red DONE-WHEN: want fail and no referee, got %+v and %d referee runs", rec.Outcome, len(w.calls))
+		t.Fatalf("red DONE-WHEN: want fail and no referee, got %+v and %d referee calls", rec.Outcome, len(w.calls))
 	}
 	g := r.Git.(*trialGit_internal)
-	if want := testCommitSHA + " " + filepath.Join(r.RootDir, "jobs", id, "repo"); !slices.Contains(g.exports, want) {
-		t.Errorf("exports %q: want the head exported over the attempt's tree before its gates", g.exports)
+	if want := testCommitSHA + " " + filepath.Join(r.RootDir, TrialDir, id, TrialGate, "repo"); !slices.Contains(g.exports, want) {
+		t.Errorf("exports %q: want the head exported into the worker-only gate tree", g.exports)
+	}
+	for _, e := range g.exports {
+		if strings.Contains(e, filepath.Join(r.RootDir, "jobs")) {
+			t.Errorf("an export after the attempt wrote into the job directory: %s", e)
+		}
 	}
 }
 
 // The referee's command and directory are kept outside the job directory:
-// the receipt there has neither, and the job is a trial.
+// the receipt there has neither, and the job is a trial that requires it.
 func TestTrialRefereeKeptOutOfTheJobDirectory(t *testing.T) {
 	t.Parallel()
-	refDir := "/opt/nova/schema-referee"
-	r, id := trialRunner_internal(t, &refereeWall_internal{}, Referee{Command: "./dispatch", Dir: refDir})
+	refDir := "/srv/schema-referee"
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{Command: "./dispatch", Dir: refDir})
 	b, err := os.ReadFile(filepath.Join(r.RootDir, "jobs", id, ReceiptName))
 	if err != nil {
 		t.Fatal(err)
@@ -260,14 +425,184 @@ func TestTrialRefereeKeptOutOfTheJobDirectory(t *testing.T) {
 		t.Fatalf("kept referee %+v %v %v", ref, ok, err)
 	}
 	info, _ := readReceipt_internal(filepath.Join(r.RootDir, "jobs", id))
+	info.Referee = "./dispatch" // as take's receipt has it, before the worker keeps it apart
 	job, rec := buildJob_internal(NextResponse{Row: "vision.ds"}, info, filepath.Join(r.RootDir, "jobs", id), "127.0.0.1:9", time.Unix(1600, 0))
-	if !job.Trial || rec.Isolation != IsolationTrial {
-		t.Fatalf("job trial=%v record isolation=%q: want a trial", job.Trial, rec.Isolation)
+	if !job.Trial || rec.Isolation != IsolationTrial || !rec.RefereeRequired {
+		t.Fatalf("job trial=%v record isolation=%q required=%v: want a trial that requires its referee", job.Trial, rec.Isolation, rec.RefereeRequired)
 	}
 	read := info
 	read.Kind = "read"
 	if job, _ := buildJob_internal(NextResponse{}, read, "/j", "", time.Unix(1600, 0)); job.Trial {
 		t.Fatal("a read of a trial stream's head is staged as a trial: reviewers read a checkout")
+	}
+}
+
+// The attempt's tree is moved out of the job directory, where what
+// outlived the attempt cannot reach it, before anything reads it; a tree
+// the attempt replaced with a link is refused after the move, as the
+// attempt's fail. Reversed: the job directory no longer holds the tree.
+func TestTrialTreeMovedBeforeCollect(t *testing.T) {
+	t.Parallel()
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	jobDir := filepath.Join(r.RootDir, "jobs", id)
+	if err := os.MkdirAll(filepath.Join(jobDir, "repo", "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.moveTrialTree_internal(jobDir, id)
+	if err != nil || got != filepath.Join(r.RootDir, TrialDir, id, TrialCollected) {
+		t.Fatalf("moved to %s, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(jobDir, "repo")); !os.IsNotExist(err) {
+		t.Fatalf("the job directory still holds the tree: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Dir(got)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the trial directory is not the worker's alone: %v %v", fi.Mode(), err)
+	}
+	if again, err := r.moveTrialTree_internal(jobDir, id); err != nil || again != got {
+		t.Fatalf("a restart mid-collect: %s %v", again, err)
+	}
+	if err := os.RemoveAll(got); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(jobDir, "repo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.moveTrialTree_internal(jobDir, id); err == nil || !strings.Contains(err.Error(), ErrTrialTree.Error()) {
+		t.Fatalf("a tree swapped for a link: want ErrTrialTree, got %v", err)
+	}
+}
+
+// The reaper finds its children in /proc by the parent field after the
+// command's name, which may hold spaces and parentheses.
+func TestReaperFindsItsChildren(t *testing.T) {
+	t.Parallel()
+	proc := t.TempDir()
+	for pid, stat := range map[string]string{"10": "10 (sh) S 7 10 10", "11": "11 (a b) c) S 7 11 10", "12": "12 (x) S 3 12 12", "self": "x"} {
+		if err := os.MkdirAll(filepath.Join(proc, pid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(proc, pid, "stat"), []byte(stat), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := procChildren_internal(proc, 7)
+	slices.Sort(got)
+	if !slices.Equal(got, []int{10, 11}) {
+		t.Fatalf("children of 7: %v", got)
+	}
+}
+
+// Every trial wall command runs under the reaper; an ordinary one does not.
+func TestTrialWallRunsUnderTheReaper(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fx := &trialExec_internal{}
+	w := &OSReserveWall{Exec: fx, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
+	j := Job{Consumer: "c1", Row: "r1", JobDir: dir, WorktreeDir: dir}
+	if _, err := w.RunWalled(context.Background(), j, []string{"go", "build"}, nil, nil, time.Minute, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.RunTest(context.Background(), j, "make test", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got := fx.cmds[0]; got.Argv[1] != ReapArg || got.MaxBytes != 4096 || !slices.Contains(got.Argv, "--net-deny") || slices.Contains(got.Argv, "--net-allow") {
+		t.Fatalf("a walled trial run: %q (max %d), want the reaper first, the bound, the network denied", got.Argv, got.MaxBytes)
+	}
+	if slices.Contains(fx.cmds[1].Argv, ReapArg) {
+		t.Fatalf("reversed: an ordinary gate runs under the reaper: %q", fx.cmds[1].Argv)
+	}
+}
+
+// A trial wall keeps only nova-sandbox's minimal system roots
+// (--system-roots minimal): Linux's /opt, where the SDK and serialize are, is
+// not one, so only the read list exposes anything there. A closed directory
+// under a minimal root (a referee under /usr) is refused: every wall reads
+// it. The default roots (SystemRootOf, the verbs' check) still hold /opt;
+// macOS compares case-insensitively.
+func TestTrialRefusesWhatSystemRootsExpose(t *testing.T) {
+	t.Parallel()
+	if got := SystemRootOf("linux", "/opt/nova/sdk/serialize-v2.1.1"); got != "/opt" {
+		t.Fatalf("linux default roots: %q", got)
+	}
+	if got := minimalRootOf("linux", "/opt/nova/sdk/serialize-v2.1.1"); got != "" {
+		t.Fatalf("linux minimal roots hold /opt: %q", got)
+	}
+	if got := SystemRootOf("darwin", "/library/Referee"); got != "/Library" {
+		t.Fatalf("darwin, case-insensitive: %q", got)
+	}
+	j := Job{JobDir: "/w/jobs/c1", Trial: true, TrialRead: "~/sdk/zig-0.17.1"}
+	if _, err := trialReads_internal(WallConfig{GOOS: "linux", SDKRoots: []string{"/opt/nova/sdk"}}, j); err != nil {
+		t.Fatalf("an SDK under /opt on Linux, minimal roots: %v", err)
+	}
+	j.RefereeDir = "/usr/share/referee"
+	if _, err := trialReads_internal(WallConfig{GOOS: "darwin"}, j); err == nil || !strings.Contains(err.Error(), "system root") {
+		t.Fatalf("a referee under /usr: %v", err)
+	}
+	if _, err := trialReads_internal(WallConfig{GOOS: "linux"}, Job{Trial: true, RefereeDir: "/USR/share/referee"}); err != nil {
+		t.Fatalf("linux compares case-sensitively: %v", err)
+	}
+}
+
+// Every trial wall passes --system-roots minimal; an ordinary one does not.
+// A bench whose nova-sandbox does not take it (probed once, kept) has every
+// trial wall refused before anything runs, while an ordinary wall runs.
+func TestTrialWallMinimalSystemRoots(t *testing.T) {
+	t.Parallel()
+	j := Job{JobDir: "/j", Trial: true}
+	if flags := strings.Join(sandboxFlags_internal(WallConfig{}, j, nil), " "); !strings.Contains(flags, "--system-roots minimal") {
+		t.Fatalf("trial flags %q", flags)
+	}
+	j.Trial = false
+	if flags := strings.Join(sandboxFlags_internal(WallConfig{}, j, nil), " "); strings.Contains(flags, "--system-roots") {
+		t.Fatalf("reversed: an ordinary wall's flags %q", flags)
+	}
+	dir := t.TempDir()
+	fx := &trialExec_internal{oldSandbox: true}
+	w := &OSReserveWall{Exec: fx, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
+	for range 2 {
+		if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); !errors.Is(err, ErrNoMinimalRoots) {
+			t.Fatalf("an old nova-sandbox: want ErrNoMinimalRoots, got %v", err)
+		}
+	}
+	if len(fx.cmds) != 0 || fx.probes != 1 {
+		t.Fatalf("an old nova-sandbox: %d wall commands ran and it was probed %d times, want none and once", len(fx.cmds), fx.probes)
+	}
+	if _, err := w.RunTest(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, "make test", time.Minute); err != nil || len(fx.cmds) != 1 {
+		t.Fatalf("reversed: an ordinary gate on an old nova-sandbox: %v, %d commands", err, len(fx.cmds))
+	}
+}
+
+// A trial read that holds a reference of the work by its content (a nested
+// serialize* directory, a mas-bandwidth go.mod) or one of the worker's own
+// directories is refused; so is a harness binary's directory that does.
+func TestTrialReadContentAndOwnDirs(t *testing.T) {
+	t.Parallel()
+	tool := filepath.Join(t.TempDir(), "kotlin-2.4.21")
+	if err := os.MkdirAll(filepath.Join(tool, "lib", "Serialize-copy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	j := Job{JobDir: "/w/jobs/c1", Trial: true, TrialRead: tool}
+	if _, err := trialReads_internal(WallConfig{}, j); err == nil || !strings.Contains(err.Error(), "Serialize-copy") {
+		t.Fatalf("a nested serialize tree: %v", err)
+	}
+	mod := filepath.Join(t.TempDir(), "odin-dev-2026-11a")
+	if err := os.MkdirAll(filepath.Join(mod, "vendor", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "vendor", "x", "go.mod"), []byte("module github.com/mas-bandwidth/serialize.go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j.TrialRead = mod
+	if _, err := trialReads_internal(WallConfig{}, j); err == nil || !strings.Contains(err.Error(), "go.mod") {
+		t.Fatalf("a mas-bandwidth module: %v", err)
+	}
+	own := t.TempDir()
+	j.TrialRead = own
+	if _, err := trialReads_internal(WallConfig{Own: [][2]string{{"--root", own}}}, j); err == nil {
+		t.Fatal("a trial read of the worker's own root was granted")
+	}
+	if err := trialHarnessDirsRefusal_internal(WallConfig{}, j, []string{tool}); err == nil {
+		t.Fatal("a harness binary's directory holding a serialize tree was granted")
 	}
 }
 
@@ -314,13 +649,22 @@ func TestTrialWallReadsNoCloneOrMirror(t *testing.T) {
 
 // trialExec_internal records every command and runs none.
 type trialExec_internal struct {
-	mu   sync.Mutex
-	cmds []edge.Cmd
+	mu         sync.Mutex
+	cmds       []edge.Cmd
+	oldSandbox bool // its nova-sandbox takes no --system-roots
+	probes     int
 }
 
 func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if n := len(c.Argv); n >= 3 && c.Argv[n-2] == "help" && c.Argv[n-1] == "run" { // the probe of --system-roots
+		e.probes++
+		if e.oldSandbox {
+			return edge.Result{Stdout: "usage: nova-sandbox run [--read DIR]... [--write DIR]... [--net-deny] -- CMD"}, nil
+		}
+		return edge.Result{Stdout: "usage: nova-sandbox run [--read DIR]... [--system-roots default|minimal] -- CMD"}, nil
+	}
 	e.cmds = append(e.cmds, c)
 	return edge.Result{}, nil
 }
@@ -328,8 +672,8 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 // The agent's wall never reads the referee's directory: the harness's
 // argv names it nowhere, a --wall-read grant that reaches it refuses the
 // run before anything starts, and a sibling directory beside it (macOS's
-// ~/sdk beside ~/sdk-referee) is no reach. The referee's own wall reads it,
-// with the network denied outright.
+// ~/sdk beside ~/sdk-referee) is no reach. The referee driver's stage wall
+// reads it, with the network denied outright.
 func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -362,7 +706,7 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(refDir, "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	j.RefereeDir = "/opt/nova/schema-referee:" + refDir
+	j.RefereeDir = "/srv/schema-referee:" + refDir
 	for _, grant := range []string{home, refDir, filepath.Join(refDir, "go")} {
 		fx := &trialExec_internal{}
 		g := j
@@ -378,8 +722,8 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rw.RunReferee(context.Background(), Job{Consumer: "c1", Row: "r1", Repo: "o/schema", Forge: "github", JobDir: scratch, WorktreeDir: filepath.Join(scratch, "repo"), ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}},
-		"./dispatch", []string{refDir}, []string{"NOVA_SPRINT_TAG_lang=go"}, time.Minute); err != nil {
+	if _, err := rw.RunWalled(context.Background(), Job{Consumer: "c1", Row: "r1", Repo: "o/schema", Forge: "github", JobDir: scratch, WorktreeDir: filepath.Join(scratch, "repo"), ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}},
+		[]string{"./dispatch"}, []string{refDir}, []string{"NOVA_SPRINT_TAG_lang=go"}, time.Minute, 0); err != nil {
 		t.Fatal(err)
 	}
 	rargv := strings.Join(rx.cmds[0].Argv, " ")

@@ -99,7 +99,7 @@ func runTake(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 	if !snap.Identity.Set() {
 		return "", noIdentity()
 	}
-	if err := trialTaker(in, snap, c); err != nil {
+	if err := trialTaker(in, snap, ro, c); err != nil {
 		return "", err
 	}
 	if _, acked := snap.Cursors[steps.AckCursor(snap.Epoch, id)]; !acked {
@@ -110,15 +110,22 @@ func runTake(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 	return e.takenOutput(ctx, in, snap, c, a)
 }
 
-// trialTaker refuses a work card of a trial stream to a caller that does
-// not say it isolates (--isolation trial: a bench's worker at this version
+// trialTaker refuses a work card of a trial stream to a row that is no
+// bench row (the deal gives it none: steps' candidates), and to a bench
+// row's caller that does not say it isolates (--isolation trial: a bench's worker at this version
 // or later), before the acknowledgement: a friend row or an older worker
 // would run the attempt with the stream's other branches, its history and
 // the network in reach (CARD-CONTRACT "Trial isolation"). The card stays
 // in the row's hand, unacknowledged, until it is released or its deadline
 // returns it.
-func trialTaker(in *input, snap store.Snapshot, c store.Card) error {
-	if c.Kind != "work" || snap.Streams[c.Stream].Isolation != store.StreamTrial || in.str("isolation") == store.StreamTrial {
+func trialTaker(in *input, snap store.Snapshot, ro roster.Roster, c store.Card) error {
+	if c.Kind != "work" || snap.Streams[c.Stream].Isolation != store.StreamTrial {
+		return nil
+	}
+	if _, bench := ro.Workers[in.actor]; !bench {
+		return refuse("stream "+c.Stream+" is a trial stream: its work cards run only on bench rows, and "+in.actor+" is not one", "nova-sprint release "+fmtCard(c.ID, c.Gen)+" --as "+in.actor+" --reason \"trial stream: bench rows only\"")
+	}
+	if in.str("isolation") == store.StreamTrial {
 		return nil
 	}
 	return refuse("stream "+c.Stream+" is a trial stream: its work cards run only on a bench worker that isolates the attempt (nova-sprint worker at the version with trial isolation, which takes with --isolation trial)",

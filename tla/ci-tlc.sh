@@ -16,9 +16,10 @@
 #   BaseRed.tla with BaseRed.cfg (the base-red judgement) must pass;
 #     its witnesses BaseRedNoPush, BaseRedQuietSwallows and reach checks BaseRedNever{Opens,Replaced}
 #     must be violated
-#   TrialIsolation.tla with TrialIsolation.cfg (a trial attempt's referee:
-#     never seen by an agent, never excused at the base) must pass; its
-#     witnesses TrialIsolation{Early,Leak,Excused} and reach check
+#   TrialIsolation.tla with TrialIsolation.cfg (a trial: survivors of the
+#     attempt, the collect after the move, the two-tier referee and its
+#     nonce) must pass; its witnesses TrialIsolation{Early,Leak,Excused,
+#     NoNonce,MissingPasses,InPlace,CandidateInDriver} and reach check
 #     TrialIsolationNeverOk must be violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
@@ -278,7 +279,8 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
          MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus \
-         TrialIsolationEarly TrialIsolationLeak TrialIsolationExcused; do
+         TrialIsolationEarly TrialIsolationLeak TrialIsolationExcused TrialIsolationNoNonce \
+         TrialIsolationMissingPasses TrialIsolationInPlace TrialIsolationCandidateInDriver; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
 done
 

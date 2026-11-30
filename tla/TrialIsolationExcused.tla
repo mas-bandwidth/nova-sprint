@@ -1,11 +1,9 @@
------------------------- MODULE TrialIsolationExcused ------------------------
-\* REVERSED WITNESS of TrialIsolation.tla: the referee judged as a stream
-\* gate is, a red at the head excused when it is red at the base too. The
-\* referee is red at the base by design, so every attempt would pass.
-\* GreenIsBoth must be violated.
+------------------------- MODULE TrialIsolationExcused -------------------------
+\* REVERSED WITNESS: the referee judged as a stream gate is, red at the head
+\* excused by red at the base, as it always is. GreenIsBoth must be violated.
 EXTENDS TrialIsolation
 
-NextExcused == Run \/ Observe \/ Harvest \/ DoneWhen \/ Referee \/ ReportWith(TRUE, FALSE) \/ Retry
+NextW == Common \/ Move \/ CheckFrom("moved") \/ Collect \/ Referee \/ ReportWith(TRUE, TRUE, FALSE, FALSE)
 
-SpecExcused == Init /\ [][NextExcused]_vars
+SpecW == Init /\ [][NextW]_vars
 =============================================================================

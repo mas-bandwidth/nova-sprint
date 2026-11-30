@@ -10,6 +10,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/worker"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -428,9 +429,14 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 	if in.has("referee-dir") {
 		d := in.str("referee-dir")
 		if !benchPaths(d) {
-			return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. /opt/nova/schema-referee:~/sdk-referee")
+			return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. "+DefaultRefereeDir)
+		}
+		if root := systemRootOf(d); root != "" {
+			return t, refuse("--referee-dir "+d+" lies under "+root+", a nova-sandbox system root every wall reads, so every trial attempt would read the referee", "deploy the referee in the bench worker's home: --referee-dir "+DefaultRefereeDir)
 		}
 		t.RefereeDir = d
+	} else if t.Referee != "" && t.RefereeDir == "" {
+		t.RefereeDir = DefaultRefereeDir
 	}
 	if in.has("trial-read") {
 		d := in.str("trial-read")
@@ -438,6 +444,8 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 			d = ""
 		} else if !benchPaths(d) {
 			return t, misuse(in.verb, "--trial-read is the toolchain directories a trial's walls read: absolute, clean paths or ~/ paths, ':'-separated, each a toolchain's own directory (e.g. ~/sdk/bin:~/sdk/zig-0.17.1), or none")
+		} else if root := systemRootOf(d); root != "" {
+			return t, refuse("--trial-read "+d+" lies under "+root+", a nova-sandbox system root every wall reads already", "name only toolchain directories outside the system roots, e.g. ~/sdk/zig-0.17.1")
 		}
 		t.TrialRead = d
 	}
@@ -492,4 +500,25 @@ func benchPaths(d string) bool {
 		}
 	}
 	return true
+}
+
+// DefaultRefereeDir is a referee's directory when --referee names none: in
+// the bench worker's home, which no nova-sandbox system root holds.
+const DefaultRefereeDir = "~/schema-referee"
+
+// systemRootOf is the nova-sandbox system root (Linux's or macOS's) an
+// absolute entry of the ':'-separated d lies under, "" for none; a ~/
+// entry lies in a bench's home, under none.
+func systemRootOf(d string) string {
+	for _, e := range strings.Split(d, ":") {
+		if strings.HasPrefix(e, "~/") {
+			continue
+		}
+		for _, goos := range []string{"linux", "darwin"} {
+			if root := worker.SystemRootOf(goos, e); root != "" {
+				return root
+			}
+		}
+	}
+	return ""
 }

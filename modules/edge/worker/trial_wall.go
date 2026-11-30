@@ -1,0 +1,407 @@
+package worker
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+)
+
+// sandboxSystemRoots are the paths nova-sandbox lets every wall read and run
+// (nova-tools v2.0.76 cmd/nova-sandbox spec.go systemRoots, README "System
+// roots"), by OS. A trial cannot close what lies under one: a referee
+// directory, a serialize tree or an SDK root there is readable by every
+// attempt (on Linux /opt/nova/sdk is under /opt), and the worker refuses
+// the trial (trialClosedRefusal_internal).
+var sandboxSystemRoots = map[string][]string{
+	"linux":  {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/dev", "/proc", "/run/systemd/resolve"},
+	"darwin": {"/System", "/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
+}
+
+// sandboxMinimalRoots are the system roots under `--system-roots minimal`,
+// which every trial wall passes (nova-tools rowan/sandbox-minimal-roots):
+// the defaults without /opt and the other broad ones. The worker holds a
+// trial to these; a closed directory under one is refused.
+var sandboxMinimalRoots = map[string][]string{
+	"linux":  {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/run/systemd/resolve"},
+	"darwin": {"/System", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
+}
+
+// minimalRootOf is the minimal system root of goos p lies under, "" for
+// none.
+func minimalRootOf(goos, p string) string {
+	for _, root := range sandboxMinimalRoots[goos] {
+		if samePathUnder_internal(goos, filepath.Clean(p), root) {
+			return root
+		}
+	}
+	return ""
+}
+
+// SystemRootOf is the nova-sandbox system root of goos that p lies under
+// ("" for none): what is there every wall reads.
+func SystemRootOf(goos, p string) string {
+	for _, root := range sandboxSystemRoots[goos] {
+		if samePathUnder_internal(goos, filepath.Clean(p), root) {
+			return root
+		}
+	}
+	return ""
+}
+
+// samePathUnder_internal is pathUnder_internal, case-insensitive on macOS
+// (its file systems are, by default).
+func samePathUnder_internal(goos, p, dir string) bool {
+	if goos == "darwin" {
+		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	}
+	return pathUnder_internal(p, dir)
+}
+
+// overlapsOn_internal: a is b, under it or holds it, as given and through
+// their links (EvalSymlinks; a path that does not exist is compared as
+// given), case-insensitively on macOS.
+func overlapsOn_internal(goos, a, b string) bool {
+	for _, x := range []string{filepath.Clean(a), resolvePath_internal(a)} {
+		for _, y := range []string{filepath.Clean(b), resolvePath_internal(b)} {
+			if samePathUnder_internal(goos, x, y) || samePathUnder_internal(goos, y, x) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// overlaps_internal is overlapsOn_internal on this OS.
+func overlaps_internal(a, b string) bool { return overlapsOn_internal(runtime.GOOS, a, b) }
+
+// RefereeDirs are the candidate directories a ':'-separated list of bench
+// paths names here (a referee's directory, a trial read list): each entry
+// absolute or ~/ (this worker's home), cleaned, in order.
+func RefereeDirs(spec string) []string {
+	var out []string
+	home, _ := os.UserHomeDir() // "": a ~/ entry is no candidate
+	for _, d := range strings.Split(spec, ":") {
+		if rest, ok := strings.CutPrefix(d, "~/"); ok {
+			if home == "" {
+				continue
+			}
+			d = filepath.Join(home, rest)
+		}
+		if filepath.IsAbs(d) {
+			out = append(out, filepath.Clean(d))
+		}
+	}
+	return out
+}
+
+// trialClosed_internal are the directories no trial wall may reach (beside
+// the referee's, which only the referee driver's stage reads): the SDK
+// roots' serialize* trees, the referee directories, the work clones, the
+// mirror, the siblings' trees and the worker's own root (other jobs, the
+// kept referees and records, the referee logs, the worker's clones).
+func trialClosed_internal(cfg WallConfig, j Job) []string {
+	var closed []string
+	for _, root := range cfg.SDKRoots {
+		r := resolvePath_internal(root)
+		entries, _ := os.ReadDir(r) // an SDK root that cannot be read holds nothing to close
+		for _, e := range entries {
+			if strings.HasPrefix(strings.ToLower(e.Name()), "serialize") {
+				closed = append(closed, filepath.Join(r, e.Name()))
+			}
+		}
+	}
+	closed = append(closed, RefereeDirs(j.RefereeDir)...)
+	for _, d := range []string{cfg.WorkRoot, cfg.MirrorRoot, cfg.SiblingsRoot, cfg.WorkerRoot} {
+		if d != "" {
+			closed = append(closed, d)
+		}
+	}
+	return closed
+}
+
+// trialClosedRefusal_internal refuses a trial on a bench where a closed
+// directory, or an SDK root, lies under a system root a trial wall keeps
+// (`--system-roots minimal`): every wall reads it there whatever the
+// trial's read list says.
+func trialClosedRefusal_internal(goos string, cfg WallConfig, j Job) error {
+	for _, d := range slices.Concat(trialClosed_internal(cfg, j), cfg.SDKRoots) {
+		for _, p := range []string{d, resolvePath_internal(d)} {
+			if root := minimalRootOf(goos, p); root != "" {
+				return fmt.Errorf("trial refused: %s lies under %s, a system root every wall reads, so a trial attempt would read it: move it out of %s (the referee to ~/schema-referee)", p, root, root)
+			}
+		}
+	}
+	return nil
+}
+
+// trialContentWalks caches, per resolved directory, what
+// trialContentRefusal_internal found in it ("" for clean): a toolchain does
+// not change between jobs, and its walk is long.
+var trialContentWalks sync.Map
+
+// trialContentRefusal_internal is why dir (a trial read, a harness binary's
+// directory) may not be read by a trial: it holds a directory named
+// serialize* or mas-bandwidth, or a go.mod whose module is one of
+// mas-bandwidth's (schema's, serialize's): a reference of the work.
+func trialContentRefusal_internal(dir string) error {
+	r := resolvePath_internal(dir)
+	if v, ok := trialContentWalks.Load(r); ok {
+		if v.(string) == "" {
+			return nil
+		}
+		return errors.New(v.(string))
+	}
+	why := ""
+	walkErr := filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // what the worker cannot read, the wall cannot either
+		}
+		name := strings.ToLower(d.Name())
+		switch {
+		case d.IsDir() && p != r && (strings.HasPrefix(name, "serialize") || name == "mas-bandwidth"):
+			why = fmt.Sprintf("trial refused: %s holds %s, a reference of the work a trial attempt must not read", dir, p)
+		case !d.IsDir() && name == "go.mod":
+			if b, err := os.ReadFile(p); err == nil && strings.Contains(strings.SplitN(string(b), "\n", 2)[0], "mas-bandwidth/") {
+				why = fmt.Sprintf("trial refused: %s holds %s, a module of mas-bandwidth's a trial attempt must not read", dir, p)
+			}
+		}
+		if why != "" {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if walkErr != nil && why == "" {
+		why = fmt.Sprintf("trial refused: %s could not be walked: %v", dir, walkErr)
+	}
+	trialContentWalks.Store(r, why)
+	if why == "" {
+		return nil
+	}
+	return errors.New(why)
+}
+
+// trialReads_internal are the directories j's walls read for its
+// toolchains, from the stream's allow-list (j.TrialRead, entries absolute or
+// ~/), each resolved through its links (EvalSymlinks); an entry absent on
+// this bench is left out. Refused: an entry CheckWallReads refuses (the home
+// or what holds it, a dot-directory of the home, the worker's own
+// directories); one that is an SDK root or holds one; one that is, holds or
+// lies in a closed directory (trialClosed_internal); one holding a
+// serialize* or mas-bandwidth directory or a mas-bandwidth go.mod; and one
+// holding a link that leads into a closed directory (a link elsewhere
+// outside the list leads where the wall cannot read).
+func trialReads_internal(cfg WallConfig, j Job) ([]string, error) {
+	goos := cmp.Or(cfg.GOOS, runtime.GOOS)
+	if err := trialClosedRefusal_internal(goos, cfg, j); err != nil {
+		return nil, err
+	}
+	if j.TrialRead == "" {
+		return nil, nil
+	}
+	closed := trialClosed_internal(cfg, j)
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, d := range RefereeDirs(j.TrialRead) {
+		fi, err := os.Stat(d)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if _, err := CheckWallReads([]string{d}, home, cfg.Own); err != nil {
+			return nil, fmt.Errorf("trial refused: --trial-read %s: %w", d, err)
+		}
+		r := resolvePath_internal(d)
+		for _, root := range cfg.SDKRoots {
+			if samePathUnder_internal(goos, resolvePath_internal(root), r) || samePathUnder_internal(goos, filepath.Clean(root), d) {
+				return nil, fmt.Errorf("trial refused: --trial-read %s is the SDK root %s or holds it, and the root holds trees that are no toolchain (serialize-*): name each toolchain's own directory", d, root)
+			}
+		}
+		for _, c := range closed {
+			if overlapsOn_internal(goos, d, c) || overlapsOn_internal(goos, r, c) {
+				return nil, fmt.Errorf("trial refused: --trial-read %s reaches %s, which a trial attempt never reads", d, c)
+			}
+		}
+		if err := trialContentRefusal_internal(r); err != nil {
+			return nil, err
+		}
+		if err := trialLinksRefusal_internal(goos, d, r, closed); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// trialLinksRefusal_internal refuses a link in r (the trial read d) that
+// leads into a closed directory.
+func trialLinksRefusal_internal(goos, d, r string, closed []string) error {
+	entries, err := os.ReadDir(r)
+	if err != nil {
+		return fmt.Errorf("trial refused: --trial-read %s cannot be read: %w", d, err)
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		target := resolvePath_internal(filepath.Join(r, e.Name()))
+		for _, c := range closed {
+			if overlapsOn_internal(goos, target, c) {
+				return fmt.Errorf("trial refused: %s in --trial-read %s links into %s, which a trial attempt never reads", e.Name(), d, c)
+			}
+		}
+	}
+	return nil
+}
+
+// trialHarnessDirsRefusal_internal holds the harness binary's directories
+// (HarnessDirs) to the trial read list's checks: none may reach a closed
+// directory or hold a reference of the work.
+func trialHarnessDirsRefusal_internal(cfg WallConfig, j Job, dirs []string) error {
+	goos := cmp.Or(cfg.GOOS, runtime.GOOS)
+	closed := trialClosed_internal(cfg, j)
+	for _, d := range dirs {
+		for _, c := range closed {
+			if overlapsOn_internal(goos, d, c) {
+				return fmt.Errorf("trial refused: the harness binary's directory %s reaches %s, which a trial attempt never reads", d, c)
+			}
+		}
+		for _, root := range cfg.SDKRoots {
+			if samePathUnder_internal(goos, resolvePath_internal(root), resolvePath_internal(d)) {
+				return fmt.Errorf("trial refused: the harness binary's directory %s holds the SDK root %s", d, root)
+			}
+		}
+		if err := trialContentRefusal_internal(d); err != nil {
+			return err
+		}
+		if err := trialLinksRefusal_internal(goos, d, resolvePath_internal(d), closed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// trialWallRefusal_internal is why j, a trial attempt, may not run in a
+// wall of cfg: a harness that reaches its provider with its own login, or
+// not through the key proxy; a write outside the job directory (a shared
+// config directory holds other sessions); a read or write that reaches the
+// referee's directory, or the referee's directory inside the job's. nil:
+// none.
+func trialWallRefusal_internal(cfg WallConfig, j Job) error {
+	switch {
+	case j.Needs.NetOpen:
+		return fmt.Errorf("trial refused: harness %s reaches its provider with its own login and an open network; a trial attempt reaches only the key proxy: run opencode, or claude through the proxy", cmp.Or(j.HarnessName, "?"))
+	case !j.Needs.Proxy || j.ProxyAddr == "":
+		return errors.New("trial refused: the harness does not reach its model through the worker's key proxy, the one address a trial attempt's wall opens")
+	}
+	jobDir := resolvePath_internal(j.JobDir)
+	for _, w := range slices.Concat(cfg.WritePaths, j.Needs.Writes) {
+		if w != "" && !pathUnder_internal(resolvePath_internal(w), jobDir) {
+			return fmt.Errorf("trial refused: the wall would write %s, outside the job directory (another session's state could be read there)", w)
+		}
+	}
+	for _, ref := range RefereeDirs(j.RefereeDir) {
+		if overlaps_internal(ref, j.JobDir) {
+			return fmt.Errorf("trial refused: the referee's directory %s overlaps the job directory", ref)
+		}
+		for _, p := range slices.Concat(cfg.ReadPaths, cfg.WritePaths, j.Needs.Writes) {
+			if p != "" && overlaps_internal(p, ref) {
+				return fmt.Errorf("trial refused: the wall's grant %s reaches the referee's directory %s: move the referee out of every --wall-read", p, ref)
+			}
+		}
+	}
+	return nil
+}
+
+// TrialCacheDir is, under a trial wall's job directory, where its tools'
+// caches go (trialToolEnv_internal): nothing of a trial writes outside it.
+const TrialCacheDir = "cache"
+
+// trialToolEnv_internal is env for a trial wall whose reads are reads: the
+// tools' caches inside its job directory (Go's build cache, zig's, every
+// XDG cache), Go offline (GOPROXY=off, GOFLAGS=-mod=mod, GOTOOLCHAIN=local,
+// no checksum database) with its module cache the listed pre-fetched one
+// when the trial's read list names a gomodcache* directory (read-only),
+// else an empty one in the job; GOROOT only when a read grants it (else go
+// finds its own root from its binary). A COURSIER_CACHE under a listed
+// coursier* directory is used the same way, offline.
+func trialToolEnv_internal(env []string, jobDir string, reads []string) ([]string, error) {
+	cache := filepath.Join(jobDir, TrialCacheDir)
+	modcache := filepath.Join(cache, "gomod")
+	coursier := ""
+	for _, r := range reads {
+		switch base := filepath.Base(r); {
+		case strings.HasPrefix(base, "gomodcache"):
+			modcache = r
+		case strings.HasPrefix(base, "coursier"):
+			coursier = r
+		}
+	}
+	for _, d := range []string{filepath.Join(cache, "go-build"), filepath.Join(cache, "zig"), filepath.Join(cache, "gomod")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return env, fmt.Errorf("worker: the trial's cache directory: %w", err)
+		}
+	}
+	set := map[string]string{
+		"GOCACHE": filepath.Join(cache, "go-build"), "GOMODCACHE": modcache, "GOPROXY": "off", "GOFLAGS": "-mod=mod",
+		"GOTOOLCHAIN": "local", "GOSUMDB": "off", "GONOSUMDB": "", "XDG_CACHE_HOME": cache, "ZIG_GLOBAL_CACHE_DIR": filepath.Join(cache, "zig"),
+	}
+	if coursier != "" {
+		set["COURSIER_CACHE"], set["COURSIER_MODE"] = coursier, "offline"
+	}
+	out := make([]string, 0, len(env)+len(set))
+	for _, kv := range env {
+		name, val, _ := strings.Cut(kv, "=")
+		if _, ours := set[name]; ours {
+			continue
+		}
+		if name == "GOROOT" && !slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(resolvePath_internal(val), r) }) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		if set[name] != "" {
+			out = append(out, name+"="+set[name])
+		}
+	}
+	return out, nil
+}
+
+// ErrNoMinimalRoots refuses a trial wall on a bench whose nova-sandbox does
+// not take `--system-roots minimal`: with its default roots every wall reads
+// Linux's /opt, the SDK and serialize in it, whatever the read list says.
+var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not take --system-roots minimal, so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it): install the nova-sandbox with --system-roots")
+
+// minimalRoots_internal is whether the bench's nova-sandbox takes
+// `--system-roots minimal`, asked once (`nova-sandbox help run`) and kept:
+// nil when it does; ErrNoMinimalRoots when it does not or cannot say.
+func (w *OSReserveWall) minimalRoots_internal(ctx context.Context) error {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	if w.minimalProbed {
+		return w.minimalErr
+	}
+	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
+	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "help", "run"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
+	out := res.Stdout + res.Stderr
+	if err != nil || res.ExitCode != 0 || !strings.Contains(out, "--system-roots") || !strings.Contains(out, "minimal") {
+		w.minimalErr = fmt.Errorf("%w (%s help run: exit %d, %v)", ErrNoMinimalRoots, bin, res.ExitCode, err)
+	}
+	if ctx.Err() == nil { // a stop mid-probe is no answer
+		w.minimalProbed = true
+	}
+	return w.minimalErr
+}

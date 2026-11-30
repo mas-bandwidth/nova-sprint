@@ -14,7 +14,7 @@ import (
 // --isolation trial and the referee; take gives a trial stream's work card
 // only to a caller that isolates it, with the referee in its receipt.
 
-const refDir = "/opt/nova/schema-referee"
+const refDir = "/srv/schema-referee"
 
 func trialStream(s *store.Snapshot) {
 	st := s.Streams["s"]
@@ -42,12 +42,22 @@ func TestStreamIsolationSetAndCleared(t *testing.T) {
 	}
 }
 
+// A referee with no --referee-dir is in the bench worker's home,
+// ~/schema-referee, under no system root.
+func TestStreamRefereeDirDefault(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	want(t, w.do("carol", "stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch"), 0, "referee_dir="+DefaultRefereeDir)
+}
+
 func TestStreamIsolationRefusals(t *testing.T) {
 	t.Parallel()
 	runCases(t, []tcase{
 		{name: "unknown isolation", as: "carol", args: []string{"stream", "set", "s", "--isolation", "strict"}, exit: 2, want: []string{"--isolation is trial, or none"}},
 		{name: "referee off trial", as: "carol", args: []string{"stream", "set", "s", "--referee", "./dispatch", "--referee-dir", refDir}, exit: 2, want: []string{"a referee runs only on a trial stream"}},
-		{name: "referee no dir", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch"}, exit: 2, want: []string{"a referee needs its directory"}},
+		{name: "referee under a system root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/nova/schema-referee"}, exit: 1, want: []string{"lies under /opt, a nova-sandbox system root", "--referee-dir ~/schema-referee"}},
+		{name: "referee under macOS's", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/Library/referee"}, exit: 1, want: []string{"lies under /Library"}},
+		{name: "trial read under a system root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--trial-read", "/usr/local/go"}, exit: 1, want: []string{"lies under /usr"}},
 		{name: "relative dir", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "referee"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
 		{name: "referee a pipe", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./a | tee b", "--referee-dir", refDir}, exit: 1, want: []string{"referee ./a | tee b is not one command"}},
 		{name: "home-relative escape", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/r:~/../x"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
@@ -58,7 +68,8 @@ func TestStreamIsolationRefusals(t *testing.T) {
 }
 
 // Reversed: a trial stream's work card is refused to a taker that does not
-// isolate (a friend row, an older bench worker), before the acknowledgement;
+// isolate (an older bench worker), and to a kin row even when it says it
+// does, before the acknowledgement;
 // a bench worker that does gets the referee in its receipt. A read of the
 // same stream is taken as ever, and carries no referee.
 func TestTakeOfATrialCard(t *testing.T) {
@@ -80,6 +91,13 @@ func TestTakeOfATrialCard(t *testing.T) {
 	if out := w.ok(t, "bob", "take", "p2.r1@1", "--json"); strings.Contains(out, "referee") || strings.Contains(out, "isolation") {
 		t.Fatalf("a read's receipt carries the trial: %s", out)
 	}
+	k := sprint()
+	trialStream(&k)
+	c := k.Cards["p1.w1"]
+	c.Holder = "carol"
+	k.Cards["p1.w1"] = c
+	kw := worldFrom(t, k)
+	want(t, kw.do("carol", "take", "p1.w1@1", "--json", "--isolation", "trial"), 1, "its work cards run only on bench rows, and carol is not one")
 	plain := newWorld(t)
 	if out := plain.ok(t, "alice", "take", "p1.w1@1", "--json"); strings.Contains(out, "isolation") {
 		t.Fatalf("an ordinary stream's receipt carries isolation: %s", out)

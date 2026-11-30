@@ -110,8 +110,10 @@ type (
 		Output         []byte // stdout then stderr, as the classifier reads it
 		Stdout, Stderr []byte
 		Argv           []string // the wall's command line as run
-		Nonce          string
-		Elapsed        time.Duration
+		// Truncated: the output ran over its bound (WallConfig.OutputMax).
+		Truncated bool
+		Nonce     string
+		Elapsed   time.Duration
 	}
 	ReserveWall interface {
 		RunHarness(ctx context.Context, j Job, argv, env []string, timeout time.Duration) (WallRunResult, error)
@@ -602,7 +604,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		PriorFinished: info.PriorFinished, Harness: rowInfo.Harness,
 	}
 	if job.Trial {
-		rec.Isolation, rec.TrialRead = IsolationTrial, info.TrialRead
+		rec.Isolation, rec.TrialRead, rec.RefereeRequired = IsolationTrial, info.TrialRead, info.Referee != ""
 	}
 	return job, rec
 }
@@ -872,6 +874,10 @@ func (r *Runner) harvestWorkHead_internal(ctx context.Context, job Job, rec *Job
 	// does. Only its fault and its refutation stand.
 	byHead := out.Result != "fault" && !card.Refuted(out.Reason)
 	switch {
+	case herr != nil && errors.Is(herr, ErrTrialTree):
+		// the attempt's own tree could not be collected (a link, a file
+		// git cannot read): the attempt's fail, never a fault dealt again
+		return Outcome{Result: "fail", Reason: TailBytes([]byte(herr.Error()), MaxReasonBytes)}
 	case herr != nil && byHead:
 		return Outcome{Result: "fault", Reason: "seal fault: " + herr.Error()}
 	case herr != nil:
@@ -1086,6 +1092,23 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 		}
 	}
 	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec), TrialRead: rec.TrialRead}
+	if tJob.Trial {
+		// A trial's gates run in a worker-only directory, never the job's
+		// (what outlived the attempt may still reach that), with a fresh
+		// home and caches the attempt never wrote (trial.go).
+		gate, err := r.trialDir_internal(rec.Consumer, TrialGate)
+		if err == nil {
+			for _, sub := range []string{"home", "tmp", "data"} {
+				err = errors.Join(err, os.MkdirAll(filepath.Join(gate, sub), 0o755))
+			}
+		}
+		if err != nil {
+			rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the trial's gate directory: " + err.Error()}
+			r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
+			return nil
+		}
+		tJob.JobDir, tJob.WorktreeDir, tJob.ProxyAddr = gate, filepath.Join(gate, "repo"), ""
+	}
 	if err := r.applyRebased_internal(ctx, tJob, *rec); err != nil {
 		rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the rebased head could not be checked out for the done-when tests: " + err.Error()}
 		r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
@@ -1125,16 +1148,17 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 	} else if note != "" {
 		rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; "+note, "; ")), MaxReasonBytes)
 	}
-	if trialJob_internal(*rec) && r.Wall != nil && r.Git != nil {
+	if trialJob_internal(*rec) {
 		// The referee, last, outside the attempt's wall: never excused at
-		// the base (trial.go, refereeStep_internal).
+		// the base, never green without it when the receipt named one
+		// (trial_referee.go, refereeStep_internal).
 		if out, red := r.refereeStep_internal(ctx, jobDir, rec); red {
 			rec.Outcome = out
 			r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
 			return nil
 		}
-		if rec.RefereeExit != nil {
-			rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; trial: DONE-WHENs and referee green at the head (referee exit 0)", "; ")), MaxReasonBytes)
+		if rec.RefereeHead == "green" {
+			rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; trial: DONE-WHENs green; referee green", "; ")), MaxReasonBytes)
 		}
 	}
 	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead {
@@ -1431,8 +1455,8 @@ func (r *Runner) applyRebased_internal(ctx context.Context, j Job, rec JobRecord
 		return nil
 	}
 	if trialJob_internal(rec) {
-		// The attempt's tree is replaced by a fresh export of the head,
-		// outside the wall: what it changed outside PATHS is gone.
+		// A fresh export of the head into the worker-only gate tree
+		// (j.WorktreeDir): what the attempt changed outside PATHS is gone.
 		tg, ok := r.Git.(TrialGit)
 		if !ok || rec.Outcome.Head == "" {
 			return errors.New("this worker's git cannot export a trial head")
@@ -2292,6 +2316,15 @@ type OSReserveWall struct {
 	// in the binary), after every wall command: the command's own group is
 	// nova-reserve's child's, not the one KillGroup reaches. nil: none.
 	KillJob func(jobDir string) (int, error)
+	// probeMu guards the one probe of nova-sandbox's --system-roots
+	// (minimalRoots_internal) and its answer.
+	probeMu       sync.Mutex
+	minimalProbed bool
+	minimalErr    error
+	// Reaper is put before every trial wall command (Linux: nova-sprint
+	// --internal-reap --, ReapMain), so whatever of it outlives it is
+	// killed with it. nil: none.
+	Reaper []string
 }
 
 // OSKillGroup kills process group pgid (a wall command's, whose leader has
@@ -2334,7 +2367,13 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		if lookPath == nil {
 			lookPath = exec.LookPath
 		}
-		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), HarnessDirs(argv[0], lookPath)...)
+		dirs := HarnessDirs(argv[0], lookPath)
+		if j.Trial {
+			if err := trialHarnessDirsRefusal_internal(w.Config, j, dirs); err != nil {
+				return WallRunResult{}, err
+			}
+		}
+		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), dirs...)
 	}
 	if j.Trial {
 		reads, err := trialReads_internal(w.Config, j)
@@ -2352,11 +2391,15 @@ func (w *OSReserveWall) RunTest(ctx context.Context, j Job, cmdStr string, timeo
 	return w.runGate_internal(ctx, j, cmdStr, nil, nil, timeout)
 }
 
-// RunReferee: see RefereeWall. j carries no proxy and no harness needs,
-// so its wall is denied the network outright (sandboxFlags_internal).
-func (w *OSReserveWall) RunReferee(ctx context.Context, j Job, cmdStr string, reads, env []string, timeout time.Duration) (WallRunResult, error) {
+// RunWalled: see RefereeWall. j is a trial's with no proxy and no
+// harness needs, so its wall is denied the network outright
+// (sandboxFlags_internal) and reads the trial's toolchains and reads.
+func (w *OSReserveWall) RunWalled(ctx context.Context, j Job, argv []string, reads, env []string, timeout time.Duration, maxOutput int) (WallRunResult, error) {
 	j.Trial, j.ProxyAddr, j.Needs = true, "", Needs{}
-	return w.runGate_internal(ctx, j, cmdStr, reads, env, timeout)
+	if len(argv) == 0 {
+		return WallRunResult{}, errors.New("a walled command needs a program")
+	}
+	return w.runArgv_internal(ctx, j, argv, reads, env, timeout, maxOutput)
 }
 
 // runGate_internal is RunTest's body, with reads granted beside the
@@ -2366,6 +2409,14 @@ func (w *OSReserveWall) runGate_internal(ctx context.Context, j Job, cmdStr stri
 	if why != "" {
 		return WallRunResult{}, fmt.Errorf("gate %q is not one command: %s: %s", cmdStr, why, edge.GateFix)
 	}
+	return w.runArgv_internal(ctx, j, fields, reads, extra, timeout, 0)
+}
+
+// runArgv_internal is a gate's or walled command's run: fields in j's
+// tree, reads granted beside the wall's (a trial's: its toolchains only),
+// extra added to the sanitized environment, the output capped at
+// maxOutput (0: edge's default).
+func (w *OSReserveWall) runArgv_internal(ctx context.Context, j Job, fields, reads, extra []string, timeout time.Duration, maxOutput int) (WallRunResult, error) {
 	env, release, err := gateJobserver_internal(append(SanitizeWallEnv(w.environ_internal(), j.JobDir), extra...), j.JobDir)
 	if err != nil {
 		return WallRunResult{}, err
@@ -2387,7 +2438,7 @@ func (w *OSReserveWall) runGate_internal(ctx context.Context, j Job, cmdStr stri
 		}
 		cfg.ReadPaths = append(cfg.ReadPaths, more...)
 	}
-	cfg.ReserveWait = stepReserveWait_internal(cfg.ReserveWait, timeout)
+	cfg.ReserveWait, cfg.OutputMax = stepReserveWait_internal(cfg.ReserveWait, timeout), maxOutput
 	return w.runWallCmd_internal(ctx, j, cfg, fields, env, timeout)
 }
 
@@ -2605,6 +2656,11 @@ func (w *OSReserveWall) sdkWallEnv_internal(ctx context.Context, env []string, t
 }
 
 func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg WallConfig, cmdArgv, env []string, timeout time.Duration) (WallRunResult, error) {
+	if j.Trial {
+		if err := w.minimalRoots_internal(ctx); err != nil {
+			return WallRunResult{}, err
+		}
+	}
 	fallbackPID := nextWallPID_internal()
 	nonce := fmt.Sprintf("n-%d", fallbackPID)
 	env, err := w.sdkWallEnv_internal(ctx, slices.Clone(env), timeout)
@@ -2612,11 +2668,17 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 		return WallRunResult{}, err
 	}
 	env, err = CargoWallEnv(GoWallEnv(env, w.Config), w.Config, j.JobDir)
+	if err == nil && j.Trial {
+		env, err = trialToolEnv_internal(env, j.JobDir, cfg.ReadPaths)
+	}
 	if err != nil {
 		return WallRunResult{}, err
 	}
 	env = append(env, "NOVA_WORKER_NONCE="+nonce)
 	argv := BuildWallArgv(cfg, j, env, cmdArgv)
+	if j.Trial && len(w.Reaper) > 0 {
+		argv = append(slices.Clone(w.Reaper), argv...)
+	}
 	// The wait for a slot and the command's run are timed apart: the
 	// whole of nova-reserve run is bounded by the wait plus timeout, so a
 	// command held at the last moment of its wait still has all of timeout
@@ -2624,7 +2686,7 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	// out", the card blamed for the bench's queue).
 	wait := cmp.Or(cfg.ReserveWait, 5*time.Second)
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{
-		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + timeout,
+		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + timeout, MaxBytes: cfg.OutputMax,
 		OnStart: func(pid int) {
 			if pid <= 0 || pid == os.Getpid() {
 				pid = fallbackPID
@@ -2653,7 +2715,7 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 		n, err := w.KillJob(j.JobDir)
 		leftovers, leftoverErr = leftovers+n, errors.Join(leftoverErr, err)
 	}
-	out := WallRunResult{Leftovers: leftovers, LeftoverErr: leftoverErr, ExitCode: res.ExitCode, Output: []byte(strings.TrimPrefix(combined, "\n")), Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr),
+	out := WallRunResult{Truncated: res.Truncated, Leftovers: leftovers, LeftoverErr: leftoverErr, ExitCode: res.ExitCode, Output: []byte(strings.TrimPrefix(combined, "\n")), Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr),
 		Argv: argv, PID: pid, Nonce: nonce, Elapsed: res.Duration}
 	if noSlot_internal(res) {
 		return out, fmt.Errorf("%w: waited %s: %w", ErrNoSlot, wait, edge.Failure(argv, nil, res.ExitCode, res.Stdout, res.Stderr, nil))

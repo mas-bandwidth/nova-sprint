@@ -3,6 +3,7 @@ package steps
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
@@ -225,15 +226,20 @@ func (t *tick) streamFacts(s string) StreamFacts {
 // was asked; serving drops the resting rows.
 func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 	var routes []string
+	trial := false
 	if kind != "read" {
 		routes = card.NeedsRoutes(c.Brief) // only work runs gates or touches devices (#835)
+		// a trial stream's work runs only on bench rows, whose worker walls
+		// it (CARD-CONTRACT "Trial isolation"); take refuses any other
+		trial = t.v.Streams[c.Stream].Isolation == store.StreamTrial
 	}
-	key := c.Tier + "\x00" + strings.Join(routes, ",")
+	key := c.Tier + "\x00" + strings.Join(routes, ",") + "\x00" + strconv.FormatBool(trial)
 	work, ok := t.candCache[key]
 	if !ok {
 		for _, n := range t.rowNames {
 			r := t.v.Rows[n]
-			if !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) {
+			_, bench := t.in.Roster.Workers[n]
+			if !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) || (trial && !bench) {
 				continue
 			}
 			work = append(work, t.rowFacts(r))

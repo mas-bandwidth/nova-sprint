@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -193,7 +194,7 @@ func newOSRunner_internal(ctx context.Context, c Config, home string, providers 
 		return nil, err
 	}
 	wall.ReserveBin, wall.SandboxBin, wall.ReserveWait, wall.NetDeny, wall.WorkRoot, wall.MirrorRoot = "nova-reserve", "nova-sandbox", timeouts.ReserveWait, true, workRoot, mirrorRoot
-	wall.SDKRoots = []string{filepath.Join(home, "sdk")}
+	wall.SDKRoots, wall.Own, wall.WorkerRoot, wall.SiblingsRoot = []string{filepath.Join(home, "sdk")}, own, root, filepath.Join(filepath.Dir(mirrorRoot), "siblings")
 	if envSh := filepath.Join(home, "sdk", "env.sh"); slices.Contains(c.WallReads, filepath.Join(home, "sdk")) {
 		if st, err := os.Stat(envSh); err == nil && st.Mode().IsRegular() {
 			wall.SDKEnv = envSh
@@ -210,7 +211,7 @@ func newOSRunner_internal(ctx context.Context, c Config, home string, providers 
 			Token: c.lookupEnv_internal(forge.TokenEnv), GitHubCredential: "gh"},
 		Now: time.Now, Sleep: time.Sleep, After: time.After, WakeEvery: WakeEvery,
 		BusHook: OSBusHook{Env: BusEnv(os.Environ()), ClaimWait: timeouts.BusClaim}.Start,
-		Wall:    &OSReserveWall{UseSandbox: true, Exec: ex, KillGroup: OSKillGroup, KillJob: killJob, Config: wall},
+		Wall:    &OSReserveWall{UseSandbox: true, Exec: ex, KillGroup: OSKillGroup, KillJob: killJob, Config: wall, Reaper: reaper_internal()},
 		KillJob: killJob,
 		Procs:   OSProcessTable{}, Proxy: proxy, Exec: ex, ProxyAddr: proxyAddr, DefaultHarness: h, Timeouts: timeouts,
 		Warn: out, Meter: OSMeter{Exec: ex, ReserveBin: "nova-reserve", CPU: NewOSCPUSampler(ex)},
@@ -329,4 +330,15 @@ func SplitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// reaper_internal is the reaper before every trial wall command: this
+// binary's ReapMain, on Linux only (the subreaper is Linux's); nil
+// elsewhere, or when the binary cannot name itself.
+func reaper_internal() []string {
+	exe, err := os.Executable()
+	if runtime.GOOS != "linux" || err != nil {
+		return nil
+	}
+	return []string{exe, ReapArg, "--"}
 }

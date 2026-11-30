@@ -650,6 +650,18 @@ type WallConfig struct {
 	// trial's read list may name the toolchains under one, never a root
 	// itself or what holds it, nor its serialize* trees (trialReads_internal).
 	SDKRoots []string
+	// Own are the worker's own directories (a flag and its directory, as
+	// CheckWallReads takes them); WorkerRoot is its --root (jobs, kept
+	// referees and records, its clones, the referee logs) and SiblingsRoot
+	// the staged siblings' trees: a trial's walls reach none of them.
+	Own                      [][2]string
+	WorkerRoot, SiblingsRoot string
+	// GOOS is the OS whose nova-sandbox system roots a trial is held to
+	// (SystemRootOf); "" is this one (a unit test names another).
+	GOOS string
+	// OutputMax caps a wall command's output (edge.Cmd.MaxBytes; 0: edge's
+	// default), the candidate runs' response bound.
+	OutputMax int
 }
 
 // stepReserveWait_internal is how long a step after the harness (the seal,
@@ -707,6 +719,9 @@ func sandboxFlags_internal(cfg WallConfig, j Job, env []string) []string {
 	}
 	add("--write", append([]string{j.JobDir}, append(slices.Clone(cfg.WritePaths), j.Needs.Writes...)...))
 	add("--read", cfg.ReadPaths)
+	if j.Trial { // only the grants expose anything outside the minimal roots: Linux's /opt holds the SDK, serialize among it
+		flags = append(flags, "--system-roots", "minimal")
+	}
 	if (cfg.NetDeny && !j.Needs.NetOpen) || j.Trial { // a trial's wall denies the network whatever the config says
 		flags = append(flags, "--net-deny")
 		if j.Needs.Proxy && j.ProxyAddr != "" && (!j.Trial || !j.Needs.NetOpen) {

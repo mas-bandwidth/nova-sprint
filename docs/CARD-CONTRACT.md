@@ -106,89 +106,135 @@ read inspects the diff, code, invariants and tests as written.
 A trial stream measures whether a model can implement a spec, so its
 attempts must not reach another implementation, another attempt's result or
 the score (Glenn, 2026-11-30: "I don't want to reward a cheater"). The
-coordinator declares it on the stream, round 34:
+coordinator declares it on the stream (round 34; `stream add` takes the same
+flags):
 
     nova-sprint stream set <s> --isolation trial \
-        --referee "<one command>" --referee-dir <dir>[:<dir>...] \
+        --referee "<driver command>" [--referee-dir <dir>[:<dir>...]] \
         [--referee-base-red yes] --trial-read <dir>[:<dir>...]
 
-(`stream add` takes the same flags; `--isolation none` clears the trial and
-its referee, `--referee none` the referee alone.) The referee is one command
-as a DONE-WHEN is; its directory holds the held-out assets (the pristine
-slot tests and the held-out cases), outside every `--wall-read`. The
-directory is ':'-separated candidates, each absolute or `~/` (the bench
-worker's home), and a bench uses the first that is a directory there:
-`/opt/nova/schema-referee:~/sdk-referee` serves Linux benches and macOS
-ones. The attempt's wall reaches none of the candidates.
+`--isolation none` clears the trial, its referee and its read list;
+`--referee none` the referee alone, `--trial-read none` the list. Directory
+lists are ':'-separated, each entry absolute or `~/` (the bench worker's
+home); a bench uses the first referee directory that exists there.
+`--referee-dir` defaults to `~/schema-referee`. A referee directory or read
+entry under a nova-sandbox system root (Linux: /usr /bin /sbin /lib /lib64
+/etc /opt /dev /proc /run/systemd/resolve; macOS: /System /usr /bin /sbin
+/opt/homebrew /opt/local /Library /private/etc /private/var/select
+/private/var/db/timezone /dev) is refused: every wall reads those.
 
-`--trial-read` is the trial's toolchain allow-list (`none` clears it): a
-trial's walls (the attempt's, its gates' and the referee's) read only these
-directories, the harness binary's and the repository's siblings, never the
-bench's `--wall-read` grants (`~/sdk` holds serialize-v2.1.1, a reference
-implementation of the wire format, and `~/go` may hold checkouts). Each entry
-is absolute or `~/` and names one toolchain's own directory, e.g.
-`~/sdk/bin:~/sdk/zig-0.17.1`; an entry absent on a bench is left out there.
-The worker refuses the attempt, before its wall starts, for an entry that is
-an SDK root or holds one (or the home), one that is, holds or lies in a
-`serialize*` tree of an SDK root, a referee directory, the work clones or the
-mirror, and one holding a link into any of those. Any other link in a listed
-directory (`~/sdk/bin`'s into toolchains not listed) leads where the wall
-cannot read.
+**Who takes it.** The deal gives a trial stream's work card only to bench
+rows, and take refuses it to any other row and to a bench caller without
+`--isolation trial` (an older worker), before the acknowledgement. Reads are
+staged as ever: only work attempts are isolated.
 
-What a bench worker does with a work card of a trial stream
-(`modules/edge/worker/trial.go`):
+**The attempt** (`modules/edge/worker/trial.go`, `trial_wall.go`):
 
-1. take gives the card only to a caller that passes `--isolation trial` (a
-   bench worker that isolates); a friend row or an older worker is refused
-   before the acknowledgement and releases it. The referee is kept outside
-   the job directory; the receipt there has neither command nor directory.
-2. Staging fetches as always into the bench's mirror and work clone, makes
-   the worker's own clone of the job outside the job directory, at the start
-   head (a retry's stream tip merged in), and exports that commit's tree into
-   the job directory as a plain directory: no `.git`, no history, no remote,
-   no other branch. JOB.md and the prompt say so: edit files, run no git.
-3. The attempt's wall reads no work clone and no mirror (the trees of every
-   card the bench fetched), and of the bench's toolchains only the trial
-   read list, denies the network but the key proxy, whatever
-   the wall's config, and writes only the job directory. It refuses to start
-   a harness that reaches its provider with its own login or not through the
-   proxy, a write outside the job directory, and any read or write grant
-   that reaches the referee's directory.
-4. After the harness (every process of the job killed), the worker commits,
-   outside the wall, what the tree changed inside the card's PATHS, in its
-   own clone; a change or new file outside PATHS (a hook planted in a
-   sibling file) is never collected: the step log names it, and every gate
-   runs on a fresh export of the collected head, so it is reverted. A tree
-   replaced by a link is refused.
-5. The DONE-WHENs, then the stream's gates (unchanged, a gate red at the base
-   still excused), run on that export.
-6. Then the referee, outside the attempt's wall: a fresh export of the head
-   into `<root>/referee/<consumer>` (outside every job directory), its own
-   wall with the referee's directory readable and no network at all, cwd the
-   tree. Its environment: `NOVA_SPRINT_CARD` (the producer), `NOVA_SPRINT_CONSUMER`,
-   `NOVA_SPRINT_STREAM`, `NOVA_SPRINT_PATHS` (comma-joined),
-   `NOVA_SPRINT_TAGS` (`k=v` space-joined) and `NOVA_SPRINT_TAG_<key>` per
-   tag, `NOVA_SPRINT_REFEREE_DIR`, `NOVA_SPRINT_HEAD`, `NOVA_SPRINT_TREE`.
-   One dispatcher picks the suite from them, overwrites the slot's test file
-   with the pristine one and adds the held-out files from the referee's
-   directory into its scratch tree, and runs them. The referee is not a
-   regression gate: green is the DONE-WHENs at exit 0 and the referee at exit
-   0 at the head, never excused at the base. With `--referee-base-red yes`
-   it is run at the untouched base too, where it must exit non-zero; green
-   there is a fault naming the referee.
-7. Its output is never in the report (a later attempt reads reports): the
-   reason says its exit and where its log is kept on the bench,
-   `<root>/referee-logs/<consumer>@<gen>.log`. The job record keeps both
-   exits (`RefereeExit`, `RefereeBaseExit`). The worker pushes the collected
-   head as it pushes any head; the attempt never runs git.
+1. Staging exports the start head's tree into the job directory: no `.git`,
+   history, remote, other branch or sibling (a repository's SIBLINGS are its
+   reference checkouts; schema's are serialize and its language ports). The
+   commit lives in the worker's own clone outside the job directory. The
+   referee is kept outside the job directory; the receipt there has neither
+   command nor directory.
+2. Every trial wall (the attempt's, its gates', the referee's) passes
+   nova-sandbox `--system-roots minimal`, which drops `/opt` and the other
+   broad roots (Linux's `/opt/nova/sdk` holds the SDK, serialize in it), so
+   only the grants expose anything there. The worker asks the bench's
+   nova-sandbox once (`nova-sandbox help run`) and refuses every trial wall
+   if it does not take the flag. The attempt's wall reads none of the bench's `--wall-read` grants, no work
+   clone or mirror, only the read list (`--trial-read`), the harness binary's
+   directory and its tree; it reaches only the key proxy and writes only its
+   job directory, its tools' caches inside it (`GOCACHE`, `XDG_CACHE_HOME`,
+   zig's; Go offline: `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local`,
+   `GOMODCACHE` a listed `gomodcache*` directory, read-only, or an empty one;
+   a listed `coursier*` directory is `COURSIER_CACHE`, offline). The worker
+   refuses the attempt before its wall starts for: a harness with its own
+   login or not through the proxy; a write outside the job directory; a read
+   entry that is the home or holds it, under a dot-directory of the home, one
+   of the worker's own directories, an SDK root or what holds one; an entry
+   (or the harness binary's directory) that is, holds or lies in a
+   `serialize*` tree of an SDK root, a referee directory, the work clones,
+   the mirror, the siblings or the worker's root; one holding a directory
+   named `serialize*` or `mas-bandwidth`, or a go.mod of a mas-bandwidth
+   module, anywhere inside; one holding a link into a closed directory; and
+   a bench whose SDK root, serialize tree or referee directory lies under a
+   minimal system root.
+3. On Linux every trial wall command runs under the worker's reaper
+   (`nova-sprint --internal-reap`, a child subreaper): what the command leaves
+   running (setsid, a cleared environment, cwd /) is killed and reaped when
+   it ends. macOS has no subreaper; there the process group, the job sweep
+   and step 4 are the containment.
+4. After the harness the worker renames the attempt's tree out of the job
+   directory into `<root>/trial/<consumer>/collected` (0700), out of reach of
+   anything of the attempt that survived (its wall grants by path), checks it
+   is a directory after the move, and commits in its own clone only what
+   changed inside PATHS. A change outside PATHS is named and never collected.
+   A tree that cannot be collected (a link, an unreadable file) is the
+   attempt's fail.
+5. The DONE-WHENs and the stream's gates run on a fresh export of the
+   collected head in `<root>/trial/<consumer>/gate` with a fresh home and
+   caches, never the job directory.
 
-A brief tags its card for the referee with `TAGS: lang=go slot=3` (key=value
-pairs split by spaces or commas, each key once: a key starts with a letter
-and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z 0-9 . _ -),
-refused at add otherwise. Reads of a trial stream are staged as ever (a
-reviewer reads a checkout); only work attempts are isolated. The model:
-`tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, RefereeAfterAgent; reversed
-witnesses Early, Leak, Excused).
+**The referee** (`trial_referee.go`) is a trusted driver; the candidate never
+judges itself (mas-bandwidth/schema-referee TRUSTED-DRIVER.md). The driver is
+the stream's referee command, run in walls of its own (no network, the read
+list, its scratch `<root>/trial/<consumer>/driver`) that never run the
+candidate's code; the candidate runs in candidate walls that never read the
+driver's ledger. Only the worker carries bytes between them. Each phase gets
+`NOVA_SPRINT_REFEREE_PHASE`, `NOVA_SPRINT_CARD` (the producer),
+`NOVA_SPRINT_CONSUMER`, `NOVA_SPRINT_STREAM`, `NOVA_SPRINT_PATHS`,
+`NOVA_SPRINT_TAGS` and `NOVA_SPRINT_TAG_<key>`, `NOVA_SPRINT_HEAD`,
+`NOVA_SPRINT_STAGED`, `NOVA_SPRINT_PLAN`, `NOVA_SPRINT_RESULTS`:
+
+1. `stage`: the driver reads the referee directory (`NOVA_SPRINT_REFEREE_DIR`)
+   and stages the slot's files into `NOVA_SPRINT_STAGED`. No later phase reads
+   the referee directory.
+2. `plan`: the driver writes `plan.json` into `NOVA_SPRINT_PLAN`:
+   `{"build":{"argv":[...],"timeout_seconds":N},"launch":{"argv":[...]},
+   "cases":[{"id":"c1","request":"c1.json"},...],"max_request_bytes":N,
+   "max_response_bytes":N,"case_timeout_seconds":N}`, each request a file in
+   the plan directory, never an expected response. Limits default to 1 MiB,
+   1 MiB and 60 s, capped at 16 MiB, 16 MiB and 600 s; at most 10000 cases.
+3. build, by the worker: a fresh export of the head in a candidate wall (the
+   read list, no network, no referee, no ledger), the plan's build argv once.
+4. launch, by the worker, per case: a fresh candidate wall reading the build,
+   the case's request copied to `NOVA_SPRINT_REQUEST` (the launch argv, the
+   driver's and so the coordinator's, puts it on the binary's stdin, e.g.
+   `sh -c 'exec ./out/candidate < "$NOVA_SPRINT_REQUEST"'`), its stdout,
+   stderr, exit (`timeout` when killed) and a truncation mark kept in
+   `NOVA_SPRINT_RESULTS/<id>/`, stdout bounded by the response limit.
+5. `judge`: the driver reads its staged ledger and the results, compares
+   every response, and only when every case passed prints
+   `NOVA-REFEREE-PASS <nonce>` as its last line, the nonce a random one the
+   worker wrote at `NOVA_SPRINT_NONCE_FILE` for this run.
+
+Green is the DONE-WHENs green and that line from a judge that exited 0, never
+excused at the base. A stage or plan the driver could not make, a missing
+referee the receipt named (no kept referee, no referee directory on the
+bench, a worker that cannot run it), or a walled run the worker could not
+start, is a fault; anything the candidate did (a failed build, a crash, a
+timeout, an empty case set, a response the judge chokes on, exit 0 without
+the nonce line) is red. The report says only "referee red" or "referee
+green"; the driver's output goes to `<root>/referee-logs/<consumer>@<gen>.log`
+on the bench, and the record keeps the verdicts. With `--referee-base-red
+yes` the whole protocol runs at the untouched base too, where it must be
+red; green there is a fault naming the referee.
+
+A brief tags its card for the referee with `TAGS: lang=go slot=3`
+(key=value pairs split by spaces or commas, each key once; a key starts with
+a letter and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z
+0-9 . _ -), refused at add otherwise.
+
+Limits: a launch still sees its own case's request (it must decode it), and
+every candidate wall reads the head it was built from; containment of
+survivors on macOS is the move of step 4, not a subreaper; trials need
+the nova-sandbox with `--system-roots minimal` (nova-tools
+rowan/sandbox-minimal-roots) on every bench, and the minimal roots the worker
+holds closed directories to are its own copy of that list (trial_wall.go
+sandboxMinimalRoots), to keep in step with nova-sandbox. The model:
+`tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, ExpectedNeverInCandidate,
+CollectSafe, RefereeAfterAgent; reversed witnesses Early, Leak, Excused,
+NoNonce, MissingPasses, InPlace, CandidateInDriver; reach check NeverOk).
 
 ## What the brief tells the worker
 

@@ -1,16 +1,13 @@
 ------------------------- MODULE TrialIsolationEarly -------------------------
-\* REVERSED WITNESS of TrialIsolation.tla: the referee run as a stream gate
-\* is, in the job's tree, and before the worker has killed the agent (a
-\* gate step that does not wait for the harvest). NoPeek must be violated.
+\* REVERSED WITNESS: the referee run as a gate is, its output made in the
+\* job's tree while the agent may still run. NoPeek must be violated.
 EXTENDS TrialIsolation
 
-\* the referee's output made in the job's tree while the agent runs
 RefereeEarly ==
-  /\ phase = "running"
-  /\ refOut' = "job"
-  /\ UNCHANGED <<phase, attempt, alive, seen, dwGreen, refHead, refBase, verdict, reason>>
+  /\ phase = "running" /\ refOut' = "job"
+  /\ UNCHANGED <<phase, attempt, alive, survivor, seen, treeAt, swapped, collectBad, dwGreen, required, kept, refRan, passed, forged, judge0, nonceLine, candSees, verdict, reason>>
 
-NextEarly == Run \/ Observe \/ Harvest \/ DoneWhen \/ RefereeEarly \/ Report \/ Retry
+NextW == Next \/ RefereeEarly
 
-SpecEarly == Init /\ [][NextEarly]_vars
+SpecW == Init /\ [][NextW]_vars
 =============================================================================

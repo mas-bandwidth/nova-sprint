@@ -1,10 +1,9 @@
 ------------------------- MODULE TrialIsolationLeak -------------------------
-\* REVERSED WITNESS of TrialIsolation.tla: the referee's output kept in the
-\* report's reason (as a stream gate's failing lines are), which the next
-\* attempt reads through its brief. NoPeek must be violated.
+\* REVERSED WITNESS: the referee's output kept in the report's reason, as a
+\* stream gate's failing lines are; the next attempt reads it. NoPeek must be violated.
 EXTENDS TrialIsolation
 
-NextLeak == Run \/ Observe \/ Harvest \/ DoneWhen \/ Referee \/ ReportWith(FALSE, TRUE) \/ Retry
+NextW == Common \/ Move \/ CheckFrom("moved") \/ Collect \/ Referee \/ ReportWith(TRUE, FALSE, FALSE, TRUE)
 
-SpecLeak == Init /\ [][NextLeak]_vars
+SpecW == Init /\ [][NextW]_vars
 =============================================================================
