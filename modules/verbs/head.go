@@ -23,6 +23,9 @@ func (e *Engine) headReady(ctx context.Context, snap store.Snapshot, c store.Car
 	if head == c.BaseSHA {
 		return refuse("head "+head+" is where this attempt started; nothing was done", "commit the work on "+c.Branch+", push it, and finish with its head")
 	}
+	if snap.Streams[c.Stream].Isolation == store.StreamTrial {
+		return nil // a trial's head is the worker's, kept on its bench, never pushed (CARD-CONTRACT "Trial isolation")
+	}
 	s, url, tip, ok, err := e.branchTip(ctx, snap, c, "then finish again")
 	if err != nil {
 		return err
@@ -38,6 +41,9 @@ func (e *Engine) headReady(ctx context.Context, snap store.Snapshot, c store.Car
 // next attempt continues from it. "" when the branch is absent or its tip is
 // the base or the prior head (nothing new was pushed).
 func (e *Engine) pushedHead(ctx context.Context, snap store.Snapshot, c store.Card) (string, error) {
+	if snap.Streams[c.Stream].Isolation == store.StreamTrial {
+		return "", nil // a trial pushes nothing, and its next attempt starts from its pinned base
+	}
 	_, _, tip, ok, err := e.branchTip(ctx, snap, c, "or name the pushed head with --head <sha>")
 	if err != nil || !ok || tip == c.BaseSHA || tip == c.Prior {
 		return "", err

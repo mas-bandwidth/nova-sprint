@@ -1,6 +1,7 @@
 package card
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -41,4 +42,43 @@ func NeedsRoutes(brief string) []string {
 		}
 	}
 	return out
+}
+
+// TagsField is the brief's metadata line that tags a card for its
+// stream's referee (CARD-CONTRACT "Trial isolation"): `TAGS: lang=go
+// slot=3`, key=value pairs split by spaces or commas, given once.
+const TagsField = "TAGS"
+
+var tagRE = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_]{0,63})=([A-Za-z0-9._-]{1,128})$`)
+
+// Tags is brief's TAGS as key, value pairs in brief order; ok false when a
+// pair is not key=value (a key: a letter then letters, digits or _, at most
+// 64; a value: 1 to 128 of a-z A-Z 0-9 . _ -) or a key is given twice.
+func Tags(brief string) (tags [][2]string, ok bool) {
+	for _, line := range BriefField(brief, TagsField) {
+		for _, f := range strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == ',' || r == '\t' }) {
+			m := tagRE.FindStringSubmatch(f)
+			if m == nil || slices.ContainsFunc(tags, func(t [2]string) bool { return t[0] == m[1] }) {
+				return nil, false
+			}
+			tags = append(tags, [2]string{m[1], m[2]})
+		}
+	}
+	return tags, true
+}
+
+// BaseField is the brief's metadata line that pins a trial card's base
+// (CARD-CONTRACT "Trial isolation"): `BASE: <40-hex commit>`, the exact
+// commit every attempt of it starts from, never the stream's head.
+const BaseField = "BASE"
+
+var pinnedBase_internal = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// PinnedBase is brief's BASE commit, "" when it names none or not one
+// full lowercase sha, or names more than one.
+func PinnedBase(brief string) string {
+	if v := BriefField(brief, BaseField); len(v) == 1 && pinnedBase_internal.MatchString(v[0]) {
+		return v[0]
+	}
+	return ""
 }

@@ -77,6 +77,31 @@ type (
 		// PreMerge is staging's merge of the stream tip into a retry's prior
 		// head (JobRecord.PreMerge), for the prompt and JOB.md.
 		PreMerge *PreMerge
+		// Trial: a work attempt of a trial stream (trial.go): a plain tree,
+		// a wall that reads no clone and reaches only the key proxy.
+		// RefereeDir is its referee's directory, which that wall must never
+		// reach (trialWallRefusal_internal); never written to the job
+		// directory.
+		Trial      bool
+		RefereeDir string
+		// ProxyToken is a trial run's ident at the key proxy,
+		// <consumer>.<random>, bound to the consumer there (KeyProxy.Bind):
+		// only a request carrying it records a provider status for it.
+		ProxyToken string
+		// TrialUser: the wall runs as a trial user (trial_users.go), its
+		// inputs (a name under the slot to its source) copied in, run in
+		// TrialCwd under the slot, its TrialOutputs copied out into
+		// TrialOutDir under the trial's checks, an output named in
+		// TrialKeep only within those PATHS (the attempt's repo: its card's).
+		TrialUser    bool
+		TrialInputs  map[string]string
+		TrialCwd     string
+		TrialOutputs []string
+		TrialOutDir  string
+		TrialKeep    map[string][]string
+		// TrialRead is the stream's toolchain allow-list, the only reads
+		// a trial's walls get beside the harness binary and the siblings.
+		TrialRead string
 	}
 	// PreMerge is the merge staging made of the stream's tip into the prior
 	// head a retry starts from (checkoutJob_internal), so the harness starts
@@ -148,6 +173,32 @@ type (
 		// none). A harness that adds nothing over its Head added nothing over
 		// the prior head (harvestWorkHead_internal).
 		PreMerge *PreMerge `json:",omitempty"`
+		// Isolation is the receipt's ("trial": trial.go), TrialRead its
+		// toolchain allow-list; RefereeRequired: the receipt named a
+		// referee, so the attempt is never green without its verdict.
+		// RefereeHead and RefereeBase are the referee's verdicts, "green" or
+		// "red", at the head and at the untouched base ("": not run).
+		Isolation       string `json:",omitempty"`
+		TrialRead       string `json:",omitempty"`
+		RefereeRequired bool   `json:",omitempty"`
+		RefereeBaseRed  bool   `json:",omitempty"` // the referee runs at the base too: twice its budget is reserved
+		// TrialReserve is the referee's time reserved out of DeadlineAt, in
+		// seconds: every bound of the attempt (its harness, its gates) is
+		// computed from DeadlineAt less it, never from a resume's now.
+		TrialReserve int64 `json:",omitempty"`
+		// BaseGates are a trial's stream gates' verdicts at its pinned base
+		// (true: red there), run at staging before the harness, so the
+		// candidate cannot starve them.
+		BaseGates map[string]bool `json:",omitempty"`
+		// TrialStarted: the harness was launched (RunStartedAt, unix
+		// seconds, on TrialProvider's model). From then no fault exists: an
+		// outcome the worker cannot judge is a fail (trialFinal_internal).
+		TrialStarted  bool   `json:",omitempty"`
+		RunStartedAt  int64  `json:",omitempty"`
+		TrialProvider string `json:",omitempty"`
+		TrialOutDir   string `json:",omitempty"` // the agent's outputs, copied out of its trial user's (collectTrial_internal)
+		RefereeHead   string `json:",omitempty"`
+		RefereeBase   string `json:",omitempty"`
 	}
 	StepLogger struct {
 		mu       sync.Mutex
@@ -201,6 +252,9 @@ func keptDir_internal(jobDir string) string {
 // left is never followed) renamed into place.
 func writeKept_internal(jobDir, name string, data []byte) error {
 	dirs := []string{jobDir}
+	if trialKept_internal(jobDir) { // a trial's record and receipt are the worker's alone
+		dirs = nil
+	}
 	if kept := keptDir_internal(jobDir); kept != "" {
 		dirs = append(dirs, kept)
 	}
@@ -238,6 +292,9 @@ func readKept_internal(jobDir, name string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(jobDir, name))
 	}
 	data, err := os.ReadFile(filepath.Join(kept, name))
+	if trialKept_internal(jobDir) { // the job directory's copy is not read: there is none, and the attempt owns the directory
+		return data, err
+	}
 	if errors.Is(err, os.ErrNotExist) && fileExists_internal(filepath.Join(jobDir, name)) { // a job taken before kept copies, or one the job dir made up
 		return nil, fmt.Errorf("%s of %s: %w (the worker kept no copy: %w)", name, filepath.Base(jobDir), ErrJobDirChanged, err)
 	}

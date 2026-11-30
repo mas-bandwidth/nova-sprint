@@ -110,8 +110,10 @@ type (
 		Output         []byte // stdout then stderr, as the classifier reads it
 		Stdout, Stderr []byte
 		Argv           []string // the wall's command line as run
-		Nonce          string
-		Elapsed        time.Duration
+		// Truncated: the output ran over its bound (WallConfig.OutputMax).
+		Truncated bool
+		Nonce     string
+		Elapsed   time.Duration
 	}
 	ReserveWall interface {
 		RunHarness(ctx context.Context, j Job, argv, env []string, timeout time.Duration) (WallRunResult, error)
@@ -166,9 +168,18 @@ type Runner struct {
 	Wall                               ReserveWall
 	Procs                              ProcessTable
 	Proxy                              *KeyProxy
-	Exec                               edge.Exec
-	Harnesses                          map[string]Harness
-	DefaultHarness                     Harness
+	// TrialListen opens a trial run's own key proxy (KeyProxy.Strict, its
+	// routes the worker's) on a random loopback port, the one address its
+	// wall may reach, and is its address and its close; nil: ListenLoopback
+	// (a unit test's own, with no socket).
+	TrialListen func(p *KeyProxy) (addr string, closeFn func(), err error)
+	// Health is the worker's own record of its providers' outages, from
+	// ProbeProvider (the worker's own request to a provider: nil healthy).
+	Health         *ProviderHealth
+	ProbeProvider  func(ctx context.Context, provider string) error
+	Exec           edge.Exec
+	Harnesses      map[string]Harness
+	DefaultHarness Harness
 	// Records re-reads nova-config's provider and model records (nil: the
 	// worker runs without nova-config, on --providers and --harness alone);
 	// ModelHarnesses is each model record's harness as last read (records.go),
@@ -216,6 +227,7 @@ type Runner struct {
 	hookRefused               map[string]string // per row: the last hook refusal the pass logged ("" when none; rehook_internal)
 	advertised                string            // the tiers the heartbeat says this harness serves (advertise_internal)
 	baseGates                 map[string]bool   // per repository, base sha and stream gate: green there (baseGateRed_internal)
+	trialBase                 map[string]bool   // per repository, pinned base and stream gate: red there (trialBaseGates_internal)
 }
 
 // NewRunner is a runner on any machine nova-config gives the bench role;
@@ -243,7 +255,7 @@ func NewRunner(cfg Runner) (*Runner, error) {
 	}
 	cfg.mu, cfg.probed, cfg.withdrawn, cfg.served, cfg.tiers = &sync.Mutex{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}
 	cfg.jobs, cfg.fatal = &sync.WaitGroup{}, make(chan error, 1)
-	cfg.running, cfg.gone, cfg.baseGates = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}
+	cfg.running, cfg.gone, cfg.baseGates, cfg.trialBase = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}, map[string]bool{}
 	cfg.hookRefused = map[string]string{}
 	return &cfg, nil
 }
@@ -346,7 +358,7 @@ func (r *Runner) withdrawRunningJob_internal(rec JobRecord) {
 // once, while its job still holds the consumer (a release with no blame);
 // the head pushed, or "" when nothing was (a failed push is said).
 func (r *Runner) harvestPartialPush_internal(ctx context.Context, jobDir string, rec JobRecord) string {
-	if rec.Kind != "work" || r.Git == nil {
+	if rec.Kind != "work" || r.Git == nil || trialJob_internal(rec) { // a trial pushes nothing, ever
 		return ""
 	}
 	job := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: filepath.Join(jobDir, "repo"), ProxyAddr: r.ProxyAddr}
@@ -554,6 +566,15 @@ func (r *Runner) initJob_internal(rowInfo NextResponse, info TakeInfo, jobDir st
 		}
 	}
 	job, rec := buildJob_internal(rowInfo, info, jobDir, r.ProxyAddr, r.Now())
+	if job.Trial {
+		if err := markTrial_internal(jobDir); err != nil {
+			return Job{}, JobRecord{}, err
+		}
+	}
+	info, err := r.keepReferee_internal(info)
+	if err != nil {
+		return Job{}, JobRecord{}, err
+	}
 	if err := writeReceipt_internal(jobDir, info); err != nil {
 		return Job{}, JobRecord{}, err
 	}
@@ -583,6 +604,14 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		Review: info.Review, JobDir: jobDir, WorktreeDir: wt,
 		ProxyAddr: proxyAddr, CommitName: info.CommitName,
 		CommitEmail: info.CommitEmail, Forge: info.Forge, Deadline: deadline,
+		Trial: info.Kind == "work" && info.Isolation == IsolationTrial,
+	}
+	if job.Trial {
+		// from the pinned base, with no earlier attempt's head or finding
+		// (take sends none; a receipt that does is not heeded), and the
+		// referee's budget reserved out of the harness's time
+		job.TrialRead, job.PriorHead, job.Finding = info.TrialRead, "", ""
+		job.Deadline -= refereeReserve_internal(info.Referee != "", info.RefereeBaseRed)
 	}
 	rec := JobRecord{
 		Epoch: epoch, Consumer: info.Consumer, Producer: info.Producer, Kind: info.Kind,
@@ -593,13 +622,26 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		State: JobTaken, StartedAt: now.Unix(), DeadlineAt: now.Add(deadline).Unix(), Forge: info.Forge,
 		PriorFinished: info.PriorFinished, Harness: rowInfo.Harness,
 	}
+	if job.Trial {
+		rec.Isolation, rec.TrialRead, rec.RefereeRequired, rec.PriorHead, rec.PriorFinished = IsolationTrial, info.TrialRead, info.Referee != "", "", false
+		rec.RefereeBaseRed = info.Referee != "" && info.RefereeBaseRed
+		rec.TrialReserve = int64(refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed) / time.Second)
+	}
 	return job, rec
 }
 func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecord) error {
 	start := r.Now()
 	if r.Git != nil {
 		stageCtx, cancel := context.WithTimeout(ctx, r.Timeouts.Stage)
-		staged, err := r.Git.StageWorktree(stageCtx, *job)
+		var staged Staged
+		var err error
+		if tg, ok := r.Git.(TrialGit); job.Trial && ok {
+			staged, err = tg.StageSnapshot(stageCtx, *job, r.clonePath_internal(job.Consumer))
+		} else if job.Trial {
+			err = errors.New("this worker's git cannot stage a trial attempt")
+		} else {
+			staged, err = r.Git.StageWorktree(stageCtx, *job)
+		}
 		rec.PreMerge, job.PreMerge = staged.Merge, staged.Merge
 		if err == nil && job.Kind == "work" {
 			rec.StartTip, err = r.Git.BranchTip(stageCtx, *job)
@@ -609,6 +651,51 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: " + err.Error()}
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 			r.logStep_internal(job.Row, job.Consumer, "stage", "fault", r.Now().Sub(start))
+			return err
+		}
+	}
+	if job.Trial && job.Deadline <= 0 {
+		err := fmt.Errorf("the card's deadline leaves the attempt no time beside the referee's reserved %s: give the tier a longer deadline (policy timeouts)", refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed))
+		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: trialConfigReason_internal(err.Error())} // a configuration's: the card waits for the coordinator
+		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		return err
+	}
+	if _, ok := r.trialProvider_internal(job.Model); job.Trial && !ok {
+		err := fmt.Errorf("the card's model %q names no provider route of this worker exactly (routes: %s): a trial's provider must be one, for its health", job.Model, strings.Join(r.Proxy.RouteNames(), ", "))
+		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: trialConfigReason_internal(err.Error())} // a configuration's: the card waits for the coordinator
+		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		return err
+	}
+	if job.Trial {
+		if err := r.probeTrial_internal(ctx, *job); err != nil {
+			reason := "staging fault: " + err.Error()
+			var missing *TrialToolMissing
+			if errors.As(err, &missing) {
+				reason = routeReason_internal(cmp.Or(routeWord_internal(filepath.Base(missing.Dir)), "toolchain"), err.Error())
+			}
+			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: reason}
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+err.Error(), 0)
+			return err
+		}
+		verdicts, err := r.trialBaseGates_internal(ctx, *job)
+		if err != nil {
+			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: the stream gates at the pinned base: " + err.Error()}
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			return err
+		}
+		rec.BaseGates = verdicts
+		if err := r.refereeStage_internal(ctx, job.JobDir, rec); err != nil {
+			// before the start: a configuration's holds the card, the
+			// bench's is a fault counted toward the cap
+			reason := "staging fault: the referee: " + err.Error()
+			var conf *TrialConfigError
+			if errors.As(err, &conf) {
+				reason = trialConfigReason_internal(conf.Why)
+			}
+			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: reason}
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+reason, 0)
 			return err
 		}
 	}
@@ -645,14 +732,58 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		return WallRunResult{}, err
 	}
 	job.Needs, job.Routes = h.Needs(), r.Proxy.RouteNames()
+	if job.Trial {
+		ref, _, err := r.refereeOf_internal(job.Consumer)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		job.RefereeDir = ref.Dir
+	}
 	if err := wallRefusal_internal(h, job); err != nil {
 		r.report("harness config for "+job.Consumer, err)
 		if ch, ok := h.(*ClaudeHarness); ok && ch.Proxied {
 			return WallRunResult{}, err
 		}
 	}
+	if job.Trial {
+		// a run's own token at the key proxy, so only this wall's requests
+		// record a provider status for it; and its bound from the record's
+		// deadline, never from a resume's now, less the referee's reserve
+		nonce, err := newNonce_internal()
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy}
+		addr, closeProxy, err := r.trialListen_internal(runProxy)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: the run's key proxy: %w", ErrBeforeStart, err)
+		}
+		defer closeProxy()
+		job.ProxyToken, job.ProxyAddr = job.Consumer+"."+nonce, addr
+		runProxy.Bind(job.Consumer, job.ProxyToken)
+		// the agent runs as a trial user: its tree and JOB.md copied in, its
+		// tree (and its data, for its usage) copied out, worker-only
+		outDir, err := r.trialDir_internal(job.Consumer, TrialOut)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+		job.TrialUser, job.TrialCwd, job.TrialOutputs, job.TrialOutDir = true, "repo", []string{"repo", "data"}, outDir
+		job.TrialKeep = map[string][]string{"repo": job.Paths} // nothing outside PATHS is read (a node_modules, a target/)
+		job.TrialInputs = map[string]string{"repo": job.WorktreeDir, JobMDName: filepath.Join(job.JobDir, JobMDName)}
+		rec.TrialOutDir = outDir
+		if rec.DeadlineAt > 0 {
+			job.Deadline = min(job.Deadline, time.Unix(rec.DeadlineAt, 0).Sub(r.Now())-time.Duration(rec.TrialReserve)*time.Second-r.Timeouts.Push)
+		}
+		if job.Deadline <= 0 {
+			return WallRunResult{}, fmt.Errorf("%w: no time is left of the attempt's bound (the card's deadline less the referee's reserve) at %s: the bench's delay", ErrBeforeStart, r.Now().UTC().Format(time.RFC3339))
+		}
+	}
 	argv, env := h.Command(job)
 	rec.State = JobRunning
+	if job.Trial {
+		provider, _ := r.trialProvider_internal(job.Model) // checked at staging
+		rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
+	}
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
 		rec.PID = nextWallPID_internal()
 		rec.Nonce = fmt.Sprintf("n-%d-%d", rec.PID, r.Now().UnixNano())
@@ -666,8 +797,15 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		if err := os.Remove(filepath.Join(job.JobDir, "result.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return WallRunResult{}, fmt.Errorf("worker refused: an earlier run's result.json could not be removed: %w", err)
 		}
+		if job.Trial { // kept before the launch: a worker that dies mid-run leaves a started attempt, scored on its collected head or failed
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		}
 		last, runErr = r.Wall.RunHarness(ctx, job, argv, env, job.Deadline)
-		if errors.Is(runErr, ErrNoSlot) {
+		if job.Trial && trialBeforeStart_internal(runErr) { // the harness never ran: no attempt started
+			rec.TrialStarted = false
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		}
+		if errors.Is(runErr, ErrNoSlot) && !job.Trial { // a trial's no slot is the bench's fault, counted (trialHarnessOutcome_internal)
 			rec.State, rec.PID, rec.Nonce = JobStaged, 0, ""
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 			r.logStep_internal(job.Row, job.Consumer, "run", "no nova-reserve slot on "+r.Host+"; staged, waiting for one", 0)
@@ -680,7 +818,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		r.report("harness logs", keepLogs_internal(job.JobDir, last))
 		job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(job.Consumer))
 		out := ClassifyJob(h, job, last.ExitCode, last.Elapsed, r.Timeouts.LaunchGrace, last.Output)
-		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries {
+		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries || job.Trial { // a trial never relaunches: whatever the provider answered, the outcome is the attempt's own, on its head (its statuses stay in its run's own proxy, which nothing reads as an outcome)
 			// the harvest classifies this launch from the same status: read
 			// here it was forgotten, and the harvest saw none
 			r.Proxy.RecordStatus(job.Consumer, job.ProxyStatus)
@@ -809,6 +947,11 @@ func (r *Runner) harvestStep_internal(ctx context.Context, job Job, rec *JobReco
 	if fault, why := isInfraFault_internal(res, runErr); fault && out.Result != "fault" && (runErr != nil || (out.Result != "ok" && out.Result != "yes" && out.Result != "fix")) {
 		out = Outcome{Result: "fault", Reason: why}
 	}
+	if job.Trial && job.Kind == "work" {
+		// nothing the attempt wrote or did decides a trial: only the
+		// worker's own evidence is a fault, and its head decides the rest
+		out = trialHarnessOutcome_internal(job, out, runErr)
+	}
 	if out.Result != "ok" && out.Result != "yes" && out.Result != "fix" {
 		out.Reason = withHarnessLog_internal(out.Reason, harnessLogErrors_internal(job.JobDir, h.Needs().LogDir))
 	}
@@ -846,11 +989,19 @@ func (r *Runner) harvestWorkHead_internal(ctx context.Context, job Job, rec *Job
 	// does. Only its fault and its refutation stand.
 	byHead := out.Result != "fault" && !card.Refuted(out.Reason)
 	switch {
+	case herr != nil && errors.Is(herr, ErrTrialTree):
+		return trialTreeOutcome_internal(herr)
 	case herr != nil && byHead:
 		return Outcome{Result: "fault", Reason: "seal fault: " + herr.Error()}
 	case herr != nil:
 		r.report("sealing the tree of "+job.Consumer, herr)
 		return out
+	case sha != "" && sha != job.BaseSHA && sha != job.PriorHead && trialJob_internal(*rec):
+		// a trial's head is collected and kept on the bench, never pushed
+		if byHead {
+			return Outcome{Result: "ok", Head: sha}
+		}
+		out.Head = sha
 	case sha != "" && sha != job.BaseSHA && sha != job.PriorHead:
 		if perr := r.pushBranch_internal(ctx, rec, sha); perr != nil {
 			if byHead {
@@ -967,6 +1118,9 @@ func (r *Runner) sealAndCollect_internal(ctx context.Context, job Job, rec JobRe
 	if err != nil {
 		return "", err
 	}
+	if trialJob_internal(rec) {
+		return r.collectTrial_internal(ctx, job, rec)
+	}
 	base := cmp.Or(rec.PriorHead, rec.BaseSHA)
 	msg := rec.Consumer + ": the harness's work, committed by nova-worker\n\nThe harness left its changes uncommitted; the worker's seal step committed those inside the card's PATHS.\n"
 	res, err := r.Wall.RunStep(ctx, job, sealArgv_internal(job.JobDir, base, job.CommitName, job.CommitEmail, msg, job.Paths), r.Timeouts.RebaseAndTest)
@@ -1016,7 +1170,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 	}
-	if r.Git != nil && rec.StreamRef != "" {
+	if r.Git != nil && rec.StreamRef != "" && !trialJob_internal(*rec) { // a trial is judged at its own head on the pinned base: no stream merged in
 		remote, err := r.jobRemote_internal(*rec)
 		newSHA := ""
 		if err == nil {
@@ -1056,7 +1210,28 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 	}
-	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr}
+	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec), TrialRead: rec.TrialRead}
+	if tJob.Trial {
+		// A trial's gates run in a worker-only directory, never the job's
+		// (what outlived the attempt may still reach that), with a fresh
+		// home and caches the attempt never wrote (trial.go).
+		gate, err := r.trialDir_internal(rec.Consumer, TrialGate)
+		if err == nil {
+			for _, sub := range []string{"home", "tmp", "data"} {
+				err = errors.Join(err, os.MkdirAll(filepath.Join(gate, sub), 0o755))
+			}
+		}
+		if err != nil {
+			rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the trial's gate directory: " + err.Error()}
+			r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
+			return nil
+		}
+		tJob.JobDir, tJob.WorktreeDir, tJob.ProxyAddr = gate, filepath.Join(gate, "repo"), ""
+		tJob.TrialUser, tJob.TrialCwd, tJob.TrialInputs = true, "repo", map[string]string{"repo": filepath.Join(gate, "repo")}
+		if ref, _, err := r.refereeOf_internal(rec.Consumer); err == nil {
+			tJob.RefereeDir = ref.Dir // closed to the gates' walls too
+		}
+	}
 	if err := r.applyRebased_internal(ctx, tJob, *rec); err != nil {
 		rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the rebased head could not be checked out for the done-when tests: " + err.Error()}
 		r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
@@ -1096,7 +1271,20 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 	} else if note != "" {
 		rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; "+note, "; ")), MaxReasonBytes)
 	}
-	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead {
+	if trialJob_internal(*rec) {
+		// The referee, last, outside the attempt's wall: never excused at
+		// the base, never green without it when the receipt named one
+		// (trial_referee.go, refereeStep_internal).
+		if out, red := r.refereeStep_internal(ctx, jobDir, rec); red {
+			rec.Outcome = out
+			r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
+			return nil
+		}
+		if rec.RefereeHead == "green" {
+			rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; trial: DONE-WHENs green; referee green", "; ")), MaxReasonBytes)
+		}
+	}
+	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead && !trialJob_internal(*rec) {
 		if err := r.pushBranch_internal(ctx, rec, rec.Outcome.Head); err != nil {
 			// The head that did land is reported, so the next attempt's
 			// prior head (and its lease) is the branch as it stands.
@@ -1134,6 +1322,9 @@ func (r *Runner) doneWhenBound_internal(rec JobRecord) (bound, left time.Duratio
 		return r.Timeouts.RebaseAndTest, r.Timeouts.RebaseAndTest, "the worker's step bound (the job record carries no deadline)"
 	}
 	left = time.Unix(rec.DeadlineAt, 0).Sub(r.Now())
+	if res := time.Duration(rec.TrialReserve) * time.Second; trialJob_internal(rec) && res > 0 { // the referee's budget is reserved: the attempt's gates never spend it
+		return left - r.Timeouts.Push - res, left - res, fmt.Sprintf("what was left of the card's deadline less the %s kept for the push and the report and the referee's %s", r.Timeouts.Push, res)
+	}
 	return left - r.Timeouts.Push, left, fmt.Sprintf("what was left of the card's deadline less the %s kept for the push and the report", r.Timeouts.Push)
 }
 
@@ -1159,6 +1350,11 @@ func (r *Runner) doneWhen_internal(ctx context.Context, j Job, rec JobRecord, ki
 		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: TailBytes([]byte(fmt.Sprintf("%s (%s) did not run: %s", kind.name, cmd, why)), MaxReasonBytes)}, true, false
 	}
 	bound, left, what := r.doneWhenBound_internal(rec)
+	if bound <= 0 && j.Trial {
+		// a trial's deadline is the attempt's to spend: a gate it left no
+		// time for is its fail, never a fault that buys another try
+		return Outcome{Result: "fail", Head: rec.PushedHead, Reason: TailBytes([]byte(fmt.Sprintf("%s (%s) not run: the attempt left %s of the card's deadline", kind.name, cmd, max(left, 0).Round(time.Second))), MaxReasonBytes)}, true, false
+	}
 	if bound <= 0 {
 		// No limit counts a work fault, so the card is dealt again; its next
 		// attempt starts from the head this one pushed, with a whole deadline.
@@ -1171,6 +1367,9 @@ func (r *Runner) doneWhen_internal(ctx context.Context, j Job, rec JobRecord, ki
 	tres, err := r.Wall.RunTest(ctx, j, cmd, bound)
 	if err == nil && tres.ExitCode == 0 {
 		return Outcome{}, false, false
+	}
+	if j.Trial {
+		return trialGateOutcome_internal(rec, kind, cmd, bound, tres, err)
 	}
 	var own *WallTimeoutError
 	if errors.As(err, &own) {
@@ -1278,7 +1477,17 @@ func (r *Runner) streamGates_internal(ctx context.Context, j Job, rec JobRecord)
 // was killed or did not run there is not judged.
 func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord, cmds []string) (base string, out map[string]bool, why string) {
 	out, base = map[string]bool{}, rec.BaseSHA
-	if r.Git != nil && rec.StreamRef != "" {
+	if j.Trial { // a trial's base verdicts were taken at staging, before the candidate ran (trialBaseGates_internal)
+		for _, cmd := range cmds {
+			if red, ok := rec.BaseGates[cmd]; ok {
+				out[cmd] = red
+			} else {
+				why = "the stream gate " + cmd + " has no verdict from staging at the pinned base"
+			}
+		}
+		return base, out, why
+	}
+	if r.Git != nil && rec.StreamRef != "" && !j.Trial { // a trial merged no stream: its base is its pinned base
 		tip, err := r.Git.StreamTip(ctx, r.clonePath_internal(rec.Consumer))
 		if err == nil && tip == "" {
 			err = errors.New("git named none")
@@ -1307,6 +1516,16 @@ func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord,
 	}
 	bJob := j
 	bJob.WorktreeDir = filepath.Join(j.JobDir, BaseTreeDir)
+	if tg, ok := r.Git.(TrialGit); j.Trial && ok {
+		// a trial's tree has no .git: the base is exported outside the wall
+		defer func() { r.report("removing the base tree", removeTree_internal(bJob.WorktreeDir)) }()
+		if err := tg.ExportTree(ctx, r.clonePath_internal(rec.Consumer), base, bJob.WorktreeDir); err != nil {
+			why = "base " + base + " not exported: " + err.Error()
+			r.logStep_internal(rec.Row, rec.Consumer, "stream gates at base", why, 0)
+			return base, out, why
+		}
+		return r.baseGateRuns_internal(ctx, bJob, rec, ask, key, out, base)
+	}
 	res, err := r.Wall.RunStep(ctx, j, baseArgv_internal(base, bJob.WorktreeDir), r.Timeouts.RebaseAndTest)
 	defer func() { // the base's tree goes on every path: the job's tree stays at the head
 		res, err := r.Wall.RunStep(context.WithoutCancel(ctx), j, dropBaseArgv_internal(bJob.WorktreeDir), r.Timeouts.RebaseAndTest)
@@ -1319,6 +1538,12 @@ func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord,
 		r.logStep_internal(rec.Row, rec.Consumer, "stream gates at base", why, res.Elapsed)
 		return base, out, why
 	}
+	return r.baseGateRuns_internal(ctx, bJob, rec, ask, key, out, base)
+}
+
+// baseGateRuns_internal runs the gates ask in bJob's tree at base for
+// baseGateRed_internal, keeping each green answer.
+func (r *Runner) baseGateRuns_internal(ctx context.Context, bJob Job, rec JobRecord, ask []string, key func(string) string, out map[string]bool, base string) (string, map[string]bool, string) {
 	var whys []string
 	for _, cmd := range ask {
 		o, isRed, testsRed := r.doneWhen_internal(ctx, bJob, rec, streamGate, cmd)
@@ -1373,6 +1598,15 @@ func (r *Runner) applyRebased_internal(ctx context.Context, j Job, rec JobRecord
 	if r.Wall == nil || !slices.ContainsFunc(slices.Concat(rec.DoneWhen, rec.StreamGates), func(c string) bool { return strings.TrimSpace(c) != "" }) {
 		return nil
 	}
+	if trialJob_internal(rec) {
+		// A fresh export of the head into the worker-only gate tree
+		// (j.WorktreeDir): what the attempt changed outside PATHS is gone.
+		tg, ok := r.Git.(TrialGit)
+		if !ok || rec.Outcome.Head == "" {
+			return errors.New("this worker's git cannot export a trial head")
+		}
+		return tg.ExportTree(ctx, r.clonePath_internal(rec.Consumer), rec.Outcome.Head, j.WorktreeDir)
+	}
 	start := cmp.Or(rec.PriorHead, rec.BaseSHA)
 	var argv []string
 	switch {
@@ -1401,6 +1635,7 @@ func (r *Runner) applyRebased_internal(ctx context.Context, j Job, rec JobRecord
 	return nil
 }
 func (r *Runner) sendReportAndClean_internal(ctx context.Context, jobDir string, rec JobRecord) error {
+	rec = r.trialFinal_internal(rec)
 	rec.State = JobReporting
 	rec.ResultID = cmp.Or(rec.ResultID, resultID_internal(rec.Epoch, rec.Consumer, rec.Gen))
 	if err := WriteJobRecord(jobDir, rec); err != nil {
@@ -1477,6 +1712,7 @@ func (r *Runner) cleanJobDir_internal(ctx context.Context, jobDir string, rec Jo
 	if err := r.removeDir_internal(jobDir); err != nil { // a read-only module cache too, as the retire path
 		return err
 	}
+	r.dropTrial_internal(rec.Consumer)
 	if err := os.Remove(filepath.Join(r.RootDir, RemotesDir, rec.Consumer)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		r.report("removing the kept clone URL of "+rec.Consumer, err)
 	}
@@ -2225,6 +2461,27 @@ type OSReserveWall struct {
 	// in the binary), after every wall command: the command's own group is
 	// nova-reserve's child's, not the one KillGroup reaches. nil: none.
 	KillJob func(jobDir string) (int, error)
+	// probeMu guards the probe of nova-sandbox's minimal roots
+	// (trialSandbox_internal) and its answer, kept from probedAt; ProbeNow
+	// is its clock (time.Now when nil; a unit test's own).
+	probeMu      sync.Mutex
+	probedAt     time.Time
+	minimalRoots []string
+	minimalErr   error
+	ProbeNow     func() time.Time
+	// IsDevice, LandlockABI and PtraceScope are the probe's host reads
+	// (isDevice_internal, landlockABI_internal, ptraceScope_internal when
+	// nil; a unit test's own).
+	IsDevice    func(string) bool
+	LandlockABI func() (int, error)
+	PtraceScope func() (int, error)
+	// TrialUsers are the bench's trial users (trial_users.go): every trial
+	// wall but the referee's driver runs as one. nil: trials refused.
+	TrialUsers *TrialUsers
+	// Reaper is put before every trial wall command (Linux: nova-sprint
+	// --internal-reap --, ReapMain), so whatever of it outlives it is
+	// killed with it. nil: none.
+	Reaper []string
 }
 
 // OSKillGroup kills process group pgid (a wall command's, whose leader has
@@ -2267,16 +2524,74 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		if lookPath == nil {
 			lookPath = exec.LookPath
 		}
-		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), HarnessDirs(argv[0], lookPath)...)
+		dirs := HarnessDirs(argv[0], lookPath)
+		if j.Trial {
+			tc, err := w.trialConfig_internal(ctx)
+			if err != nil {
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+			}
+			if err := trialHarnessDirsRefusal_internal(tc, j, dirs); err != nil {
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+			}
+		}
+		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), dirs...)
+	}
+	if j.Trial {
+		tc, err := w.trialConfig_internal(ctx)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+		reads, err := trialReads_internal(tc, j)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+		cfg.ReadPaths = append(cfg.ReadPaths, reads...)
+		if err := trialWallRefusal_internal(cfg, j); err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
 	}
 	return w.runWallCmd_internal(ctx, j, cfg, argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr), timeout)
 }
 func (w *OSReserveWall) RunTest(ctx context.Context, j Job, cmdStr string, timeout time.Duration) (WallRunResult, error) {
+	return w.runGate_internal(ctx, j, cmdStr, nil, nil, timeout)
+}
+
+// trialConfig_internal is the wall's config with the bench's nova-sandbox
+// minimal roots (trialSandbox_internal), or its refusal.
+func (w *OSReserveWall) trialConfig_internal(ctx context.Context) (WallConfig, error) {
+	roots, err := w.trialSandbox_internal(ctx)
+	cfg := w.Config
+	cfg.MinimalRoots = roots
+	return cfg, err
+}
+
+// RunWalled: see RefereeWall. j is a trial's with no proxy and no
+// harness needs, so its wall is denied the network outright
+// (sandboxFlags_internal) and reads the trial's toolchains and reads.
+func (w *OSReserveWall) RunWalled(ctx context.Context, j Job, argv []string, reads, env []string, timeout time.Duration, maxOutput int) (WallRunResult, error) {
+	j.Trial, j.ProxyAddr, j.Needs = true, "", Needs{}
+	if len(argv) == 0 {
+		return WallRunResult{}, errors.New("a walled command needs a program")
+	}
+	return w.runArgv_internal(ctx, j, argv, reads, env, timeout, maxOutput)
+}
+
+// runGate_internal is RunTest's body, with reads granted beside the
+// wall's and env added to the sanitized environment.
+func (w *OSReserveWall) runGate_internal(ctx context.Context, j Job, cmdStr string, reads, extra []string, timeout time.Duration) (WallRunResult, error) {
 	fields, why := edge.ParseGate(cmdStr)
 	if why != "" {
 		return WallRunResult{}, fmt.Errorf("gate %q is not one command: %s: %s", cmdStr, why, edge.GateFix)
 	}
-	env, release, err := gateJobserver_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), j.JobDir)
+	return w.runArgv_internal(ctx, j, fields, reads, extra, timeout, 0)
+}
+
+// runArgv_internal is a gate's or walled command's run: fields in j's
+// tree, reads granted beside the wall's (a trial's: its toolchains only),
+// extra added to the sanitized environment, the output capped at
+// maxOutput (0: edge's default).
+func (w *OSReserveWall) runArgv_internal(ctx context.Context, j Job, fields, reads, extra []string, timeout time.Duration, maxOutput int) (WallRunResult, error) {
+	env, release, err := gateJobserver_internal(append(SanitizeWallEnv(w.environ_internal(), j.JobDir), extra...), j.JobDir)
 	if err != nil {
 		return WallRunResult{}, err
 	}
@@ -2289,7 +2604,22 @@ func (w *OSReserveWall) RunTest(ctx context.Context, j Job, cmdStr string, timeo
 		env = append(env, kv)
 	}
 	cfg := w.effectiveConfig_internal(j)
-	cfg.ReserveWait = stepReserveWait_internal(cfg.ReserveWait, timeout)
+	cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), reads...)
+	if j.Trial {
+		tc, err := w.trialConfig_internal(ctx)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		more, err := trialReads_internal(tc, j)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		cfg.ReadPaths = append(cfg.ReadPaths, more...)
+	}
+	cfg.ReserveWait, cfg.OutputMax = stepReserveWait_internal(cfg.ReserveWait, timeout), maxOutput
+	if j.Trial { // a trial's slot wait has its own limit, never stretched to its bound: no slot is the bench's fault
+		cfg.ReserveWait = cmp.Or(w.Config.ReserveWait, 5*time.Second)
+	}
 	return w.runWallCmd_internal(ctx, j, cfg, fields, env, timeout)
 }
 
@@ -2420,7 +2750,10 @@ func (w *OSReserveWall) effectiveConfig_internal(j Job) WallConfig {
 	cfg := w.Config
 	cfg.ReserveBin = resolveToolBin_internal(cmp.Or(cfg.ReserveBin, "nova-reserve"))
 	cfg.SandboxBin = resolveToolBin_internal(cmp.Or(cfg.SandboxBin, "nova-sandbox"))
-	if _, name, err := cloneURL_internal(j); err == nil {
+	if j.Trial { // a trial's walls read its toolchain allow-list (trialReads_internal), never the bench's --wall-read grants
+		cfg.ReadPaths = nil
+	}
+	if _, name, err := cloneURL_internal(j); err == nil && !j.Trial { // a trial's wall reads no clone: it holds every branch the bench fetched
 		if cfg.WorkRoot != "" {
 			cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), filepath.Join(cfg.WorkRoot, name, ".git"))
 		}
@@ -2504,17 +2837,39 @@ func (w *OSReserveWall) sdkWallEnv_internal(ctx context.Context, env []string, t
 }
 
 func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg WallConfig, cmdArgv, env []string, timeout time.Duration) (WallRunResult, error) {
+	if j.Trial {
+		if _, err := w.trialSandbox_internal(ctx); err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+	}
 	fallbackPID := nextWallPID_internal()
 	nonce := fmt.Sprintf("n-%d", fallbackPID)
 	env, err := w.sdkWallEnv_internal(ctx, slices.Clone(env), timeout)
 	if err != nil {
-		return WallRunResult{}, err
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	env, err = CargoWallEnv(GoWallEnv(env, w.Config), w.Config, j.JobDir)
+	if err == nil && j.Trial {
+		env, err = trialToolEnv_internal(env, j.JobDir, j.WorktreeDir, cfg.ReadPaths)
+	}
 	if err != nil {
-		return WallRunResult{}, err
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	env = append(env, "NOVA_WORKER_NONCE="+nonce)
+	if j.Trial && j.TrialUser {
+		if w.TrialUsers == nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, &TrialConfigError{Why: "trial refused: this bench has no trial users (nova-fleet trial-users)"})
+		}
+		return w.trialUserRun_internal(ctx, j, cfg, cmdArgv, env, timeout)
+	}
+	edgeBound := timeout
+	if j.Trial && len(w.Reaper) >= 2 {
+		// the reaper inside the slot: the command's bound from its own
+		// start, its every descendant killed at it; edge's bound, the wait
+		// plus this plus a grace, is only the backstop
+		cfg.Inner = []string{w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--"}
+		edgeBound = timeout + reapBoundGrace
+	}
 	argv := BuildWallArgv(cfg, j, env, cmdArgv)
 	// The wait for a slot and the command's run are timed apart: the
 	// whole of nova-reserve run is bounded by the wait plus timeout, so a
@@ -2523,7 +2878,7 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	// out", the card blamed for the bench's queue).
 	wait := cmp.Or(cfg.ReserveWait, 5*time.Second)
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{
-		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + timeout,
+		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + edgeBound, MaxBytes: cfg.OutputMax,
 		OnStart: func(pid int) {
 			if pid <= 0 || pid == os.Getpid() {
 				pid = fallbackPID
@@ -2552,8 +2907,12 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 		n, err := w.KillJob(j.JobDir)
 		leftovers, leftoverErr = leftovers+n, errors.Join(leftoverErr, err)
 	}
-	out := WallRunResult{Leftovers: leftovers, LeftoverErr: leftoverErr, ExitCode: res.ExitCode, Output: []byte(strings.TrimPrefix(combined, "\n")), Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr),
+	out := WallRunResult{Truncated: res.Truncated, Leftovers: leftovers, LeftoverErr: leftoverErr, ExitCode: res.ExitCode, Output: []byte(strings.TrimPrefix(combined, "\n")), Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr),
 		Argv: argv, PID: pid, Nonce: nonce, Elapsed: res.Duration}
+	if j.Trial && err == nil && res.ExitCode == reapBoundExit && strings.Contains(res.Stderr, reapBoundMarker) {
+		// the reaper's bound ran out (the command's own, from its start)
+		return out, &WallTimeoutError{Err: fmt.Errorf("killed at its bound of %s: %s", timeout, reapBoundMarker)}
+	}
 	if noSlot_internal(res) {
 		return out, fmt.Errorf("%w: waited %s: %w", ErrNoSlot, wait, edge.Failure(argv, nil, res.ExitCode, res.Stdout, res.Stderr, nil))
 	}
@@ -2585,3 +2944,16 @@ type WallTimeoutError struct{ Err error }
 
 func (e *WallTimeoutError) Error() string { return e.Err.Error() }
 func (e *WallTimeoutError) Unwrap() error { return e.Err }
+
+// trialListen_internal is TrialListen, or the run proxy on a random
+// loopback port.
+func (r *Runner) trialListen_internal(p *KeyProxy) (string, func(), error) {
+	if r.TrialListen != nil {
+		return r.TrialListen(p)
+	}
+	srv, addr, err := p.ListenLoopback("127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	return addr, func() { reportTo(r.Warn, "closing a trial run's key proxy", srv.Close()) }, nil
+}

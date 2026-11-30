@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/worker"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
@@ -20,6 +21,8 @@ func internalCommand(ctx context.Context, args []string) (int, bool) {
 	}
 	mode := args[0]
 	switch mode {
+	case worker.ReapArg:
+		return worker.ReapMain(ctx, args[1:]), true
 	case "--internal-up-phase1", "--internal-up-phase2":
 		return executeUpPhase(ctx, mode, args[1:]), true
 	case "--internal-write-continuation":

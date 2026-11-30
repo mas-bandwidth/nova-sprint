@@ -55,6 +55,10 @@ type Row struct {
 type Stream struct {
 	Name string
 	Held bool
+	// Trial: a trial stream's (store.StreamTrial): a work consumer's ok
+	// ends the producer done, measured, with no review and no landing (its
+	// head is never pushed for a reader to fetch).
+	Trial bool
 }
 
 // Plan is what a legal move writes: layer 1's conditions and writes, applied
@@ -185,6 +189,12 @@ type (
 		Reason, Head string
 		Stream       Stream
 		Preempt      bool
+		// Scored: a trial's taken work consumer, its attempt started: it
+		// is not dealt again free; it ends done, result fail, its reason
+		// TrialWithdrawnPrefix and the withdraw's note, one bounce spent,
+		// the producer back for its next attempt (CARD-CONTRACT "Trial
+		// isolation": every started attempt is scored).
+		Scored bool
 	}
 )
 
@@ -215,7 +225,9 @@ func RowFromStore(r store.Row, width int, tiers []string) Row {
 }
 
 // StreamFromStore is a store stream as the machine reads it.
-func StreamFromStore(s store.Stream) Stream { return Stream{Name: s.Name, Held: s.Held} }
+func StreamFromStore(s store.Stream) Stream {
+	return Stream{Name: s.Name, Held: s.Held, Trial: s.Isolation == store.StreamTrial}
+}
 
 // Stream events. HoldStream holds the stream and parks, in the same op,
 // the ready producers named (the caller passes every ready producer of the
@@ -403,3 +415,9 @@ func Returned(row, why string) string {
 // The levels a producer's priority may take, lowest first; read consumers
 // occupy a rung between high and critical in the deal order (policy's).
 var Levels = []string{"low", "normal", "high", "critical", "blocker"}
+
+// TrialWithdrawnPrefix starts the reason of a trial attempt withdrawn
+// after it started (a coordinator's hold, drop or release, its deadline, its
+// row gone): scored a fail, counted as an attempt, never dealt again; only
+// the coordinator's nova-sprint trial invalidate excludes it from scoring.
+const TrialWithdrawnPrefix = "trial attempt withdrawn, scored a fail:"

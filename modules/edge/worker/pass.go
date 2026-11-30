@@ -65,6 +65,9 @@ func (r *Runner) wakeLoop_internal(ctx context.Context, row string, hook WakeHoo
 		r.jobs.Wait()
 	}
 	tick := r.periodic_internal()
+	var health sync.WaitGroup
+	health.Go(func() { r.healthLoop_internal(loopCtx, row) }) // the provider probe, never inside a pass
+	defer func() { cancel(); health.Wait() }()
 	for {
 		if pending && !running {
 			pending, running = false, true
@@ -405,6 +408,15 @@ func (r *Runner) prepare_internal(next NextResponse, l launch_internal) prepared
 	info, err := r.Sprint.Take(l.ctx, next.Row, l.c.ID, l.c.Gen)
 	if err == nil {
 		err = checkReceipt_internal(info)
+	}
+	if why := r.trialTakeGate_internal(info); err == nil && why != "" {
+		// the bench cannot start a trial now (its provider down at the
+		// worker's gate, too little disk): no attempt starts, and the card
+		// goes back before it does
+		r.report("release of "+l.c.ID, r.Sprint.Release(l.ctx, next.Row, l.c.ID, l.c.Gen, "", why))
+		r.logStep_internal(next.Row, l.c.ID, "take", why, 0)
+		p.end = true
+		return p
 	}
 	if errors.Is(err, ErrReceipt) {
 		p.end, p.err = true, r.refuseReceipt_internal(l.ctx, jobDir, next, l.c, err)

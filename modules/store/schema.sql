@@ -77,6 +77,20 @@ ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS removed boolean NOT NULL DEF
 -- long-lived branch that never merges into main). Added after removed, so a
 -- store Migrate upgrades and a new store have the columns in the same order.
 ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS land text NOT NULL DEFAULT '' CHECK (land IN ('', 'base'));
+-- Round 35 (SetStreamIsolation): a stream's trial setting, added after
+-- round 34's land. isolation is '' or
+-- 'trial' (each work attempt staged a plain tree of its start head in a wall
+-- that reaches only the model proxy, collected outside it); referee is one
+-- command the bench's worker runs after the DONE-WHENs outside the attempt's
+-- wall, with referee_dir (a directory on each bench the attempt never reads)
+-- readable; referee_base_red asks it red at the untouched start too;
+-- trial_read is the toolchain directories a trial's walls read in place of
+-- the bench's --wall-read grants (':'-separated, absolute or ~/).
+ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS isolation text NOT NULL DEFAULT '' CHECK (isolation IN ('', 'trial')),
+    ADD COLUMN IF NOT EXISTS referee text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS referee_dir text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS referee_base_red boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS trial_read text NOT NULL DEFAULT '';
 
 -- A row is sprint state only (round 22): what a worker or kin is (kind,
 -- width, tiers, model, harness) is configuration, nova-config's, read

@@ -64,6 +64,8 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 		return "", refuse(fmt.Sprintf("%s's finished head is %s, not %s", id, c.Head, head), "nova-sprint land "+id+" --reason \"<why>\" (its own head), or send it to fix")
 	case e.Lander == nil:
 		return "", broken("the landing edge is not configured", "nova-sprint check")
+	case snap.Streams[c.Stream].Isolation == store.StreamTrial:
+		return "", refuse("stream "+c.Stream+" is a trial stream: its cards are measured, never landed", "nova-sprint show "+id)
 	}
 	// a merge the hand landing makes is the store's identity (round 24), never a literal
 	ctx = git.WithIdentity(ctx, snap.Identity.Name, snap.Identity.Email)

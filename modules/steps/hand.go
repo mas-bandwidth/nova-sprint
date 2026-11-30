@@ -110,7 +110,8 @@ func (t *tick) unacked() []Nudge {
 // group plans nothing (the budget is spent, or the card machine refused
 // it), and the card stays where it is.
 func (t *tick) redeal(n string, c store.Card, since time.Duration) bool {
-	p, base := t.v.Cards[c.Of], t.in.Heads[c.Stream]
+	p := t.v.Cards[c.Of]
+	base, _ := t.baseOf(p)
 	if c.Kind != "work" || !t.unclaimed(c.ID) || !t.free(c.Of) || base == "" || t.v.Streams[c.Stream].Held {
 		return false
 	}

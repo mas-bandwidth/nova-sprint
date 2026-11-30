@@ -123,7 +123,7 @@ func (t *tick) dealWork(c store.Card) {
 		t.noModel(c, serving)
 		return
 	}
-	base, ok := t.base(c.Stream)
+	base, ok := t.baseOf(c)
 	if !ok || (t.overBudget() && rung(c) != "blocker") {
 		return // past the budget nothing more is dealt; the judgements above are still opened
 	}
@@ -400,4 +400,14 @@ func routesClause(c store.Card) string {
 // tier served without the route does not clear it.
 func unservedAbout(c store.Card) string {
 	return strings.Join(append([]string{c.Tier}, card.NeedsRoutes(c.Brief)...), "+")
+}
+
+// baseOf is the base producer c's attempt starts from: a trial card's own
+// pinned base (card.PinnedBase; none: not dealt), else its stream's head.
+func (t *tick) baseOf(c store.Card) (string, bool) {
+	if t.v.Streams[c.Stream].Isolation == store.StreamTrial {
+		b := card.PinnedBase(c.Brief)
+		return b, b != ""
+	}
+	return t.base(c.Stream)
 }

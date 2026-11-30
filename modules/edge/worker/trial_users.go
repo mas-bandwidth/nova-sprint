@@ -1,0 +1,414 @@
+package worker
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+)
+
+// Trial users (nova-tools #6530, nova-fleet trial-users, "The worker's
+// contract"): on a Linux bench the play gives each nova-reserve slot K a
+// user of its own, trialK, owning nothing but its directories, and lets the
+// login run root's nova-sandbox as it, only with --system-roots minimal
+// --net-deny first. A trial's agent, its gates and its candidate's build
+// and launches run as trialK: a wall run as the login can change the mode
+// and times of the login's files, signal its processes and read their
+// /proc files; one run as trialK cannot. For each such wall the worker:
+//
+//  1. takes a free slot K (a lock file of the bench, so the login's workers
+//     never share one), and runs `sudo -n <bin>/nova-trial-reset trialK`;
+//  2. makes <root>/in/slotK afresh, <login>:trialK 0750, and writes the
+//     wall's inputs there (files 0640 or 0750, group trialK, none writable
+//     by the group or others) and its environment as a file, `env` (sudo
+//     resets the environment: no --env reaches the wall);
+//  3. runs `sudo -n -u trialK <bin>/nova-sandbox --system-roots minimal
+//     --net-deny [--net-allow <the trial proxy>] --read <root>/in/slotK
+//     --write <root>/slotK --write <root>/out/slotK [--read <toolchain>]...
+//     -- /bin/sh -c <trialWrap> ...`: the wrapper copies the inputs into
+//     the slot, runs the command there, and copies its named outputs to
+//     <root>/out/slotK (the reaper, inside the nova-reserve slot, bounds it
+//     and on its bound or a stop runs nova-trial-reset);
+//  4. reads the outputs only from <root>/out/slotK: each file opened with
+//     O_NOFOLLOW and taken only when lstat shows a regular file owned by
+//     trialK, copied out before use (copyTrialOut_internal);
+//  5. runs nova-trial-reset trialK again.
+
+// TrialUsers is a bench's trial users as the probe found them (nil: none;
+// a trial wall is refused).
+type TrialUsers struct {
+	// Root holds in/slotK, slotK and out/slotK (/var/lib/nova-trial); Bin
+	// root's nova-sandbox and nova-trial-reset (/opt/nova/trial/bin);
+	// LockDir the login's slot locks, shared by its workers on the bench;
+	// Home the login's home, which no trial user can read.
+	Root, Bin, LockDir, Home string
+	// Slots is N: trial1..trialN.
+	Slots int
+	// LookupUser and LookupGroup are trialK's uid and gid (os/user in the
+	// binary; a unit test's own).
+	LookupUser, LookupGroup func(name string) (int, error)
+	// FreeBytes is the space free on a path's file system
+	// (freeBytes_internal; a unit test's own).
+	FreeBytes func(path string) (uint64, error)
+	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by
+	// openat2, Linux's); a unit test's own off Linux.
+	CopyOut func(out, dst string, uid int, names []string, keep map[string][]string) error
+}
+
+// trialMinFreeBytes is the free space a trial's staging needs on the
+// worker's root and the trial users' root (no quota holds a trial).
+const trialMinFreeBytes = 5 << 30
+
+// TrialUsersRoot and TrialUsersBin are the play's defaults
+// (trial_users_root, trial_users_bin).
+const (
+	TrialUsersRoot = "/var/lib/nova-trial"
+	TrialUsersBin  = "/opt/nova/trial/bin"
+)
+
+// trialWrap_internal is the trial-user wall's command: $1 the env file, $2
+// the working directory under the slot, then the outputs up to "--", then
+// the command. Its exit is the command's.
+const trialWrap_internal = `set -e
+. "$1"; shift
+cwd=$1; shift
+outs=
+while [ "$1" != "--" ]; do outs="$outs $1"; shift; done; shift
+mkdir -p "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+cp -R "$NOVA_TRIAL_IN"/. "$NOVA_TRIAL_SLOT"/
+cd "$NOVA_TRIAL_SLOT/$cwd"
+set +e
+"$@"
+rc=$?
+set -e
+for o in $outs; do if [ -e "$NOVA_TRIAL_SLOT/$o" ]; then cp -R "$NOVA_TRIAL_SLOT/$o" "$NOVA_TRIAL_OUT"/; fi; done
+exit $rc`
+
+// trialSlotLock_internal takes a free slot of tu: the first K whose lock
+// file it can lock exclusively; release unlocks it.
+func (tu *TrialUsers) acquire_internal() (int, func(), error) {
+	if err := os.MkdirAll(tu.LockDir, 0o700); err != nil {
+		return 0, nil, err
+	}
+	for k := 1; k <= tu.Slots; k++ {
+		f, err := os.OpenFile(filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = f.Close() // taken: the next slot
+			continue
+		}
+		return k, func() { _ = f.Close() }, nil // closing the file drops the lock
+	}
+	return 0, nil, fmt.Errorf("%w: every trial user's slot (1..%d) is in use", ErrNoSlot, tu.Slots)
+}
+
+// trialUserRun_internal is a trial wall run as a trial user (above).
+func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg WallConfig, cmdArgv, env []string, timeout time.Duration) (WallRunResult, error) {
+	tu := w.TrialUsers
+	k, release, err := tu.acquire_internal()
+	if err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	defer release()
+	user := "trial" + strconv.Itoa(k)
+	in, slot, out := filepath.Join(tu.Root, "in", "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "out", "slot"+strconv.Itoa(k))
+	ex := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec())
+	reset := func(c context.Context) error {
+		res, err := ex.Run(c, edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), user}, Timeout: time.Minute})
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("nova-trial-reset %s: exit %d: %s", user, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		return err
+	}
+	if err := reset(ctx); err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	defer func() { reportTo(nil, "resetting "+user+" after its wall", reset(context.WithoutCancel(ctx))) }()
+	uid, err := tu.LookupUser(user)
+	if err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	gid, err := tu.LookupGroup(user)
+	if err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	if home := tu.Home; home != "" {
+		for _, r := range cfg.ReadPaths {
+			if pathUnder_internal(resolvePath_internal(r), resolvePath_internal(home)) {
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, &TrialConfigError{Why: "trial refused: the wall would read " + r + ", under the login's home, which a trial user cannot read: install it outside the home (the SDK's /opt/nova/sdk, a harness under /opt/nova)"})
+			}
+		}
+	}
+	rewrite := func(b []byte) []byte { return []byte(strings.ReplaceAll(string(b), j.JobDir, slot)) }
+	if err := prepareTrialIn_internal(in, gid, j.TrialInputs, trialEnvFile_internal(env, j.JobDir, in, slot, out), rewrite); err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: the inputs of %s: %w", ErrBeforeStart, user, err)
+	}
+	flags := []string{"--system-roots", "minimal", "--net-deny"}
+	if j.Needs.Proxy && j.ProxyAddr != "" {
+		flags = append(flags, "--net-allow", j.ProxyAddr)
+	}
+	flags = append(flags, "--read", in, "--write", slot, "--write", out)
+	for _, r := range cfg.ReadPaths {
+		if r != "" && !slices.Contains(flags, r) {
+			flags = append(flags, "--read", r)
+		}
+	}
+	args := make([]string, len(cmdArgv)) // the command's own paths of the job's directory are the slot's
+	for i, a := range cmdArgv {
+		args[i] = strings.ReplaceAll(a, j.JobDir, slot)
+	}
+	wrapped := append([]string{"/bin/sh", "-c", trialWrap_internal, "trial", filepath.Join(in, "env"), cmp.Or(j.TrialCwd, ".")}, append(slices.Clone(j.TrialOutputs), "--")...)
+	wall := append(append(append([]string{"sudo", "-n", "-u", user, filepath.Join(tu.Bin, "nova-sandbox")}, flags...), "--"), append(wrapped, args...)...)
+	var argv []string
+	argv = append(argv, "nice", "-n", "15", cmp.Or(cfg.ReserveBin, "nova-reserve"), "run")
+	if cfg.ReserveDir != "" {
+		argv = append(argv, "--dir", cfg.ReserveDir)
+	}
+	wait := cmp.Or(cfg.ReserveWait, 5*time.Second)
+	argv = append(argv, "--wait", wait.String(), "--why", cmp.Or(j.Consumer, "trial"), "--")
+	if len(w.Reaper) >= 2 {
+		argv = append(argv, w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--reset", filepath.Join(tu.Bin, "nova-trial-reset"), user, "--")
+	}
+	argv = append(argv, wall...)
+	res, err := ex.Run(ctx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
+	// whatever of the trial user outlived its wall (a backgrounded process:
+	// nova-sandbox's death signal reaches its child alone) is killed before
+	// any output is read, so nothing swaps a path as it is read
+	killOnly := func() error {
+		kr, kerr := ex.Run(context.WithoutCancel(ctx), edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), "--kill-only", user}, Timeout: time.Minute})
+		if kerr == nil && kr.ExitCode != 0 {
+			kerr = fmt.Errorf("nova-trial-reset --kill-only %s: exit %d: %s", user, kr.ExitCode, strings.TrimSpace(kr.Stderr))
+		}
+		return kerr
+	}
+	killErr := killOnly()
+	result := WallRunResult{ExitCode: res.ExitCode, Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr), Output: []byte(strings.TrimPrefix(res.Stdout+"\n"+res.Stderr, "\n")), Argv: argv, PID: res.PID, Elapsed: res.Duration, Truncated: res.Truncated}
+	// outputs not read whole are noted so (markTrialIncomplete_internal):
+	// the collect then commits nothing of them, never a missing file as a
+	// deletion
+	if j.TrialOutDir != "" {
+		cerr := fmt.Errorf("killing what %s left before its outputs are read (none read): %w", user, killErr)
+		if killErr == nil {
+			cerr = w.copyOut_internal(out, j.TrialOutDir, uid, j.TrialOutputs, j.TrialKeep)
+		}
+		if cerr != nil {
+			reportTo(nil, "taking the outputs of "+user, cerr)
+			if merr := markTrialIncomplete_internal(j.TrialOutDir, cerr); merr != nil {
+				return WallRunResult{}, fmt.Errorf("the outputs of %s are incomplete (%v) and that could not be noted: %w", user, cerr, merr)
+			}
+		}
+	} else if killErr != nil {
+		reportTo(nil, "killing what "+user+" left before its outputs are read (none read)", killErr)
+	}
+	switch {
+	case noSlot_internal(res):
+		return result, fmt.Errorf("%w: waited %s", ErrNoSlot, wait)
+	case err == nil && res.ExitCode == reapBoundExit && strings.Contains(res.Stderr, reapBoundMarker):
+		return result, &WallTimeoutError{Err: fmt.Errorf("killed at its bound of %s: %s", timeout, reapBoundMarker)}
+	case err != nil:
+		var xe *edge.ExecError
+		if errors.As(err, &xe) && xe.Kind == edge.ErrTimeout {
+			return result, &WallTimeoutError{Err: err}
+		}
+		return result, err
+	}
+	return result, nil
+}
+
+// copyOut_internal reads a trial user's outputs: openat2 beneath the
+// output directory on Linux (copyTrialOutTree_internal); a unit test's
+// copier when set.
+func (w *OSReserveWall) copyOut_internal(out, dst string, uid int, names []string, keep map[string][]string) error {
+	if w.TrialUsers.CopyOut != nil {
+		return w.TrialUsers.CopyOut(out, dst, uid, names, keep)
+	}
+	return copyTrialOutTree_internal(out, dst, uid, names, keep)
+}
+
+// trialEnvFile_internal is env as the trial wall's env file: each name
+// exported, single-quoted; a value naming jobDir names the slot instead, and
+// the wall's own names (NOVA_TRIAL_IN, _SLOT, _OUT) and its home and caches
+// under the slot are set last.
+func trialEnvFile_internal(env []string, jobDir, in, slot, out string) []byte {
+	var b strings.Builder
+	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	for _, kv := range env {
+		name, val, ok := strings.Cut(kv, "=")
+		if !ok || name == "" || strings.ContainsAny(name, " =;'\"$`\\\n") {
+			continue
+		}
+		if jobDir != "" && (val == jobDir || strings.HasPrefix(val, jobDir+string(filepath.Separator))) {
+			val = slot + strings.TrimPrefix(val, jobDir)
+		}
+		fmt.Fprintf(&b, "export %s=%s\n", name, quote(val))
+	}
+	for _, kv := range [][2]string{{"NOVA_TRIAL_IN", in}, {"NOVA_TRIAL_SLOT", slot}, {"NOVA_TRIAL_OUT", out},
+		{"HOME", filepath.Join(slot, "home")}, {"TMPDIR", filepath.Join(slot, "tmp")}, {"XDG_DATA_HOME", filepath.Join(slot, "data")},
+		{"XDG_CACHE_HOME", filepath.Join(slot, TrialCacheDir)}, {"GOCACHE", filepath.Join(slot, TrialCacheDir, "go-build")},
+		{"ZIG_GLOBAL_CACHE_DIR", filepath.Join(slot, TrialCacheDir, "zig")}} {
+		fmt.Fprintf(&b, "export %s=%s\n", kv[0], quote(kv[1]))
+	}
+	return []byte(b.String())
+}
+
+// prepareTrialIn_internal makes in afresh, the login's with group gid,
+// 0750, and copies each input there (name to its source, a file or a
+// directory; links are not followed), every directory 0750 and file 0640
+// (0750 when executable), group gid, and the env file.
+func prepareTrialIn_internal(in string, gid int, inputs map[string]string, envFile []byte, rewrite func([]byte) []byte) error {
+	if err := removeTree_internal(in); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(in, 0o750); err != nil {
+		return err
+	}
+	if err := os.Chmod(in, 0o750); err != nil {
+		return err
+	}
+	if err := os.Chown(in, -1, gid); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(mapsKeys_internal(inputs)) {
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("input %q is not a name under the slot", name)
+		}
+		if err := copyTrialIn_internal(inputs[name], filepath.Join(in, name), gid, rewrite); err != nil {
+			return err
+		}
+	}
+	env := filepath.Join(in, "env")
+	if err := os.WriteFile(env, envFile, 0o640); err != nil {
+		return err
+	}
+	if err := os.Chmod(env, 0o640); err != nil { // the login's umask must not narrow it past trialK's group
+		return err
+	}
+	return os.Chown(env, -1, gid)
+}
+
+func mapsKeys_internal(m map[string]string) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// copyTrialIn_internal copies src to dst for a trial user's inputs (links
+// skipped: none followed).
+func copyTrialIn_internal(src, dst string, gid int, rewrite func([]byte) []byte) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dst, rel)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.IsDir():
+			if err := os.MkdirAll(to, 0o750); err != nil {
+				return err
+			}
+			if err := os.Chmod(to, 0o750); err != nil {
+				return err
+			}
+			return os.Chown(to, -1, gid)
+		case info.Mode().IsRegular():
+			mode := os.FileMode(0o640)
+			if info.Mode()&0o111 != 0 {
+				mode = 0o750
+			}
+			if err := copyFile_internal(p, to, mode, -1); err != nil {
+				return err
+			}
+			if filepath.Base(p) == JobMDName && rewrite != nil {
+				if b, err := os.ReadFile(to); err == nil {
+					if err := os.WriteFile(to, rewrite(b), mode); err != nil {
+						return err
+					}
+				}
+			}
+			if err := os.Chmod(to, mode); err != nil {
+				return err
+			}
+			return os.Chown(to, -1, gid)
+		}
+		return nil // a link or a special file is not an input
+	})
+}
+
+// ownedBy_internal: fi's owner is uid.
+func ownedBy_internal(fi os.FileInfo, uid int) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
+}
+
+// copyFile_internal copies src (opened with O_NOFOLLOW; with owner >= 0,
+// only a regular file of that owner once open) to a new dst of mode.
+func copyFile_internal(src, dst string, mode os.FileMode, owner int) error {
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }() // read only
+	fi, err := in.Stat()
+	if err != nil || !fi.Mode().IsRegular() || (owner >= 0 && !ownedBy_internal(fi, owner)) {
+		return fmt.Errorf("%s is not a regular file of the trial's (%v)", src, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
+}
+
+// probeTrialUsers_internal checks the bench's trial users and the play's
+// sudo rule (its receipt): root's nova-sandbox and nova-trial-reset in
+// Bin, the directories under Root, and the login's sudo allowing both for
+// trial1 with no password.
+func (w *OSReserveWall) probeTrialUsers_internal(ctx context.Context) error {
+	tu := w.TrialUsers
+	if tu == nil || tu.Slots < 1 {
+		return errors.New("this bench has no trial users (nova-fleet trial-users; nova-tools #6530)")
+	}
+	for _, p := range []string{filepath.Join(tu.Bin, "nova-sandbox"), filepath.Join(tu.Bin, "nova-trial-reset"), filepath.Join(tu.Root, "in"), filepath.Join(tu.Root, "out")} {
+		if _, err := os.Stat(p); err != nil {
+			return fmt.Errorf("the trial users' %s is missing (nova-fleet trial-users): %w", p, err)
+		}
+	}
+	ex := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec())
+	for _, argv := range [][]string{
+		{"sudo", "-n", "-l", "-u", "trial1", filepath.Join(tu.Bin, "nova-sandbox"), "--system-roots", "minimal", "--net-deny", "--", "/bin/true"},
+		{"sudo", "-n", "-l", filepath.Join(tu.Bin, "nova-trial-reset"), "trial1"},
+	} {
+		res, err := ex.Run(ctx, edge.Cmd{Argv: argv, Timeout: 30 * time.Second})
+		if err != nil || res.ExitCode != 0 {
+			return fmt.Errorf("sudo does not let this login run %s (nova-fleet trial-users' rule): exit %d %v", strings.Join(argv[2:], " "), res.ExitCode, err)
+		}
+	}
+	return nil
+}

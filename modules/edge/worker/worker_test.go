@@ -467,12 +467,16 @@ func TestKeyProxyAllowlistAndKeyInjection(t *testing.T) {
 		t.Fatalf("proxy forward failed: code=%d auth=%q host=%q", rec.Code, seenAuth, seenHost)
 	}
 
+	// X-Target-Host names no host: the request goes to the route's own
+	// upstream, whatever the header says (2026-11-30 review: an allowlisted
+	// host on an unreachable port made a 502 at will)
+	seenHost = ""
 	badReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19999/v1/chat/completions", nil)
-	badReq.Header.Set("X-Target-Host", "evil.example.com")
+	badReq.Header.Set("X-Target-Host", "api.deepseek.com:1")
 	badRec := httptest.NewRecorder()
 	p.ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusForbidden || !strings.Contains(badRec.Body.String(), "host evil.example.com is not on policy's egress allowlist") {
-		t.Fatalf("expected 403 allowlist refusal, got code=%d body=%q", badRec.Code, badRec.Body.String())
+	if badRec.Code != http.StatusOK || seenHost != "api.deepseek.com" {
+		t.Fatalf("X-Target-Host followed: code=%d host=%q", badRec.Code, seenHost)
 	}
 	if err := CheckLoopbackAddr("0.0.0.0:19999"); err == nil {
 		t.Fatalf("expected non-loopback address refusal")

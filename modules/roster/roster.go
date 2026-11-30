@@ -79,6 +79,9 @@ type Worker struct {
 	Routes  []string // the routes and devices it serves (nova-config's machine routes)
 	Harness string
 	Held    string
+	// OS is nova-config's machine os (linux, darwin): a trial stream's work
+	// is dealt to linux benches only (CARD-CONTRACT "Trial isolation").
+	OS string
 }
 
 // NoCores is the Held reason of a bench with no cores in nova-config.
@@ -224,7 +227,7 @@ func (r *Roster) addWorkers(ms []Machine, cap int) {
 			r.refuse(m.Name, KindWorker, "machine "+why)
 			continue
 		}
-		w := Worker{Name: m.Name, Width: min(m.Cores, cap), Tiers: slices.Clone(store.Tiers), Routes: routesOf(m.Routes), Harness: WorkerHarness}
+		w := Worker{Name: m.Name, Width: min(m.Cores, cap), Tiers: slices.Clone(store.Tiers), Routes: routesOf(m.Routes), Harness: WorkerHarness, OS: m.OS}
 		if m.Cores < 1 {
 			w.Width, w.Held = 0, NoCores
 		}

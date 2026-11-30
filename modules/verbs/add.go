@@ -23,6 +23,11 @@ func runAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (str
 	if err != nil {
 		return "", err
 	}
+	for _, a := range adds {
+		if a.Kind == "producer" && snap.Streams[a.Stream].Isolation == store.StreamTrial && card.PinnedBase(a.Brief) == "" {
+			return "", refuse("stream "+a.Stream+" is a trial stream: card "+a.ID+" names no exact base commit, and every attempt of a trial starts from its own pinned base", "add `BASE: <40-hex commit>` to its brief (the commit to take exactly), then add it again")
+		}
+	}
 	plan, err := planAdds(snap, adds)
 	if err != nil {
 		return "", err

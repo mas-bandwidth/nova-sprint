@@ -463,6 +463,16 @@ func (m *mover) finished(e Finished) *Refusal {
 	if r != nil {
 		return r
 	}
+	if m.s.Trial && m.s.Name == m.p.Stream {
+		// a trial's ok is measured, not reviewed: its head was never pushed
+		m.state(m.p.ID, Done)
+		m.head(m.p.ID, m.p.Head, c.Head)
+		if c.Holder != m.p.Author {
+			m.write(store.SetCardAuthor{Card: m.p.ID, Author: c.Holder})
+		}
+		m.clearRed()
+		return nil
+	}
 	if r := m.raiseReview(); r != nil {
 		return r
 	}
@@ -1262,6 +1272,19 @@ func (m *mover) withdraw(e Withdraw, p Card) *Refusal {
 	}
 	if c.Kind == "work" && live(c) && p.State != Working {
 		return no("producer %s is %s; withdrawing live work consumer %s would leave it working; pass the producer in working, so the withdraw releases it", p.ID, p.State, c.ID)
+	}
+	if e.Scored && c.Kind == "work" && c.State == Working && p.State == Working && c.ID == workID(p.ID, p.Attempt) && e.Stream.Name == p.Stream {
+		// a trial's started attempt: done and scored a fail with the
+		// withdraw's note, one bounce spent, the producer back for its
+		// next attempt, never this one dealt again
+		m.state(c.ID, Done)
+		m.write(store.SetCardResult{Card: c.ID, Result: "fail"})
+		m.reason(c.ID, c.Reason, TrialWithdrawnPrefix+" "+e.Reason)
+		m.expect(store.CardGen{Card: p.ID, Gen: p.Gen}, store.StreamHeld{Stream: p.Stream, Held: e.Stream.Held})
+		m.state(p.ID, cmp.Or(when(e.Stream.Held, Waiting), Ready))
+		m.reason(p.ID, p.Reason, TrialWithdrawnPrefix+" "+e.Reason)
+		m.write(store.SetCardBounces{Card: p.ID, Bounces: p.Bounces + 1})
+		return nil
 	}
 	m.state(c.ID, Fail)
 	m.reason(c.ID, c.Reason, e.Reason)

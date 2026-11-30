@@ -142,9 +142,9 @@ func startVerbs() []*verb {
 
 func workVerbs() []*verb {
 	return []*verb{
-		{name: "take", group: "work", role: roleWorker, usage: "<card>@<gen> --as <row> [--epoch <e>] [--json]", flags: "json", min: 1, max: 1, run: runTake, cards: ownCards,
+		{name: "take", group: "work", role: roleWorker, usage: "<card>@<gen> --as <row> [--epoch <e>] [--json] [--isolation trial]", flags: "json isolation=", min: 1, max: 1, run: runTake, cards: ownCards,
 			about: "acknowledges a card dealt to you (it is in your hand from the deal; this stops the nudges) and prints the brief, the repository and the finish or read command; a repeat prints the same and writes nothing",
-			needs: []string{"not dealt to this row at this generation: nova-sprint next --as <row>", "withdrawn or reported already: nova-sprint next --as <row>", "the row not in nova-config, or not serving the tier: nova-config", "no commit identity: the coordinator runs nova-sprint identity"}},
+			needs: []string{"not dealt to this row at this generation: nova-sprint next --as <row>", "withdrawn or reported already: nova-sprint next --as <row>", "the row not in nova-config, or not serving the tier: nova-config", "no commit identity: the coordinator runs nova-sprint identity", "a work card of a trial stream to a caller without --isolation trial (a friend row, an older bench worker): release it"}},
 		{name: "finish", group: "work", role: roleWorker, usage: "<card>@<gen> --head <sha> --as <row> [--epoch <e>] [--usage '<words>'] [--cost <usd>] | <card>@<gen> --failed --reason <why> --as <row>", flags: reportFlags + " failed", min: 1, max: 1, run: runReport, cards: ownCards,
 			about: "reports a work card done at a head pushed to its branch, or failed with the reason; a reason whose first word is refuted (the red test cannot fail at the base) or brief-defect (the brief cannot be met as written) holds the card for the coordinator instead of dealing it again: --failed --reason \"refuted: <what was tried, and what it showed>\"", more: usageHelp,
 			needs: []string{"not the holder: nova-sprint show <card>", "not a full sha", "not on the dealt branch at origin: git push origin <branch>", "the head is the base: do the work", "a commit since the base by another author or committer email: the two git config lines hook prints, then rewrite those commits"}},

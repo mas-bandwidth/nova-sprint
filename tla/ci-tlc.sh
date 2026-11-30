@@ -16,6 +16,14 @@
 #   BaseRed.tla with BaseRed.cfg (the base-red judgement) must pass;
 #     its witnesses BaseRedNoPush, BaseRedQuietSwallows and reach checks BaseRedNever{Opens,Replaced}
 #     must be violated
+#   TrialIsolation.tla with TrialIsolation.cfg (a trial: every started
+#     attempt scored, ok or fail on its head; faults and holds only before
+#     the start, counted and capped; the operator's invalidation the only
+#     exclusion; the kill before the outputs are read; two trials under two
+#     uids; the two-tier referee and its nonce) must pass; its witnesses,
+#     one cfg on it per design switch (TrialIsolation<Switch>.cfg), and
+#     reach checks TrialIsolationNever{Ok,Held,Excluded,Withdrawn} must be
+#     violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
 #     reach check AnsweredQuietNeverReopens must be violated
@@ -230,6 +238,7 @@ run RowAlive pass . RowAlive.cfg RowAlive.tla 2
 run VerbFence pass . VerbFence.cfg VerbFence.tla 2
 run VerbFenceCoarse pass . VerbFenceCoarse.cfg VerbFence.tla 2
 run BaseRed pass . BaseRed.cfg BaseRed.tla 2
+run TrialIsolation pass . TrialIsolation.cfg TrialIsolation.tla 1
 run MergeNag pass . MergeNag.cfg MergeNag.tla 2
 run MergeFlow pass . MergeFlow.cfg MergeFlow.tla 2
 run AnsweredQuiet pass . AnsweredQuiet.cfg AnsweredQuiet.tla 2
@@ -299,6 +308,18 @@ done
 # BaseRed's reach checks (a judgement opens; a changed red set opens the next).
 for m in NeverOpens NeverReplaced; do
     run "reach-BaseRed$m" violate . "BaseRed$m.cfg" BaseRed.tla 1
+done
+# TrialIsolation's reach checks and witnesses: each a cfg on the one model,
+# a design switch turned on (the module's header names each one's invariant).
+for m in NeverOk NeverHeld NeverExcluded NeverWithdrawn; do
+    run "reach-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
+done
+for m in RefereeEarly LeakReason ExcuseAtBase NoNonceCheck SkipMissingReferee \
+         CandidateInDriver SamePath SharedShm SkipLandlockCheck FaultOnBroke \
+         AgentFaultHonored GateTextFault BaseNoTimePasses RelaunchOnFault \
+         BoundsShared ResumeFromNow PushHeads NoFaultCap ProxyStatusFault RestartRedeal \
+         WithdrawRedeal AttemptVoid ProbeVoid PostStartHold ReadBeforeKill SkipReset SameUid; do
+    run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
 run reach-MergeNagNeverNags violate . MergeNagNeverNags.cfg MergeNag.tla 1

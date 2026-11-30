@@ -32,6 +32,9 @@ const RetiredDir = "retired"
 // lease from leaseFrom_internal. A push that lands is rec.PushedHead, which
 // the caller writes to the job record.
 func (r *Runner) pushBranch_internal(ctx context.Context, rec *JobRecord, sha string) error {
+	if trialJob_internal(*rec) {
+		return fmt.Errorf("push of %s refused: %s is a trial attempt, and a trial pushes nothing", sha, rec.Consumer)
+	}
 	if !r.holds_internal(*rec) {
 		return fmt.Errorf("push of %s to %s refused: %s@%d no longer holds its card (its consumer is final, or the row holds a newer generation), and the branch belongs to the card's holder", sha, rec.Branch, rec.Consumer, rec.Gen)
 	}
