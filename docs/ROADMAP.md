@@ -55,3 +55,78 @@ Ideas and future work for nova-sprint. Nothing here is scheduled; the owner deci
 [Source data](roadmap.sexp)
 
 <!-- nova-work:resources:end -->
+
+## Width
+
+More accepted cards per wall hour from the same machine: throughput across cards (Stella's six) and intelligence on one card, scored on one benchmark. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.
+
+### Throughput across cards
+
+<!-- nova-work:width-throughput:start -->
+
+| feature | done |
+|---|:---:|
+| A ready queue of independent cards, so a free lane always has a card to take | ❌ |
+| Hand-off at real waits (CI): a card waiting on CI gives up its lane, and takes one again when the result comes | ❌ |
+| Capacity reserved to finish: cards near landing are never starved by new starts | ❌ |
+| Separate flash and pro budgets, with a bounded pro diagnosis of a stalled flash card | ❌ |
+| Width tuned against the whole machine, with inky's counters | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:width-throughput:end -->
+
+### Intelligence on one card
+
+<!-- nova-work:width-intelligence:start -->
+
+| feature | done |
+|---|:---:|
+| Best-of-N judged by tests, with a judge lane where the tests are thin | ❌ |
+| Writer plus reviewer lanes | ❌ |
+| Planner plus critic | ❌ |
+| A verification lane | ❌ |
+| Parallel reading lanes feeding a lead | ❌ |
+| Voting on decisions | ❌ |
+| Exploration with pruning | ❌ |
+| Inky first, escalating to a paid model | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:width-intelligence:end -->
+
+### The benchmark and the scorecard
+
+<!-- nova-work:width-measure:start -->
+
+| feature | done |
+|---|:---:|
+| The benchmark: a repeated schema port to a new language, no cross-talk between runs; contenders DeepSeek, inky variants and strategies | ❌ |
+| The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:width-measure:end -->
+
+## End state: runs inside Nexus
+
+nova-sprint's end state is to run inside [Nexus](https://github.com/robotgamedevelopers/nexus), in steps each usable on its own, tracked in Nexus's [meta-harness track](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness). Once parity is proven there, nova-sprint is frozen and archived.
+
+<!-- nova-work:inside-nexus:start -->
+
+| feature | done |
+|---|:---:|
+| 1. Sprint workers become Nexus sessions: the meta-harness gives stop, status, delivery and health ([nexus Meta-harness 4](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 2. The coordinator (`nova-sprint run` and sprint-landwatch, already nexus-server service-children) becomes a Nexus server subsystem ([nexus Meta-harness 6](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 3. The sprint board stays a client tab (sprint_board) fed by server state ([nexus Meta-harness 7](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 4. Card, lane and stage state live in the server's store under its formats rule ([nexus Meta-harness 8](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 5. The nova-sprint CLI becomes `nexus sprint ...` ([nexus Meta-harness 9](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 6. Once the schema benchmark runs entirely inside Nexus at parity, nova-sprint is frozen and archived: no further maintenance, a README pointing to Nexus, the repository read-only ([nexus Meta-harness 12](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:inside-nexus:end -->

@@ -1,9 +1,9 @@
 ; docs/roadmap.sexp: the data the tables in ROADMAP.md are generated from (nova-roadmap render).
 (:schema 1
  :root "goal"
- :page (:roadmaps ("future" "resources"))
+ :page (:roadmaps ("future" "resources" "width-throughput" "width-intelligence" "width-measure" "inside-nexus"))
  :nodes
- ((:id "goal" :type :work-set :children ("future" "resources"))
+ ((:id "goal" :type :work-set :children ("future" "resources" "width" "inside-nexus"))
   (:id "future" :type :roadmap :title "Future work"
    :rows (
      ("admission-refuses-functional-done-when" "add refuses a DONE-WHEN that runs functional tests, which cannot run inside the wall")
@@ -112,4 +112,115 @@
   (:id "t-resource-amounts" :type :task :title "A resource can have a number, and a card or a runner says how much of it it needs to run: RAM in GB, a GPU amount, or cores in a unit that allows for cores of different power" :state :todo :note "the owner, 2026-11-15: 'a resource can also have a number', 'and cards/runners can specify how much of something they need to run', 'eg. ram in gb', 'or cores (in some unit that makes sense, given different cores have different power)'. The unit for cores is not chosen")
   (:id "t-resource-kinds" :type :task :title "Some resources are just things, which a machine has or does not have; others, like CPU and memory, are amounts that can be split up and shared" :state :todo :note "the owner, 2026-11-15: 'or GPU amount', 'my point is some resources are just things.', 'you have it or you don't, but some resources like CPU, memory can be split up and shared.'")
   (:id "t-v3-resources-spec" :type :task :title "The v3.0.0 resources specification reviewed and settled" :state :todo
-   :note "Draft in closed PR #834, branch idea/cards-require-resources (kept): one file, docs/SPEC-V3.md, no code. A bench's width becomes tags and whole-number resources; a consumer card holds what its work needs through an upgraded nova-reserve; CI jobs hold resources too and win (cards yield and pause; a machine is never counted over what it has); the board's Fleet section becomes Resources. Each rule is marked [G] (the owner's decision) or [R] (Rowan's choice, open to being overruled); its section 11 lists the open questions. v2 stays the version in use.")))
+   :note "Draft in closed PR #834, branch idea/cards-require-resources (kept): one file, docs/SPEC-V3.md, no code. A bench's width becomes tags and whole-number resources; a consumer card holds what its work needs through an upgraded nova-reserve; CI jobs hold resources too and win (cards yield and pause; a machine is never counted over what it has); the board's Fleet section becomes Resources. Each rule is marked [G] (the owner's decision) or [R] (Rowan's choice, open to being overruled); its section 11 lists the open questions. v2 stays the version in use.")
+  ; Width (Glenn, 2026-11-29): more accepted cards per hour from the same machine, by throughput across cards and intelligence on one card, measured by one benchmark and one scorecard.
+  (:id "width" :type :work-set :children ("width-throughput" "width-intelligence" "width-measure"))
+  (:id "width-throughput" :type :roadmap :title "Width: throughput across cards"
+   :rows (
+     ("width-ready-queue" "A ready queue of independent cards, so a free lane always has a card to take")
+     ("width-handoff-at-waits" "Hand-off at real waits (CI): a card waiting on CI gives up its lane, and takes one again when the result comes")
+     ("width-reserve-to-finish" "Capacity reserved to finish: cards near landing are never starved by new starts")
+     ("width-flash-pro-budgets" "Separate flash and pro budgets, with a bounded pro diagnosis of a stalled flash card")
+     ("width-tuning" "Width tuned against the whole machine, with inky's counters")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("width-ready-queue" "done" "t-width-ready-queue")
+     ("width-handoff-at-waits" "done" "t-width-handoff-at-waits")
+     ("width-reserve-to-finish" "done" "t-width-reserve-to-finish")
+     ("width-flash-pro-budgets" "done" "t-width-flash-pro-budgets")
+     ("width-tuning" "done" "t-width-tuning")
+     ))
+  (:id "width-intelligence" :type :roadmap :title "Width: intelligence on one card"
+   :rows (
+     ("width-best-of-n" "Best-of-N judged by tests, with a judge lane where the tests are thin")
+     ("width-writer-reviewer" "Writer plus reviewer lanes")
+     ("width-planner-critic" "Planner plus critic")
+     ("width-verification-lane" "A verification lane")
+     ("width-parallel-reading" "Parallel reading lanes feeding a lead")
+     ("width-voting" "Voting on decisions")
+     ("width-explore-prune" "Exploration with pruning")
+     ("width-inky-first" "Inky first, escalating to a paid model")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("width-best-of-n" "done" "t-width-best-of-n")
+     ("width-writer-reviewer" "done" "t-width-writer-reviewer")
+     ("width-planner-critic" "done" "t-width-planner-critic")
+     ("width-verification-lane" "done" "t-width-verification-lane")
+     ("width-parallel-reading" "done" "t-width-parallel-reading")
+     ("width-voting" "done" "t-width-voting")
+     ("width-explore-prune" "done" "t-width-explore-prune")
+     ("width-inky-first" "done" "t-width-inky-first")
+     ))
+  (:id "width-measure" :type :roadmap :title "Width: the benchmark and the scorecard"
+   :rows (
+     ("width-benchmark" "The benchmark: a repeated schema port to a new language, no cross-talk between runs; contenders DeepSeek, inky variants and strategies")
+     ("width-scorecard" "The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("width-benchmark" "done" "t-width-benchmark")
+     ("width-scorecard" "done" "t-width-scorecard")
+     ))
+  (:id "t-width-ready-queue" :type :task :title "A ready queue of independent cards" :state :todo
+   :note "Stella's six, 1. Why: lanes sit idle when the next card depends on one in flight. Measure: lane idle time with cards still unfinished, and unique accepted cards per wall hour on the benchmark, before and after.")
+  (:id "t-width-handoff-at-waits" :type :task :title "Hand-off at real waits (CI), freeing lanes" :state :todo
+   :note "Stella's six, 2. Why: a card waiting minutes on CI holds a lane that could be working. Needs the lane-ready and stage events from Nexus (nexus roadmap, Meta-harness 5). Measure: share of lane time spent waiting on CI, and accepted cards per wall hour, before and after.")
+  (:id "t-width-reserve-to-finish" :type :task :title "Reserve capacity to finish" :state :todo
+   :note "Stella's six, 3. Why: wide starts can starve the cards closest to landing, so nothing lands. Measure: time from a card's last green to its merge, and cards abandoned unfinished at the end of a run.")
+  (:id "t-width-flash-pro-budgets" :type :task :title "Separate flash and pro budgets, with bounded pro diagnosis of stalled flash cards" :state :todo
+   :note "Stella's six, 4 and 5. Why: one shared budget lets pro work crowd out cheap flash width, and a stalled flash card burns its lane for nothing. A pro lane diagnoses a stalled flash card within a fixed bound (tokens and minutes) and hands it back. Measure: flash and pro cards merged per hour scored separately, pro spend per rescued flash card.")
+  (:id "t-width-tuning" :type :task :title "Width tuning against the whole machine (with inky counters)" :state :todo
+   :note "Stella's six, 6. Why: the right number of lanes depends on the whole M5 Max (GPU, memory, CI, the harnesses), not on inky alone. Use inky's counters (prefill and decode share, memory per lane, queueing) to find the knee. Measure: the scorecard at each width, the chosen width at its peak.")
+  (:id "t-width-best-of-n" :type :task :title "Best-of-N judged by tests" :state :todo
+   :note "Why: N cheap attempts with tests as the judge can beat one expensive attempt. Where the tests are thin a judge lane picks. Measure: accepted cards per wall hour and the difficulty ceiling against a single attempt, at equal cost.")
+  (:id "t-width-writer-reviewer" :type :task :title "Writer plus reviewer lanes" :state :todo
+   :note "Why: a reviewer lane catches what the writer misses before CI and the coordinator do. Measure: reverts and bounced cards per merged card, and accepted cards per hour, against a writer alone.")
+  (:id "t-width-planner-critic" :type :task :title "Planner plus critic" :state :todo
+   :note "Why: a bad plan wastes a whole card; a critic is cheap next to that. Measure: cards merged on the first plan, and the difficulty ceiling, against planning alone.")
+  (:id "t-width-verification-lane" :type :task :title "Verification lane" :state :todo
+   :note "Why: a lane that only runs and checks (tests, conformance) frees the writer and finds false greens. Measure: cards reverted after merge, and the conformance curve's slope.")
+  (:id "t-width-parallel-reading" :type :task :title "Parallel reading lanes feeding a lead" :state :todo
+   :note "Why: reading a large codebase is the slow part of a card, and it splits; readers summarize for one lead that writes. Measure: wall time to the first useful commit, and accepted cards per hour.")
+  (:id "t-width-voting" :type :task :title "Voting on decisions" :state :todo
+   :note "Why: a choice several lanes agree on is more often right than one lane's. Measure: decisions later reverted, and cost per decision, against a single lane.")
+  (:id "t-width-explore-prune" :type :task :title "Exploration with pruning" :state :todo
+   :note "Why: on hard cards several approaches in parallel, with the losers cut early, reach answers a single line misses. Measure: the difficulty ceiling, and cost per accepted card, against no exploration.")
+  (:id "t-width-inky-first" :type :task :title "Inky-first escalation to a paid model" :state :todo
+   :note "Why: local lanes are nearly free; a paid model only where inky fails keeps cost down without lowering the ceiling. Measure: cost per accepted card and the share escalated, with the difficulty ceiling held.")
+  (:id "t-width-benchmark" :type :task :title "The benchmark: a repeated schema port to a new language" :state :todo
+   :note "Why: one fixed, repeatable task makes contenders comparable: the schema ported to a language it is not yet in, run again from scratch with no cross-talk between runs (no shared memory, branches or notes). Contenders: DeepSeek, inky variants (modes, widths) and the strategies above. It is also the parity proof for running inside Nexus (Runs inside Nexus, below).")
+  (:id "t-width-scorecard" :type :task :title "The scorecard" :state :todo
+   :note "The measure for every width row. Unique accepted cards merged per wall hour: each card counted once, flash and pro scored separately, runs alternated on the same M5 Max, reverts tracked and subtracted. Beside it: the conformance curve (share of the conformance suite passing over wall time), cost (tokens and money), and the difficulty ceiling (the hardest card a contender lands).")
+  ; The end state (Glenn, 2026-11-29): nova-sprint runs inside Nexus, then is frozen and archived.
+  (:id "inside-nexus" :type :roadmap :title "End state: nova-sprint runs inside Nexus"
+   :rows (
+     ("nexus-workers-as-sessions" "1. Sprint workers become Nexus sessions: the meta-harness gives stop, status, delivery and health ([nexus Meta-harness 4](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-coordinator-subsystem" "2. The coordinator (`nova-sprint run` and sprint-landwatch, already nexus-server service-children) becomes a Nexus server subsystem ([nexus Meta-harness 6](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-board-tab" "3. The sprint board stays a client tab (sprint_board) fed by server state ([nexus Meta-harness 7](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-store-state" "4. Card, lane and stage state live in the server's store under its formats rule ([nexus Meta-harness 8](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-sprint-verb" "5. The nova-sprint CLI becomes `nexus sprint ...` ([nexus Meta-harness 9](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-freeze-archive" "6. Once the schema benchmark runs entirely inside Nexus at parity, nova-sprint is frozen and archived: no further maintenance, a README pointing to Nexus, the repository read-only ([nexus Meta-harness 12](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("nexus-workers-as-sessions" "done" "t-nexus-workers-as-sessions")
+     ("nexus-coordinator-subsystem" "done" "t-nexus-coordinator-subsystem")
+     ("nexus-board-tab" "done" "t-nexus-board-tab")
+     ("nexus-store-state" "done" "t-nexus-store-state")
+     ("nexus-sprint-verb" "done" "t-nexus-sprint-verb")
+     ("nexus-freeze-archive" "done" "t-nexus-freeze-archive")
+     ))
+  (:id "t-nexus-workers-as-sessions" :type :task :title "Sprint workers become Nexus sessions" :state :todo
+   :note "Usable on its own. Glenn, 2026-11-29: \"I think we should also port nova sprint so it runs inside nexus.\" Tracked in Nexus as t-mh-sprint-workers. Measure: the scorecard no lower than with standalone workers.")
+  (:id "t-nexus-coordinator-subsystem" :type :task :title "The coordinator becomes a Nexus server subsystem" :state :todo
+   :note "Usable on its own. Tracked in Nexus as t-mh-sprint-coordinator. Measure: no separate sprint process; a server restart or takeover keeps every card's state.")
+  (:id "t-nexus-board-tab" :type :task :title "The sprint board as a client tab fed by server state" :state :todo
+   :note "Usable on its own. Tracked in Nexus as t-mh-sprint-board.")
+  (:id "t-nexus-store-state" :type :task :title "Card, lane and stage state in the Nexus server's store" :state :todo
+   :note "Usable on its own. Tracked in Nexus as t-mh-sprint-store. Replaces the sprint's own database.")
+  (:id "t-nexus-sprint-verb" :type :task :title "The nova-sprint CLI becomes nexus sprint" :state :todo
+   :note "Usable on its own. Tracked in Nexus as t-mh-sprint-verb.")
+  (:id "t-nexus-freeze-archive" :type :task :title "nova-sprint frozen and archived once parity is proven inside Nexus" :state :todo
+   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" Parity: the width benchmark run entirely inside Nexus scores no worse than standalone. Then no further maintenance, the README points to Nexus, the repository read-only. Archiving is Glenn's org-level action, his step. Tracked in Nexus as t-mh-freeze-nova.")))
