@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -138,10 +139,30 @@ type refereeVerdict struct {
 	// config: the fault is the referee's configuration's (a plan over its
 	// budget), a route fault the first time (trialConfigReason_internal)
 	config bool
+	// the plan's cases and its need at its bounds before any per-case
+	// overhead; and the per-case overhead measured (each launch's mean
+	// time: at the base, where the candidate answers nothing, the wall's
+	// own cost)
+	cases    int
+	need     time.Duration
+	overhead time.Duration
 }
 
+// refereeOpt_internal is how a referee run goes: overhead, the per-case
+// time counted beside each case's bound in the plan's fit; planOnly, the
+// driver's stage and plan and the fit alone (staging's check of a referee
+// that has no base run).
+type refereeOpt_internal struct {
+	overhead time.Duration
+	planOnly bool
+}
+
+// trialCaseOverhead is the per-case overhead the fit counts before one is
+// measured (a trial user's wall: sudo, the resets, the copy in and out).
+const trialCaseOverhead = 3 * time.Second
+
 // refereeRun_internal is the referee protocol at rev (above).
-func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Referee, refDir, rev string, brief string, paths []string, rw RefereeWall, tg TrialGit, budget time.Duration) refereeVerdict {
+func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Referee, refDir, rev string, brief string, paths []string, rw RefereeWall, tg TrialGit, budget time.Duration, opt refereeOpt_internal) refereeVerdict {
 	if budget <= 0 { // the reserved budget is gone: the bench's delay, never a pass
 		return refereeVerdict{fault: "no time is left of the referee's reserved budget"}
 	}
@@ -191,9 +212,14 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	// plan, not the candidate, is at fault
 	buildTimeout := time.Duration(limit_internal(p.Build.TimeoutSeconds, refereeDefBuildSeconds, int(TrialRefereeBudget/time.Second))) * time.Second
 	caseTimeout := time.Duration(limit_internal(p.CaseTimeoutSeconds, refereeDefCaseSeconds, refereeCapCaseSeconds)) * time.Second
-	if need := buildTimeout + time.Duration(len(p.Cases))*caseTimeout + refereeJudgeReserve; need > remaining() {
-		return refereeVerdict{fault: fmt.Sprintf("the referee's plan needs %s at its bounds (build, %d cases, the judge), more than the %s left of its budget", need, len(p.Cases), remaining().Round(time.Second)), config: true}
+	need0 := buildTimeout + time.Duration(len(p.Cases))*caseTimeout + refereeJudgeReserve
+	if need := need0 + time.Duration(len(p.Cases))*opt.overhead; need > remaining() {
+		return refereeVerdict{fault: fmt.Sprintf("the referee's plan needs %s at its bounds (build, %d cases at %s each beside their bound, the judge), more than the %s left of its budget", need, len(p.Cases), opt.overhead, remaining().Round(time.Second)), config: true}
 	}
+	if opt.planOnly {
+		return refereeVerdict{cases: len(p.Cases), need: need0}
+	}
+	var launched time.Duration
 	// 3: the candidate's build
 	candDir, err := r.trialDir_internal(rec.Consumer, TrialCandidate)
 	if err != nil {
@@ -246,6 +272,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
 		}
+		launched += res.Elapsed
 		if total += len(res.Stdout); total > refereeCapResults { // the candidate's responses over every case's bound together: red (stderr is capped per case only)
 			return refereeVerdict{}
 		}
@@ -271,7 +298,11 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	case 125, 126, 127, 137: // the wall's refusal, a judge it could not run, a kill: the bench's
 		return refereeVerdict{fault: fmt.Sprintf("the referee's judge exited %d (the wall's or the kernel's, not a verdict): see the referee log", res.ExitCode)}
 	}
-	return refereeVerdict{green: res.ExitCode == 0 && lastLine_internal(res.Stdout) == RefereePass+nonce}
+	v := refereeVerdict{green: res.ExitCode == 0 && lastLine_internal(res.Stdout) == RefereePass+nonce, cases: len(p.Cases), need: need0}
+	if len(p.Cases) > 0 {
+		v.overhead = launched / time.Duration(len(p.Cases))
+	}
+	return v
 }
 
 // candidateFault_internal: a walled run the worker could not start (no
@@ -417,26 +448,37 @@ func (r *Runner) refereeAt_internal(rec JobRecord) (ref Referee, refDir string, 
 // other error is the bench's, a fault before the start.
 func (r *Runner) refereeStage_internal(ctx context.Context, jobDir string, rec *JobRecord) error {
 	ref, refDir, rw, tg, ok, err := r.refereeAt_internal(*rec)
-	if err != nil || !ok || !ref.BaseRed || rec.BaseSHA == "" {
+	if err != nil || !ok {
 		return err
-	}
-	key := "referee\x00" + rec.Repo + "\x00" + rec.BaseSHA + "\x00" + ref.Command + "\x00" + refDir
-	r.mu.Lock()
-	_, red := r.trialBase[key]
-	r.mu.Unlock()
-	if red {
-		rec.RefereeBase = verdictWord_internal(false)
-		return nil
 	}
 	info, err := readReceipt_internal(jobDir)
 	if err != nil {
 		return err
 	}
+	key := r.refereeKey_internal(*rec, ref, refDir)
 	budget := TrialRefereeBudget
 	if rec.DeadlineAt > 0 { // the base's run comes out of the attempt's time, never the head's reserve
 		budget = min(budget, time.Unix(rec.DeadlineAt, 0).Sub(r.Now())-time.Duration(rec.TrialReserve)*time.Second-r.Timeouts.Push)
 	}
-	b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget)
+	r.mu.Lock()
+	_, red := r.trialBase[key]
+	r.mu.Unlock()
+	if !ref.BaseRed || rec.BaseSHA == "" || red {
+		// the plan's fit, at the overhead measured or assumed: the driver's
+		// stage and plan alone, no candidate
+		b := r.refereeRun_internal(ctx, *rec, ref, refDir, cmp.Or(rec.BaseSHA, rec.PriorHead), info.Brief, info.Paths, rw, tg, budget, refereeOpt_internal{overhead: r.caseOverhead_internal(key), planOnly: true})
+		switch {
+		case b.config:
+			return &TrialConfigError{Why: "the referee's plan: " + b.fault}
+		case b.fault != "":
+			return fmt.Errorf("the referee's plan did not run: %s", b.fault)
+		}
+		if red {
+			rec.RefereeBase = verdictWord_internal(false)
+		}
+		return nil
+	}
+	b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget, refereeOpt_internal{overhead: trialCaseOverhead})
 	switch {
 	case b.config:
 		return &TrialConfigError{Why: "the referee at the base: " + b.fault}
@@ -444,12 +486,30 @@ func (r *Runner) refereeStage_internal(ctx context.Context, jobDir string, rec *
 		return fmt.Errorf("the referee at the base did not run: %s", b.fault)
 	case b.green:
 		return &TrialConfigError{Why: "the referee is green at the untouched base " + rec.BaseSHA + ", so it does not tell the work from none: fix the referee (" + r.refereeLogPath_internal(*rec) + " on " + r.Host + ")"}
+	case b.need+time.Duration(b.cases)*b.overhead > TrialRefereeBudget:
+		// the head's run at the overhead the base's measured
+		return &TrialConfigError{Why: fmt.Sprintf("the referee's plan needs %s with the %s a case the base's run took beside its bound (%d cases), more than its %s budget", b.need+time.Duration(b.cases)*b.overhead, b.overhead, b.cases, TrialRefereeBudget)}
 	}
 	rec.RefereeBase = verdictWord_internal(false)
 	r.mu.Lock()
 	r.trialBase[key] = true
+	r.trialOverhead[key] = b.overhead
 	r.mu.Unlock()
 	return nil
+}
+
+// refereeKey_internal keys what the worker keeps of a referee at a base:
+// its red there and its measured per-case overhead.
+func (r *Runner) refereeKey_internal(rec JobRecord, ref Referee, refDir string) string {
+	return "referee\x00" + rec.Repo + "\x00" + rec.BaseSHA + "\x00" + ref.Command + "\x00" + refDir
+}
+
+// caseOverhead_internal is the per-case overhead the fit counts: the base's
+// run's measure, at least trialCaseOverhead.
+func (r *Runner) caseOverhead_internal(key string) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return max(r.trialOverhead[key], trialCaseOverhead)
 }
 
 // refereeStep_internal runs rec's referee at its head after its DONE-WHENs
@@ -481,7 +541,7 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 		left := time.Unix(rec.DeadlineAt, 0).Sub(r.Now()) - r.Timeouts.Push
 		return min(TrialRefereeBudget, left)
 	}
-	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg, budget())
+	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg, budget(), refereeOpt_internal{overhead: r.caseOverhead_internal(r.refereeKey_internal(*rec, ref, refDir))})
 	if v.fault != "" {
 		return fault(v.fault)
 	}

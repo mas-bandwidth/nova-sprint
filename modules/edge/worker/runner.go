@@ -175,11 +175,11 @@ type Runner struct {
 	TrialListen func(p *KeyProxy) (addr string, closeFn func(), err error)
 	// Health is the worker's own record of its providers' outages, from
 	// ProbeProvider (the worker's own request to a provider: nil healthy).
-	Health         *ProviderHealth
+	Health *ProviderHealth
 	// WriteRecord writes a job record (nil: WriteJobRecord), a test seam
 	// for the trial start's write failing.
-	WriteRecord func(jobDir string, rec JobRecord) error
-	prunedAt    time.Time // the last prune of finished trials' audit trees (pruneTrials_internal)
+	WriteRecord    func(jobDir string, rec JobRecord) error
+	prunedAt       time.Time // the last prune of finished trials' audit trees (pruneTrials_internal)
 	ProbeProvider  func(ctx context.Context, provider string) error
 	Exec           edge.Exec
 	Harnesses      map[string]Harness
@@ -228,10 +228,11 @@ type Runner struct {
 	running                   map[string]context.CancelFunc
 	backoffSeq                uint64
 	lastBeatErr               string
-	hookRefused               map[string]string // per row: the last hook refusal the pass logged ("" when none; rehook_internal)
-	advertised                string            // the tiers the heartbeat says this harness serves (advertise_internal)
-	baseGates                 map[string]bool   // per repository, base sha and stream gate: green there (baseGateRed_internal)
-	trialBase                 map[string]bool   // per repository, pinned base and stream gate: red there (trialBaseGates_internal)
+	hookRefused               map[string]string        // per row: the last hook refusal the pass logged ("" when none; rehook_internal)
+	advertised                string                   // the tiers the heartbeat says this harness serves (advertise_internal)
+	baseGates                 map[string]bool          // per repository, base sha and stream gate: green there (baseGateRed_internal)
+	trialBase                 map[string]bool          // per repository, pinned base and stream gate: red there (trialBaseGates_internal)
+	trialOverhead             map[string]time.Duration // per repository, base and referee: the per-case overhead its base's run measured (refereeStage_internal)
 }
 
 // NewRunner is a runner on any machine nova-config gives the bench role;
@@ -260,6 +261,7 @@ func NewRunner(cfg Runner) (*Runner, error) {
 	cfg.mu, cfg.probed, cfg.withdrawn, cfg.served, cfg.tiers = &sync.Mutex{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}
 	cfg.jobs, cfg.fatal = &sync.WaitGroup{}, make(chan error, 1)
 	cfg.running, cfg.gone, cfg.baseGates, cfg.trialBase = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}, map[string]bool{}
+	cfg.trialOverhead = map[string]time.Duration{}
 	cfg.hookRefused = map[string]string{}
 	return &cfg, nil
 }
@@ -713,6 +715,7 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 	r.logStep_internal(job.Row, job.Consumer, "stage", "ok", r.Now().Sub(start))
 	return nil
 }
+
 // markTrialStart_internal marks trial job's attempt started: the record
 // written with TrialStarted (its run's start and provider), then the
 // store's trial-start cursor (TrialStarter). A failure of either is

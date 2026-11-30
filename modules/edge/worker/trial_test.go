@@ -415,9 +415,10 @@ func TestTrialRefereeBaseRed(t *testing.T) {
 		t.Fatalf("red at the base: %v base %q", err, rec.RefereeBase)
 	}
 	n := len(w.calls)
-	if _, err := trialStage_internal(t, r, id); err != nil || len(w.calls) != n {
-		t.Fatalf("the base's red again: %v, %d more calls, want it kept", err, len(w.calls)-n)
+	if _, err := trialStage_internal(t, r, id); err != nil || len(w.calls) != n+2 || w.calls[n].tag != "stage" || w.calls[n+1].tag != "plan" {
+		t.Fatalf("the base's red again: %v, %d more calls, want it kept (the plan's fit alone checked)", err, len(w.calls)-n)
 	}
+	n = len(w.calls)
 	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "ok" || len(w.calls) != n+6 {
 		t.Fatalf("green at the head: got %+v after %d calls, want ok from the head's run alone", rec.Outcome, len(w.calls)-n)
 	}
@@ -1363,7 +1364,7 @@ func TestTrialRefereeOwnBudget(t *testing.T) {
 	if got := trialStep_internal(t, r, id, nil, true); got.Outcome.Result != "fail" {
 		t.Errorf("output over every case's bound: %+v, want red", got.Outcome)
 	}
-	if v := r.refereeRun_internal(context.Background(), JobRecord{Consumer: id}, Referee{Command: "./dispatch"}, t.TempDir(), testPriorSHA, "", nil, w, r.Git.(*trialGit_internal), 0); v.fault == "" {
+	if v := r.refereeRun_internal(context.Background(), JobRecord{Consumer: id}, Referee{Command: "./dispatch"}, t.TempDir(), testPriorSHA, "", nil, w, r.Git.(*trialGit_internal), 0, refereeOpt_internal{}); v.fault == "" {
 		t.Errorf("no budget left (the base's run): %+v, want a fault, never a pass", v)
 	}
 }
@@ -2265,5 +2266,37 @@ func TestTrialAuditTreesPruned(t *testing.T) {
 	r.pruneTrials_internal("vision.ds")
 	if !fileExists_internal(trial("p4.w1")) {
 		t.Error("a second prune within pruneEvery pruned")
+	}
+}
+
+// Fifth review, 10: the plan's fit counts a per-case overhead beside each
+// case's bound (the base's run's measure, at least trialCaseOverhead), and
+// is checked at staging even with no base run (the driver's stage and plan
+// alone): a plan over its budget there is a configuration's hold before the
+// start. Reversed: a plan that fits without the overhead but not with it is
+// refused; a small one passes.
+func TestTrialPlanFitAtStaging(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		build int
+		ok    bool
+	}{
+		"fits":                      {build: 60, ok: true},
+		"over with the overhead":    {build: int((TrialRefereeBudget - refereeJudgeReserve - 2*60*time.Second - time.Second) / time.Second), ok: false},
+		"over without the overhead": {build: int(TrialRefereeBudget / time.Second), ok: false},
+	} {
+		w := newRefereeWall_internal()
+		w.buildSeconds = c.build
+		r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
+		_, err := trialStage_internal(t, r, id)
+		var ce *TrialConfigError
+		if c.ok != (err == nil) || !c.ok && (!errors.As(err, &ce) || !strings.Contains(ce.Why, "plan needs")) {
+			t.Errorf("%s: %v, want ok %v (else a configuration's refusal)", name, err, c.ok)
+		}
+		for _, call := range w.calls {
+			if call.tag == "build" || call.tag == "launch" {
+				t.Errorf("%s: staging's plan check ran the candidate (%s)", name, call.tag)
+			}
+		}
 	}
 }
