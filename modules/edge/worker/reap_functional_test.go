@@ -14,68 +14,74 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 )
 
-// TestFunctionalReaperEndsWhatEscapes (functional tier, Linux: a real
-// process tree): a command that leaves a grandchild behind in a session of
-// its own, with its environment cleared and its working directory /, ends;
-// ReapMain, the subreaper, kills the grandchild before it returns. This test
-// process becomes a subreaper for its life.
-func TestFunctionalReaperEndsWhatEscapes(t *testing.T) {
-	t.Parallel()
+// reaperBinary_internal builds nova-sprint, whose --internal-reap is
+// ReapMain, into a temporary directory: the reaper runs as a process of
+// its own, never in the test's (a subreaper kills its every descendant, a
+// concurrent test's among them).
+func reaperBinary_internal(t *testing.T) string {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the subreaper is Linux's")
 	}
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	code := ReapMain(context.Background(), []string{"--", "sh", "-c", `cd / && env -i setsid sh -c 'echo $$ > "$0"; exec sleep 300' "$1" & sleep 0.2`, "sh", pidFile})
-	if code != 0 {
-		t.Fatalf("exit %d", code)
+	bin := filepath.Join(t.TempDir(), "nova-sprint")
+	if out, err := exec.Command("go", "build", "-o", bin, "github.com/mas-bandwidth/nova-sprint/cmd/nova-sprint").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	return bin
+}
+
+// gone_internal waits up to five seconds for the process in pidFile to be
+// gone.
+func gone_internal(t *testing.T, pidFile string) {
+	t.Helper()
 	b, err := os.ReadFile(pidFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pid := strings.TrimSpace(string(b))
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if _, err := os.Stat("/proc/" + pid); os.IsNotExist(err) {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("the escaped grandchild %s outlived the reaper", pid)
 }
 
-// TestFunctionalReaperOnTimeout (functional tier, Linux: a real process
-// tree and a built nova-sprint): the worker's exec times a reaped command
-// out (SIGTERM to its group, SIGKILL after the grace); a grandchild that
-// left in a session of its own, with a cleared environment, cwd / and
-// SIGTERM ignored, is killed by the reaper before the group's SIGKILL could
-// end it, and nothing survives.
+// escape_internal is a shell script that leaves a grandchild in a session
+// of its own, with a cleared environment, cwd / and SIGTERM ignored,
+// writing its pid to pidFile, then waits (wait) or ends.
+func escape_internal(pidFile string, wait bool) string {
+	tail := "sleep 0.3"
+	if wait {
+		tail = "sleep 300"
+	}
+	return fmt.Sprintf(`cd / && env -i setsid sh -c 'trap "" TERM; echo $$ > %s; exec sleep 300' & %s`, pidFile, tail)
+}
+
+// TestFunctionalReaperEndsWhatEscapes (functional tier, Linux: a real
+// process tree and a built nova-sprint): a command that leaves an escaped
+// grandchild behind ends; the reaper kills the grandchild before it exits.
+func TestFunctionalReaperEndsWhatEscapes(t *testing.T) {
+	t.Parallel()
+	bin := reaperBinary_internal(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	if out, err := exec.Command(bin, ReapArg, "--", "sh", "-c", escape_internal(pidFile, false)).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	gone_internal(t, pidFile)
+}
+
+// TestFunctionalReaperOnTimeout (functional tier, Linux): the worker's exec
+// times a reaped command out (SIGTERM to its group, SIGKILL after the
+// grace); the escaped grandchild, ignoring SIGTERM, is killed by the reaper
+// before the group's SIGKILL could end it, and nothing survives.
 func TestFunctionalReaperOnTimeout(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("the subreaper is Linux's")
-	}
-	dir := t.TempDir()
-	bin, pidFile := filepath.Join(dir, "nova-sprint"), filepath.Join(dir, "pid")
-	if out, err := exec.Command("go", "build", "-o", bin, "github.com/mas-bandwidth/nova-sprint/cmd/nova-sprint").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	script := fmt.Sprintf(`cd / && env -i setsid sh -c 'trap "" TERM; echo $$ > %s; exec sleep 300' & sleep 300`, pidFile)
-	_, err := edge.NewOSExec().Run(context.Background(), edge.Cmd{Argv: []string{bin, ReapArg, "--", "sh", "-c", script}, Timeout: 2 * time.Second})
+	bin := reaperBinary_internal(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	_, err := edge.NewOSExec().Run(context.Background(), edge.Cmd{Argv: []string{bin, ReapArg, "--", "sh", "-c", escape_internal(pidFile, true)}, Timeout: 2 * time.Second})
 	if err == nil {
 		t.Fatal("the command was not timed out")
 	}
-	b, rerr := os.ReadFile(pidFile)
-	if rerr != nil {
-		t.Fatal(rerr)
-	}
-	pid := strings.TrimSpace(string(b))
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat("/proc/" + pid); os.IsNotExist(err) {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("the escaped grandchild %s, ignoring SIGTERM, outlived the timeout", pid)
+	gone_internal(t, pidFile)
 }
