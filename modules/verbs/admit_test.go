@@ -161,13 +161,14 @@ func TestBriefContractLint(t *testing.T) {
 		"line 4 DONE-WHEN go test ./... && go vet ./... is not one command: && is shell syntax":                  strings.Replace(good, "DONE-WHEN: go test ./...", "DONE-WHEN: go test ./... && go vet ./...", 1),
 		"line 4 DONE-WHEN Verify the tests pass is not one command: the first word Verify is not a program name": strings.Replace(good, "DONE-WHEN: go test ./...", "DONE-WHEN: Verify the tests pass", 1),
 		"must contain a valid NEEDS-ROUTE section":                                                               strings.Replace(good, "PATHS: a.go", "PATHS: a.go\nNEEDS-ROUTE: two words", 1),
+		"must contain a valid TAGS section":                                                                      strings.Replace(good, "PATHS: a.go", "PATHS: a.go\nTAGS: lang=go lang=rs", 1),
 	} {
 		_, err := parseBrief("b1", text)
 		if err == nil || !strings.Contains(err.Error(), rule) {
 			t.Fatalf("%q: %v", rule, err)
 		}
 	}
-	a, err := parseBrief("b1", strings.Replace(good, "PATHS: a.go", "PATHS: a.go\nNEEDS-ROUTE: ipad\nNEEDS-ROUTE: usb", 1))
+	a, err := parseBrief("b1", strings.Replace(good, "PATHS: a.go", "PATHS: a.go\nNEEDS-ROUTE: ipad\nNEEDS-ROUTE: usb\nTAGS: lang=go slot=3", 1))
 	if err != nil || len(a.DoneWhen) != 1 {
 		t.Fatalf("%+v %v", a, err)
 	}

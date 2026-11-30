@@ -798,6 +798,20 @@ model and harness wherever they are named).
   `TestFunctionalMigrateRound32`, `TestViewFoldEqualsBuild`,
   `TestStreamRemove`, `TestStreamRemoveRefusals`,
   `TestStreamRemoveCardAddedBetween`.
+- A trial stream (round 34, 2026-11-30; Glenn: "I don't want to reward a
+  cheater"): `Stream` gains `Isolation` ('' or 'trial', with a CHECK),
+  `Referee`, `RefereeDir` (text) and `RefereeBaseRed` (boolean), columns
+  of `sprint.streams`. `SetStreamIsolation{Stream, Isolation, Referee,
+  RefereeDir, RefereeBaseRed}` writes all four, refused when unchanged, for
+  a referee off a trial stream, a referee with no directory, and a
+  directory or base-red check with no referee; `PutStream` keeps them. A
+  round-33 store is upgraded in place (round33Hash,
+  testdata/schema-round33.sql). The trace projection does not project it
+  (Store.tla has no streams). The verbs are `stream add|set --isolation
+  --referee --referee-dir --referee-base-red`; what a trial does is
+  CARD-CONTRACT "Trial isolation" and `tla/TrialIsolation.tla`. Tests:
+  `TestRound33Hash`, the conformance case `stream isolation`,
+  `TestFunctionalMigrateRound33`.
 - A policy version read by its name (2026-11-11, no schema change):
   `Store.PoliciesNamed(kind, name, max)`, the newest max versions of a kind
   under a name, newest first, read from `sprint.policy`, which grows with

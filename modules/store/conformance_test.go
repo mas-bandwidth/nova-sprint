@@ -58,6 +58,7 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) Store) {
 		"identity":                identity,
 		"stream settings":         streamSettings,
 		"stream gates":            streamGates,
+		"stream isolation":        streamIsolation,
 		"lesson columns":          lessonColumns,
 		"review and row reason":   reviewAndRowReason,
 		"finding":                 finding,
@@ -708,6 +709,38 @@ func streamGates(h *harness) {
 // Round 22: a row's width and tiers are configuration, the roster's, read
 // from nova-config each tick; the store never holds them, so it takes any
 // number of working consumers of any tier on a row that exists. The deal
+// Round 34: a stream's trial setting is stream state. A stream starts with
+// none; set isolation writes all four fields, refused when unchanged, for a
+// referee off a trial stream, for one with no directory, and for a
+// directory or base-red check with no referee; a put stream keeps it; the
+// images carry it, and an image logged before round 34 reads as none.
+func streamIsolation(h *harness) {
+	h.seed()
+	assert.Equal(h.t, "", h.snap().Streams["s1"].Isolation, "no isolation by default")
+	h.refused(h.op("referee off trial", nil, SetStreamIsolation{Stream: "s1", Referee: "./run", RefereeDir: "/opt/r"}), "stream s1: a referee runs only on a trial stream (isolation trial)")
+	h.refused(h.op("referee no dir", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./run"}), "stream s1: a referee needs its directory (referee_dir)")
+	h.refused(h.op("dir no referee", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, RefereeDir: "/opt/r"}), "stream s1: a referee directory or base-red check needs a referee")
+	h.refused(h.op("unchanged", nil, SetStreamIsolation{Stream: "s1"}), `stream s1's isolation is already "" (referee "" in "", base red false)`)
+	want := SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./dispatch", RefereeDir: "/opt/nova/schema-referee", RefereeBaseRed: true}
+	r := h.ok(h.op("trial", nil, want))
+	got := r.After.Streams["s1"]
+	assert.Equal(h.t, []string{StreamTrial, "./dispatch", "/opt/nova/schema-referee"}, []string{got.Isolation, got.Referee, got.RefereeDir})
+	assert.True(h.t, got.RefereeBaseRed)
+	h.refused(h.op("again", nil, want), `stream s1's isolation is already "trial" (referee "./dispatch" in "/opt/nova/schema-referee", base red true)`)
+	h.ok(h.op("put keeps it", nil, PutStream{Name: "s1", Repo: s1.Repo, Base: "dev", Pos: 1}))
+	assert.Equal(h.t, "./dispatch", h.snap().Streams["s1"].Referee, "a put stream keeps the trial setting")
+	assert.Equal(h.t, h.snap(), Rebuild(h.events()), "the images carry the trial setting")
+	h.ok(h.op("none", nil, SetStreamIsolation{Stream: "s1"}))
+	assert.Equal(h.t, Stream{}.Isolation, h.snap().Streams["s1"].Isolation)
+	h.invalid(map[string]Op{
+		"bad isolation":    h.op("x", nil, SetStreamIsolation{Stream: "s1", Isolation: "strict"}),
+		"referee not text": h.op("x", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "a\x00b", RefereeDir: "/r"}),
+	})
+	var old Stream
+	require.NoError(h.t, json.Unmarshal([]byte(`{"name":"s1","repo":"r","base":"main","held":false,"pos":1,"mode":"auto","forge":""}`), &old))
+	assert.Equal(h.t, "", old.Isolation, "an image from before round 34 has no isolation")
+}
+
 // guards (card package) refuse a deal past the roster's width or outside its
 // tiers; this is the store's half: nothing here caps or serves.
 func noWidthInStore(h *harness) {

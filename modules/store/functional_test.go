@@ -632,6 +632,34 @@ func TestFunctionalMigrateRound32(t *testing.T) {
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
 }
 
+// TestFunctionalMigrateRound33 is a round 33 store upgraded in place: its
+// streams gain the trial setting, none on each, and a trial then holds.
+func TestFunctionalMigrateRound33(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round33.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round33Hash + "' WHERE id = 1",
+		"INSERT INTO sprint.streams (name, repo, base, epoch) VALUES ('s1', 'o/r', 'main', 1)"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round33Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 33}, id)
+	p := openPG(t, dsn) // Migrate
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	assert.Equal(t, "", h.snap().Streams["s1"].Isolation, "a migrated stream is no trial")
+	h.ok(h.op("trial", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./dispatch", RefereeDir: "/opt/r"}))
+	assert.Equal(t, "/opt/r", h.snap().Streams["s1"].RefereeDir)
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
 // columns is every sprint table's columns in their order, the order a
 // positional INSERT (pg_dump --inserts) fills them in.
 func columns(t *testing.T, c *pgx.Conn) map[string][]string {

@@ -60,6 +60,15 @@ type takeReceipt struct {
 	// (store.Identity): the worker writes them into the job's clone.
 	CommitName  string `json:"commit_name"`
 	CommitEmail string `json:"commit_email"`
+	// Isolation, Referee, RefereeDir and RefereeBaseRed are the stream's
+	// trial setting (store.Stream.Isolation), on a work card of a trial
+	// stream only: the bench's worker stages, walls, collects and referees
+	// the attempt by them (CARD-CONTRACT "Trial isolation"). take gives
+	// such a card only to a caller that says it isolates (--isolation trial).
+	Isolation      string `json:"isolation,omitempty"`
+	Referee        string `json:"referee,omitempty"`
+	RefereeDir     string `json:"referee_dir,omitempty"`
+	RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
 }
 
 // runTake is `take`: the row's acknowledgement of a card dealt to it. The
@@ -89,12 +98,30 @@ func runTake(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 	if !snap.Identity.Set() {
 		return "", noIdentity()
 	}
+	if err := trialTaker(in, snap, c); err != nil {
+		return "", err
+	}
 	if _, acked := snap.Cursors[steps.AckCursor(snap.Epoch, id)]; !acked {
 		if err := e.acknowledge(ctx, in.actor, snap, c, opID); err != nil {
 			return "", err
 		}
 	}
 	return e.takenOutput(ctx, in, snap, c, a)
+}
+
+// trialTaker refuses a work card of a trial stream to a caller that does
+// not say it isolates (--isolation trial: a bench's worker at this version
+// or later), before the acknowledgement: a friend row or an older worker
+// would run the attempt with the stream's other branches, its history and
+// the network in reach (CARD-CONTRACT "Trial isolation"). The card stays
+// in the row's hand, unacknowledged, until it is released or its deadline
+// returns it.
+func trialTaker(in *input, snap store.Snapshot, c store.Card) error {
+	if c.Kind != "work" || snap.Streams[c.Stream].Isolation != store.StreamTrial || in.str("isolation") == store.StreamTrial {
+		return nil
+	}
+	return refuse("stream "+c.Stream+" is a trial stream: its work cards run only on a bench worker that isolates the attempt (nova-sprint worker at the version with trial isolation, which takes with --isolation trial)",
+		"nova-sprint release "+fmtCard(c.ID, c.Gen)+" --as "+in.actor+" --reason \"trial stream: bench workers only\", and upgrade this row's worker if it is a bench")
 }
 
 // heldBy is consumer id at gen as row holds it: dealt to row, working, on
@@ -179,6 +206,9 @@ func (e *Engine) takenOutput(ctx context.Context, in *input, snap store.Snapshot
 		Paths: nonNil(c.Paths), DoneWhen: nonNil(c.DoneWhen), StreamGates: nonNil(s.Gates), Epoch: snap.Epoch, Gen: c.Gen, Attempt: c.Attempt,
 		Review: c.Review, Model: c.Model, Deadline: a.Timeouts.Consumer[c.Tier], Forge: s.Forge,
 		CommitName: snap.Identity.Name, CommitEmail: snap.Identity.Email}
+	if c.Kind == "work" && s.Isolation == store.StreamTrial {
+		t.Isolation, t.Referee, t.RefereeDir, t.RefereeBaseRed = s.Isolation, s.Referee, s.RefereeDir, s.RefereeBaseRed
+	}
 	if in.has("json") {
 		b, err := json.Marshal(t)
 		return string(b) + "\n", err

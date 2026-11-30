@@ -16,6 +16,10 @@
 #   BaseRed.tla with BaseRed.cfg (the base-red judgement) must pass;
 #     its witnesses BaseRedNoPush, BaseRedQuietSwallows and reach checks BaseRedNever{Opens,Replaced}
 #     must be violated
+#   TrialIsolation.tla with TrialIsolation.cfg (a trial attempt's referee:
+#     never seen by an agent, never excused at the base) must pass; its
+#     witnesses TrialIsolation{Early,Leak,Excused} and reach check
+#     TrialIsolationNeverOk must be violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
 #     reach check AnsweredQuietNeverReopens must be violated
@@ -229,6 +233,7 @@ run RowAlive pass . RowAlive.cfg RowAlive.tla 2
 run VerbFence pass . VerbFence.cfg VerbFence.tla 2
 run VerbFenceCoarse pass . VerbFenceCoarse.cfg VerbFence.tla 2
 run BaseRed pass . BaseRed.cfg BaseRed.tla 2
+run TrialIsolation pass . TrialIsolation.cfg TrialIsolation.tla 1
 run MergeNag pass . MergeNag.cfg MergeNag.tla 2
 run MergeFlow pass . MergeFlow.cfg MergeFlow.tla 2
 run AnsweredQuiet pass . AnsweredQuiet.cfg AnsweredQuiet.tla 2
@@ -272,7 +277,8 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          SetupRunFreshRunning \
          HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
-         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus; do
+         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus \
+         TrialIsolationEarly TrialIsolationLeak TrialIsolationExcused; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
 done
 
@@ -299,6 +305,7 @@ done
 for m in NeverOpens NeverReplaced; do
     run "reach-BaseRed$m" violate . "BaseRed$m.cfg" BaseRed.tla 1
 done
+run reach-TrialIsolationNeverOk violate . TrialIsolationNeverOk.cfg TrialIsolation.tla 1
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
 run reach-MergeNagNeverNags violate . MergeNagNeverNags.cfg MergeNag.tla 1
 # MergeFlow's reversed witnesses: the uncapped group and the red group held

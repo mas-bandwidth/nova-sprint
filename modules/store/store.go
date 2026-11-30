@@ -166,7 +166,24 @@ type Stream struct {
 	// nothing lands into it; PutStream brings it back as a new stream. Only
 	// an after-image carries it, so a fold drops the stream.
 	Removed bool `json:"removed,omitempty"`
+	// Isolation, Referee, RefereeDir and RefereeBaseRed are the stream's
+	// trial setting (round 34, SetStreamIsolation; CARD-CONTRACT "Trial
+	// isolation"): Isolation "trial" stages each work attempt a plain tree of
+	// its start head (no .git, no history, no other branch) in a wall that
+	// reaches only the model proxy, and collects the attempt outside it; ""
+	// is the default. Referee is one command the bench's worker runs after
+	// the DONE-WHENs, outside the attempt's wall, in a scratch copy of the
+	// head with RefereeDir (a directory on each bench the attempt's wall
+	// never reads) readable; green needs it to exit 0. RefereeBaseRed: the
+	// worker also runs it at the untouched start tree, where it must be red.
+	Isolation      string `json:"isolation,omitempty"`
+	Referee        string `json:"referee,omitempty"`
+	RefereeDir     string `json:"referee_dir,omitempty"`
+	RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
 }
+
+// StreamTrial is Stream.Isolation's one value besides "" (the default).
+const StreamTrial = "trial"
 
 // UnmarshalJSON reads a stream image, a mode the image does not carry (one
 // logged before round 22) as auto, the column's default, so the log still

@@ -554,6 +554,10 @@ func (r *Runner) initJob_internal(rowInfo NextResponse, info TakeInfo, jobDir st
 		}
 	}
 	job, rec := buildJob_internal(rowInfo, info, jobDir, r.ProxyAddr, r.Now())
+	info, err := r.keepReferee_internal(info)
+	if err != nil {
+		return Job{}, JobRecord{}, err
+	}
 	if err := writeReceipt_internal(jobDir, info); err != nil {
 		return Job{}, JobRecord{}, err
 	}
@@ -583,6 +587,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		Review: info.Review, JobDir: jobDir, WorktreeDir: wt,
 		ProxyAddr: proxyAddr, CommitName: info.CommitName,
 		CommitEmail: info.CommitEmail, Forge: info.Forge, Deadline: deadline,
+		Trial: info.Kind == "work" && info.Isolation == IsolationTrial,
 	}
 	rec := JobRecord{
 		Epoch: epoch, Consumer: info.Consumer, Producer: info.Producer, Kind: info.Kind,
@@ -593,13 +598,24 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		State: JobTaken, StartedAt: now.Unix(), DeadlineAt: now.Add(deadline).Unix(), Forge: info.Forge,
 		PriorFinished: info.PriorFinished, Harness: rowInfo.Harness,
 	}
+	if job.Trial {
+		rec.Isolation = IsolationTrial
+	}
 	return job, rec
 }
 func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecord) error {
 	start := r.Now()
 	if r.Git != nil {
 		stageCtx, cancel := context.WithTimeout(ctx, r.Timeouts.Stage)
-		staged, err := r.Git.StageWorktree(stageCtx, *job)
+		var staged Staged
+		var err error
+		if tg, ok := r.Git.(TrialGit); job.Trial && ok {
+			staged, err = tg.StageSnapshot(stageCtx, *job, r.clonePath_internal(job.Consumer))
+		} else if job.Trial {
+			err = errors.New("this worker's git cannot stage a trial attempt")
+		} else {
+			staged, err = r.Git.StageWorktree(stageCtx, *job)
+		}
 		rec.PreMerge, job.PreMerge = staged.Merge, staged.Merge
 		if err == nil && job.Kind == "work" {
 			rec.StartTip, err = r.Git.BranchTip(stageCtx, *job)
@@ -645,6 +661,13 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		return WallRunResult{}, err
 	}
 	job.Needs, job.Routes = h.Needs(), r.Proxy.RouteNames()
+	if job.Trial {
+		ref, _, err := r.refereeOf_internal(job.Consumer)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		job.RefereeDir = ref.Dir
+	}
 	if err := wallRefusal_internal(h, job); err != nil {
 		r.report("harness config for "+job.Consumer, err)
 		if ch, ok := h.(*ClaudeHarness); ok && ch.Proxied {
@@ -967,6 +990,9 @@ func (r *Runner) sealAndCollect_internal(ctx context.Context, job Job, rec JobRe
 	if err != nil {
 		return "", err
 	}
+	if trialJob_internal(rec) {
+		return r.collectTrial_internal(ctx, job, rec)
+	}
 	base := cmp.Or(rec.PriorHead, rec.BaseSHA)
 	msg := rec.Consumer + ": the harness's work, committed by nova-worker\n\nThe harness left its changes uncommitted; the worker's seal step committed those inside the card's PATHS.\n"
 	res, err := r.Wall.RunStep(ctx, job, sealArgv_internal(job.JobDir, base, job.CommitName, job.CommitEmail, msg, job.Paths), r.Timeouts.RebaseAndTest)
@@ -1056,7 +1082,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 	}
-	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr}
+	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec)}
 	if err := r.applyRebased_internal(ctx, tJob, *rec); err != nil {
 		rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the rebased head could not be checked out for the done-when tests: " + err.Error()}
 		r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
@@ -1095,6 +1121,18 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 		return nil
 	} else if note != "" {
 		rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; "+note, "; ")), MaxReasonBytes)
+	}
+	if trialJob_internal(*rec) && r.Wall != nil && r.Git != nil {
+		// The referee, last, outside the attempt's wall: never excused at
+		// the base (trial.go, refereeStep_internal).
+		if out, red := r.refereeStep_internal(ctx, jobDir, rec); red {
+			rec.Outcome = out
+			r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
+			return nil
+		}
+		if rec.RefereeExit != nil {
+			rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; trial: DONE-WHENs and referee green at the head (referee exit 0)", "; ")), MaxReasonBytes)
+		}
 	}
 	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead {
 		if err := r.pushBranch_internal(ctx, rec, rec.Outcome.Head); err != nil {
@@ -1307,6 +1345,16 @@ func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord,
 	}
 	bJob := j
 	bJob.WorktreeDir = filepath.Join(j.JobDir, BaseTreeDir)
+	if tg, ok := r.Git.(TrialGit); j.Trial && ok {
+		// a trial's tree has no .git: the base is exported outside the wall
+		defer func() { r.report("removing the base tree", os.RemoveAll(bJob.WorktreeDir)) }()
+		if err := tg.ExportTree(ctx, r.clonePath_internal(rec.Consumer), base, bJob.WorktreeDir); err != nil {
+			why = "base " + base + " not exported: " + err.Error()
+			r.logStep_internal(rec.Row, rec.Consumer, "stream gates at base", why, 0)
+			return base, out, why
+		}
+		return r.baseGateRuns_internal(ctx, bJob, rec, ask, key, out, base)
+	}
 	res, err := r.Wall.RunStep(ctx, j, baseArgv_internal(base, bJob.WorktreeDir), r.Timeouts.RebaseAndTest)
 	defer func() { // the base's tree goes on every path: the job's tree stays at the head
 		res, err := r.Wall.RunStep(context.WithoutCancel(ctx), j, dropBaseArgv_internal(bJob.WorktreeDir), r.Timeouts.RebaseAndTest)
@@ -1319,6 +1367,12 @@ func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord,
 		r.logStep_internal(rec.Row, rec.Consumer, "stream gates at base", why, res.Elapsed)
 		return base, out, why
 	}
+	return r.baseGateRuns_internal(ctx, bJob, rec, ask, key, out, base)
+}
+
+// baseGateRuns_internal runs the gates ask in bJob's tree at base for
+// baseGateRed_internal, keeping each green answer.
+func (r *Runner) baseGateRuns_internal(ctx context.Context, bJob Job, rec JobRecord, ask []string, key func(string) string, out map[string]bool, base string) (string, map[string]bool, string) {
 	var whys []string
 	for _, cmd := range ask {
 		o, isRed, testsRed := r.doneWhen_internal(ctx, bJob, rec, streamGate, cmd)
@@ -1372,6 +1426,15 @@ func dropBaseArgv_internal(dir string) []string {
 func (r *Runner) applyRebased_internal(ctx context.Context, j Job, rec JobRecord) error {
 	if r.Wall == nil || !slices.ContainsFunc(slices.Concat(rec.DoneWhen, rec.StreamGates), func(c string) bool { return strings.TrimSpace(c) != "" }) {
 		return nil
+	}
+	if trialJob_internal(rec) {
+		// The attempt's tree is replaced by a fresh export of the head,
+		// outside the wall: what it changed outside PATHS is gone.
+		tg, ok := r.Git.(TrialGit)
+		if !ok || rec.Outcome.Head == "" {
+			return errors.New("this worker's git cannot export a trial head")
+		}
+		return tg.ExportTree(ctx, r.clonePath_internal(rec.Consumer), rec.Outcome.Head, j.WorktreeDir)
 	}
 	start := cmp.Or(rec.PriorHead, rec.BaseSHA)
 	var argv []string
@@ -1477,6 +1540,7 @@ func (r *Runner) cleanJobDir_internal(ctx context.Context, jobDir string, rec Jo
 	if err := r.removeDir_internal(jobDir); err != nil { // a read-only module cache too, as the retire path
 		return err
 	}
+	r.dropTrial_internal(rec.Consumer)
 	if err := os.Remove(filepath.Join(r.RootDir, RemotesDir, rec.Consumer)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		r.report("removing the kept clone URL of "+rec.Consumer, err)
 	}
@@ -2269,14 +2333,32 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		}
 		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), HarnessDirs(argv[0], lookPath)...)
 	}
+	if j.Trial {
+		if err := trialWallRefusal_internal(cfg, j); err != nil {
+			return WallRunResult{}, err
+		}
+	}
 	return w.runWallCmd_internal(ctx, j, cfg, argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr), timeout)
 }
 func (w *OSReserveWall) RunTest(ctx context.Context, j Job, cmdStr string, timeout time.Duration) (WallRunResult, error) {
+	return w.runGate_internal(ctx, j, cmdStr, nil, nil, timeout)
+}
+
+// RunReferee: see RefereeWall. j carries no proxy and no harness needs,
+// so its wall is denied the network outright (sandboxFlags_internal).
+func (w *OSReserveWall) RunReferee(ctx context.Context, j Job, cmdStr string, reads, env []string, timeout time.Duration) (WallRunResult, error) {
+	j.Trial, j.ProxyAddr, j.Needs = true, "", Needs{}
+	return w.runGate_internal(ctx, j, cmdStr, reads, env, timeout)
+}
+
+// runGate_internal is RunTest's body, with reads granted beside the
+// wall's and env added to the sanitized environment.
+func (w *OSReserveWall) runGate_internal(ctx context.Context, j Job, cmdStr string, reads, extra []string, timeout time.Duration) (WallRunResult, error) {
 	fields, why := edge.ParseGate(cmdStr)
 	if why != "" {
 		return WallRunResult{}, fmt.Errorf("gate %q is not one command: %s: %s", cmdStr, why, edge.GateFix)
 	}
-	env, release, err := gateJobserver_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), j.JobDir)
+	env, release, err := gateJobserver_internal(append(SanitizeWallEnv(w.environ_internal(), j.JobDir), extra...), j.JobDir)
 	if err != nil {
 		return WallRunResult{}, err
 	}
@@ -2289,6 +2371,7 @@ func (w *OSReserveWall) RunTest(ctx context.Context, j Job, cmdStr string, timeo
 		env = append(env, kv)
 	}
 	cfg := w.effectiveConfig_internal(j)
+	cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), reads...)
 	cfg.ReserveWait = stepReserveWait_internal(cfg.ReserveWait, timeout)
 	return w.runWallCmd_internal(ctx, j, cfg, fields, env, timeout)
 }
@@ -2420,7 +2503,7 @@ func (w *OSReserveWall) effectiveConfig_internal(j Job) WallConfig {
 	cfg := w.Config
 	cfg.ReserveBin = resolveToolBin_internal(cmp.Or(cfg.ReserveBin, "nova-reserve"))
 	cfg.SandboxBin = resolveToolBin_internal(cmp.Or(cfg.SandboxBin, "nova-sandbox"))
-	if _, name, err := cloneURL_internal(j); err == nil {
+	if _, name, err := cloneURL_internal(j); err == nil && !j.Trial { // a trial's wall reads no clone: it holds every branch the bench fetched
 		if cfg.WorkRoot != "" {
 			cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), filepath.Join(cfg.WorkRoot, name, ".git"))
 		}

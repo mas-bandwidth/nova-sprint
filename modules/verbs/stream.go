@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -25,6 +26,10 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		return "", err
 	}
 	gates, err := streamGates(in, name, nil)
+	if err != nil {
+		return "", err
+	}
+	trial, err := streamIsolation(in, store.Stream{Name: name})
 	if err != nil {
 		return "", err
 	}
@@ -68,6 +73,9 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		if len(gates) > 0 {
 			op.Writes = append(op.Writes, store.SetStreamGates{Stream: name, Gates: gates})
 		}
+		if trial.Isolation != "" {
+			op.Writes = append(op.Writes, trial)
+		}
 		return op, nil
 	}
 	added := func(_, now store.Snapshot) string {
@@ -83,6 +91,9 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	lines := []string{fmt.Sprintf("STREAM %s repo=%s base=%s mode=%s forge=%s applied at seq %d", name, repo, base, mode, orWord(forge, "none"), r.Seq)}
 	if len(gates) > 0 {
 		lines = append(append(lines, gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)
+	}
+	if trial.Isolation != "" {
+		lines = append(lines, isolationLine(trial))
 	}
 	if redLine != "" {
 		lines = append(lines, redLine)
@@ -133,8 +144,8 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if !ok {
 		return "", refuse("no stream "+name, "nova-sprint stream add "+name+" --repo <org/repo>")
 	}
-	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") {
-		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, or several")
+	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") && !isolationGiven(in) {
+		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, --isolation (with --referee, --referee-dir, --referee-base-red), or several")
 	}
 	oldBase, base := s.Base, orWord(in.str("base"), s.Base)
 	var merging, working []string
@@ -166,6 +177,10 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
+	trial, err := streamIsolation(in, s)
+	if err != nil {
+		return "", err
+	}
 	var ws []store.Write
 	if base != oldBase { // overwrites repo, base, pos, mode and forge; keeps held and gates
 		ws = append(ws, store.PutStream{Name: name, Repo: s.Repo, Base: base, Pos: s.Pos, Mode: mode, Forge: forge})
@@ -181,8 +196,11 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if !slices.Equal(gates, s.Gates) {
 		ws = append(ws, store.SetStreamGates{Stream: name, Gates: gates})
 	}
+	if trial != isolationOf(s) {
+		ws = append(ws, trial)
+	}
 	if len(ws) == 0 {
-		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s unchanged", name, mode, orWord(forge, "none"))}, gateLines(gates)...)...), nil
+		return done(waitNext, append(append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s unchanged", name, mode, orWord(forge, "none"))}, gateLines(gates)...), isolationLine(trial))...), nil
 	}
 	// the stream it makes is admitted as stream add admits one
 	s.Mode, s.Forge, s.Base = mode, forge, base
@@ -198,7 +216,7 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	// coordinator); another stream, this one's hold, or another row's hook
 	// written between is not its own: it reads again (fenced)
 	plan := func(cur store.Snapshot) (store.Op, error) {
-		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base)
+		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, trial.Isolation, trial.Referee, trial.RefereeDir, trial.RefereeBaseRed)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
 		op.Writes = ws
 		return op, nil
@@ -218,7 +236,8 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			moved = append(moved, "NOTE cards working ("+strings.Join(working, ", ")+"): each finishes its attempt on "+oldBase+" and its head lands onto "+base+"; cards taken from now on, and every retry, start from "+base)
 		}
 	}
-	return done(waitNext, append(append(append([]string{line}, moved...), gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)...), nil
+	lines := append(append(append([]string{line}, moved...), gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)
+	return done(waitNext, append(lines, isolationLine(trial))...), nil
 }
 
 // runStreamRemove is `stream remove`: a stream no card of the epoch names
@@ -292,7 +311,7 @@ func streamChange(name string) func(was, now store.Snapshot) string {
 		if _, ok := now.Streams[name]; !ok {
 			return "stream " + name + " is gone since this verb read it"
 		}
-		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || !slices.Equal(a.Gates, b.Gates) {
+		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || !slices.Equal(a.Gates, b.Gates) || isolationOf(a) != isolationOf(b) {
 			return fmt.Sprintf("stream %s changed since this verb read it (repo=%s base=%s mode=%s forge=%s gates=%d, now repo=%s base=%s mode=%s forge=%s gates=%d)",
 				name, a.Repo, a.Base, orWord(a.Mode, store.StreamAuto), orWord(a.Forge, "none"), len(a.Gates), b.Repo, b.Base, orWord(b.Mode, store.StreamAuto), orWord(b.Forge, "none"), len(b.Gates))
 		}
@@ -367,4 +386,82 @@ func streamSettings(in *input, mode, forge string) (string, string, error) {
 		return "", "", misuse(in.verb, "--forge is github, or none for no PR and no CI")
 	}
 	return mode, forge, nil
+}
+
+// isolationGiven: the verb names any of the trial setting's flags.
+func isolationGiven(in *input) bool {
+	return in.has("isolation") || in.has("referee") || in.has("referee-dir") || in.has("referee-base-red")
+}
+
+// isolationOf is stream s's trial setting as its one write.
+func isolationOf(s store.Stream) store.SetStreamIsolation {
+	return store.SetStreamIsolation{Stream: s.Name, Isolation: s.Isolation, Referee: s.Referee, RefereeDir: s.RefereeDir, RefereeBaseRed: s.RefereeBaseRed}
+}
+
+// streamIsolation is --isolation, --referee, --referee-dir and
+// --referee-base-red over stream s's own trial setting (CARD-CONTRACT
+// "Trial isolation"). --isolation is trial or none (none clears the
+// referee too); --referee is one command as a DONE-WHEN is (edge.ParseGate),
+// none clearing it with its directory; --referee-dir an absolute,
+// clean path on every bench; --referee-base-red yes or no. A referee
+// needs a trial stream and its directory; the store refuses the same.
+func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error) {
+	t := isolationOf(s)
+	if in.has("isolation") {
+		switch v := in.str("isolation"); v {
+		case store.StreamTrial:
+			t.Isolation = v
+		case "none":
+			t = store.SetStreamIsolation{Stream: s.Name}
+		default:
+			return t, misuse(in.verb, "--isolation is trial, or none for the default (the attempt's wall reads the work clone)")
+		}
+	}
+	if in.has("referee") {
+		t.Referee = in.str("referee")
+		if t.Referee == "none" {
+			t.Referee, t.RefereeDir, t.RefereeBaseRed = "", "", false
+		} else if _, why := edge.ParseGate(t.Referee); why != "" {
+			return t, refuse("stream "+s.Name+": referee "+clip(t.Referee)+" is not one command: "+why, edge.GateFix+", then nova-sprint "+in.verb+" "+s.Name+" --referee <command> again")
+		}
+	}
+	if in.has("referee-dir") {
+		d := in.str("referee-dir")
+		if !filepath.IsAbs(d) || filepath.Clean(d) != d || d == "/" {
+			return t, misuse(in.verb, "--referee-dir is an absolute, clean path to the referee's directory on every bench, e.g. /opt/nova/schema-referee")
+		}
+		t.RefereeDir = d
+	}
+	if in.has("referee-base-red") {
+		switch in.str("referee-base-red") {
+		case "yes":
+			t.RefereeBaseRed = true
+		case "no":
+			t.RefereeBaseRed = false
+		default:
+			return t, misuse(in.verb, "--referee-base-red is yes (the referee must also be red at the untouched start) or no")
+		}
+	}
+	switch {
+	case t.Referee != "" && t.Isolation != store.StreamTrial:
+		return t, misuse(in.verb, "a referee runs only on a trial stream: add --isolation trial")
+	case t.Referee != "" && t.RefereeDir == "":
+		return t, misuse(in.verb, "a referee needs its directory on every bench: add --referee-dir <absolute path>")
+	case t.Referee == "" && (t.RefereeDir != "" || t.RefereeBaseRed):
+		return t, misuse(in.verb, "--referee-dir and --referee-base-red go with a referee: add --referee <command>")
+	}
+	return t, nil
+}
+
+// isolationLine is a stream's trial setting as stream add and stream set
+// print it.
+func isolationLine(t store.SetStreamIsolation) string {
+	if t.Isolation == "" {
+		return "ISOLATION none"
+	}
+	line := "ISOLATION " + t.Isolation
+	if t.Referee != "" {
+		line += fmt.Sprintf(" referee=%q referee_dir=%s referee_base_red=%t", t.Referee, t.RefereeDir, t.RefereeBaseRed)
+	}
+	return line
 }

@@ -129,6 +129,13 @@ const round31Hash = "c66a2c0674ff709923dcca09806a832982353c50726adbf85e7ab4305db
 // stream no card names is removed), then the new hash is recorded.
 const round32Hash = "be93f30090944b90de4d539e04ce15497ec426b2d07c0a0d7136ab02dc8a4c54"
 
+// round33Hash is the schema hash of round 33's schema.sql
+// (testdata/schema-round33.sql): its streams have no trial setting. Running
+// schema.sql on it adds streams.isolation, referee, referee_dir and
+// referee_base_red, none on every stream (round 34: a trial stream), then
+// the new hash is recorded.
+const round33Hash = "2290f9236111cbbb97e01d98a2aa169a11b3faadf0c59b69f8d5e73d2c17127a"
+
 // schemaHash is the sha256, in hex, of the schema the binary carries with
 // comments, indentation and blank lines stripped, so editing a comment does
 // not refuse every store.

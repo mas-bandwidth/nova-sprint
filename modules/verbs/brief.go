@@ -12,7 +12,7 @@ import (
 )
 
 // A brief (CARD-CONTRACT) is a tier line, metadata lines (PATHS, NEEDS,
-// AFTER, PRIORITY, TEST, DONE-WHEN), a blank line and the task prose. The
+// AFTER, PRIORITY, TEST, DONE-WHEN, NEEDS-ROUTE, TAGS), a blank line and the task prose. The
 // parser checks the form; the gates TEST names are the worker's to run.
 type briefParts struct {
 	a       card.Add
@@ -85,6 +85,8 @@ func lintAt(id string, line int, field string) error {
 		rule = "must contain a valid DONE-WHEN section (one command: a program and its arguments, no shell syntax outside quotes)"
 	case card.RouteField:
 		rule = "must contain a valid " + card.RouteField + " section (one route name per line, 1 to 128 of a-z A-Z 0-9 . _ -)"
+	case card.TagsField:
+		rule = "must contain a valid " + card.TagsField + " section (key=value pairs split by spaces or commas, each key once: a key starts with a letter and holds letters, digits and _; a value is 1 to 128 of a-z A-Z 0-9 . _ -)"
 	}
 	return &BriefLintError{Brief: id, Line: line, Rule: rule}
 }
@@ -99,7 +101,7 @@ func (p *briefParts) line(line string) string {
 	switch strings.ToUpper(key) {
 	case "DEPENDS-ON", "DEPENDENCIES", "NEED":
 		return "NEEDS"
-	case "PATHS", "NEEDS", "AFTER", "PRIORITY", "TEST", "DONE-WHEN", card.RouteField:
+	case "PATHS", "NEEDS", "AFTER", "PRIORITY", "TEST", "DONE-WHEN", card.RouteField, card.TagsField:
 		if key != strings.ToUpper(key) || value == "" || (p.seen[key] && !repeatable[key]) {
 			return strings.ToUpper(key)
 		}
@@ -140,6 +142,10 @@ func (p *briefParts) field(key, value string) string {
 	case card.RouteField:
 		if !validName(value) {
 			return card.RouteField
+		}
+	case card.TagsField:
+		if _, ok := card.Tags("tier: x\n" + key + ": " + value); !ok {
+			return card.TagsField
 		}
 	}
 	return ""

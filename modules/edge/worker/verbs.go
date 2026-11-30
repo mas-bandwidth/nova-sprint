@@ -65,6 +65,13 @@ type (
 		Deadline                                                                                int    // seconds, from policy's timeouts().consumer[tier]
 		CommitName                                                                              string `json:"commit_name"`  // the sprint's commit identity (store.Identity): every
 		CommitEmail                                                                             string `json:"commit_email"` // commit of the job is authored and committed as it
+		// Isolation is "trial" on a work card of a trial stream, with its
+		// referee (trial.go); the worker keeps the referee outside the job
+		// directory and the receipt there without it.
+		Isolation      string `json:"isolation,omitempty"`
+		Referee        string `json:"referee,omitempty"`
+		RefereeDir     string `json:"referee_dir,omitempty"`
+		RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
 	}
 	ReportRequest struct {
 		Epoch, Gen                                             int
@@ -214,7 +221,7 @@ func (c *CLISprintClient) Next(ctx context.Context, row string) (NextResponse, e
 	return resp, nil
 }
 func (c *CLISprintClient) Take(ctx context.Context, row, consumer string, gen int) (TakeInfo, error) {
-	out, code, err := c.run_internal(ctx, c.argv_internal("take", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row, "--json"))
+	out, code, err := c.run_internal(ctx, c.argv_internal("take", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row, "--json", "--isolation", IsolationTrial)) // this worker isolates a trial attempt (trial.go)
 	var info TakeInfo
 	if cerr := c.classifyCLIError_internal(out, code, err); cerr != nil {
 		return info, cerr

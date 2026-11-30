@@ -147,6 +147,18 @@ type SetStreamGates struct {
 	Gates  []string
 }
 
+// SetStreamIsolation sets a stream's trial setting, all four fields at
+// once (round 34): Isolation "" or StreamTrial, its referee command, the
+// referee's directory on each bench, and whether the referee must be red at
+// the untouched start. Refused when they are the stream's already, and for a
+// referee on a stream that is not a trial or one without its directory. The
+// store keeps the text; that the referee is one command and the directory
+// absolute is the verb's to check.
+type SetStreamIsolation struct {
+	Stream, Isolation, Referee, RefereeDir string
+	RefereeBaseRed                         bool
+}
+
 // RemoveStream removes a stream no card of the epoch names (round 33;
 // Glenn, 2026-11-15, the empty rocketnet stream): from then on it is in no
 // read and every write and condition but PutStream refuses it as absent;
@@ -427,50 +439,51 @@ type SetIdentity struct{ Name, Email string }
 // the one active before it.
 type SetActivePolicy struct{ Version int }
 
-func (PutStream) isWrite()        {}
-func (SetStreamHeld) isWrite()    {}
-func (SetStreamMode) isWrite()    {}
-func (SetStreamForge) isWrite()   {}
-func (SetStreamGates) isWrite()   {}
-func (RemoveStream) isWrite()     {}
-func (PutCard) isWrite()          {}
-func (SetCardState) isWrite()     {}
-func (SetCardResult) isWrite()    {}
-func (SetCardAttempt) isWrite()   {}
-func (SetCardBranch) isWrite()    {}
-func (SetCardHead) isWrite()      {}
-func (SetCardPR) isWrite()        {}
-func (SetCardReason) isWrite()    {}
-func (SetCardScore) isWrite()     {}
-func (SetCardAuthor) isWrite()    {}
-func (SetCardBaseSHA) isWrite()   {}
-func (SetCardNeeds) isWrite()     {}
-func (SetCardAfter) isWrite()     {}
-func (SetCardPriorHead) isWrite() {}
-func (SetCardBounces) isWrite()   {}
-func (SetCardReview) isWrite()    {}
-func (SetCardFinding) isWrite()   {}
-func (SetCardRed) isWrite()       {}
-func (SetCardCost) isWrite()      {}
-func (SetCardUsage) isWrite()     {}
-func (SetCardPriority) isWrite()  {}
-func (PutRow) isWrite()           {}
-func (SetRowHeld) isWrite()       {}
-func (SetRowState) isWrite()      {}
-func (SetRowFlaps) isWrite()      {}
-func (SetRowLoad) isWrite()       {}
-func (RetireRow) isWrite()        {}
-func (PutPolicy) isWrite()        {}
-func (SetActivePolicy) isWrite()  {}
-func (SetStopped) isWrite()       {}
-func (SetIdentity) isWrite()      {}
-func (SetCardPaths) isWrite()     {}
-func (SetCardDoneWhen) isWrite()  {}
-func (SetCardProse) isWrite()     {}
-func (PutJudgement) isWrite()     {}
-func (AnswerJudgement) isWrite()  {}
-func (ExpireJudgement) isWrite()  {}
-func (SetCursor) isWrite()        {}
+func (PutStream) isWrite()          {}
+func (SetStreamHeld) isWrite()      {}
+func (SetStreamMode) isWrite()      {}
+func (SetStreamForge) isWrite()     {}
+func (SetStreamGates) isWrite()     {}
+func (RemoveStream) isWrite()       {}
+func (SetStreamIsolation) isWrite() {}
+func (PutCard) isWrite()            {}
+func (SetCardState) isWrite()       {}
+func (SetCardResult) isWrite()      {}
+func (SetCardAttempt) isWrite()     {}
+func (SetCardBranch) isWrite()      {}
+func (SetCardHead) isWrite()        {}
+func (SetCardPR) isWrite()          {}
+func (SetCardReason) isWrite()      {}
+func (SetCardScore) isWrite()       {}
+func (SetCardAuthor) isWrite()      {}
+func (SetCardBaseSHA) isWrite()     {}
+func (SetCardNeeds) isWrite()       {}
+func (SetCardAfter) isWrite()       {}
+func (SetCardPriorHead) isWrite()   {}
+func (SetCardBounces) isWrite()     {}
+func (SetCardReview) isWrite()      {}
+func (SetCardFinding) isWrite()     {}
+func (SetCardRed) isWrite()         {}
+func (SetCardCost) isWrite()        {}
+func (SetCardUsage) isWrite()       {}
+func (SetCardPriority) isWrite()    {}
+func (PutRow) isWrite()             {}
+func (SetRowHeld) isWrite()         {}
+func (SetRowState) isWrite()        {}
+func (SetRowFlaps) isWrite()        {}
+func (SetRowLoad) isWrite()         {}
+func (RetireRow) isWrite()          {}
+func (PutPolicy) isWrite()          {}
+func (SetActivePolicy) isWrite()    {}
+func (SetStopped) isWrite()         {}
+func (SetIdentity) isWrite()        {}
+func (SetCardPaths) isWrite()       {}
+func (SetCardDoneWhen) isWrite()    {}
+func (SetCardProse) isWrite()       {}
+func (PutJudgement) isWrite()       {}
+func (AnswerJudgement) isWrite()    {}
+func (ExpireJudgement) isWrite()    {}
+func (SetCursor) isWrite()          {}
 
 func (SetCardBounceBase) isWrite() {}
 
@@ -522,6 +535,10 @@ func specOf(w Write) spec {
 		})
 	case SetStreamGates:
 		return put("stream", v.Stream, func(c *checker) { c.text(v.Gates...) }, "gates").then(func(w *work) (string, error) { return w.setStreamGates(v) })
+	case SetStreamIsolation:
+		return put("stream", v.Stream, func(c *checker) {
+			c.text(v.Referee, v.RefereeDir).oneOf("stream isolation", cmp.Or(v.Isolation, "none"), []string{"none", StreamTrial})
+		}, "isolation", "referee", "referee_dir", "referee_base_red").then(func(w *work) (string, error) { return w.setStreamIsolation(v) })
 	case RemoveStream:
 		return put("stream", v.Stream, nil, "removed").then(func(w *work) (string, error) { return w.removeStream(v) })
 	case PutCard:

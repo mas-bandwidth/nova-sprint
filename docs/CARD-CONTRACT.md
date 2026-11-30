@@ -101,6 +101,77 @@ themselves under the same rule, as they run DONE-WHENs: no program checks
 a friend's finish. Reads do not run DONE-WHEN or stream gate commands: a
 read inspects the diff, code, invariants and tests as written.
 
+## Trial isolation
+
+A trial stream measures whether a model can implement a spec, so its
+attempts must not reach another implementation, another attempt's result or
+the score (Glenn, 2026-11-30: "I don't want to reward a cheater"). The
+coordinator declares it on the stream, round 34:
+
+    nova-sprint stream set <s> --isolation trial \
+        --referee "<one command>" --referee-dir <absolute path on every bench> \
+        [--referee-base-red yes]
+
+(`stream add` takes the same flags; `--isolation none` clears the trial and
+its referee, `--referee none` the referee alone.) The referee is one command
+as a DONE-WHEN is; its directory holds the held-out assets (the pristine
+slot tests and the held-out cases) and is deployed to the same path on every
+bench, outside every `--wall-read`.
+
+What a bench worker does with a work card of a trial stream
+(`modules/edge/worker/trial.go`):
+
+1. take gives the card only to a caller that passes `--isolation trial` (a
+   bench worker that isolates); a friend row or an older worker is refused
+   before the acknowledgement and releases it. The referee is kept outside
+   the job directory; the receipt there has neither command nor directory.
+2. Staging fetches as always into the bench's mirror and work clone, makes
+   the worker's own clone of the job outside the job directory, at the start
+   head (a retry's stream tip merged in), and exports that commit's tree into
+   the job directory as a plain directory: no `.git`, no history, no remote,
+   no other branch. JOB.md and the prompt say so: edit files, run no git.
+3. The attempt's wall reads no work clone and no mirror (the trees of every
+   card the bench fetched), denies the network but the key proxy, whatever
+   the wall's config, and writes only the job directory. It refuses to start
+   a harness that reaches its provider with its own login or not through the
+   proxy, a write outside the job directory, and any read or write grant
+   that reaches the referee's directory.
+4. After the harness (every process of the job killed), the worker commits,
+   outside the wall, what the tree changed inside the card's PATHS, in its
+   own clone; a change or new file outside PATHS (a hook planted in a
+   sibling file) is never collected: the step log names it, and every gate
+   runs on a fresh export of the collected head, so it is reverted. A tree
+   replaced by a link is refused.
+5. The DONE-WHENs, then the stream's gates (unchanged, a gate red at the base
+   still excused), run on that export.
+6. Then the referee, outside the attempt's wall: a fresh export of the head
+   into `<root>/referee/<consumer>` (outside every job directory), its own
+   wall with the referee's directory readable and no network at all, cwd the
+   tree. Its environment: `NOVA_SPRINT_CARD` (the producer), `NOVA_SPRINT_CONSUMER`,
+   `NOVA_SPRINT_STREAM`, `NOVA_SPRINT_PATHS` (comma-joined),
+   `NOVA_SPRINT_TAGS` (`k=v` space-joined) and `NOVA_SPRINT_TAG_<key>` per
+   tag, `NOVA_SPRINT_REFEREE_DIR`, `NOVA_SPRINT_HEAD`, `NOVA_SPRINT_TREE`.
+   One dispatcher picks the suite from them, overwrites the slot's test file
+   with the pristine one and adds the held-out files from the referee's
+   directory into its scratch tree, and runs them. The referee is not a
+   regression gate: green is the DONE-WHENs at exit 0 and the referee at exit
+   0 at the head, never excused at the base. With `--referee-base-red yes`
+   it is run at the untouched base too, where it must exit non-zero; green
+   there is a fault naming the referee.
+7. Its output is never in the report (a later attempt reads reports): the
+   reason says its exit and where its log is kept on the bench,
+   `<root>/referee-logs/<consumer>@<gen>.log`. The job record keeps both
+   exits (`RefereeExit`, `RefereeBaseExit`). The worker pushes the collected
+   head as it pushes any head; the attempt never runs git.
+
+A brief tags its card for the referee with `TAGS: lang=go slot=3` (key=value
+pairs split by spaces or commas, each key once: a key starts with a letter
+and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z 0-9 . _ -),
+refused at add otherwise. Reads of a trial stream are staged as ever (a
+reviewer reads a checkout); only work attempts are isolated. The model:
+`tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, RefereeAfterAgent; reversed
+witnesses Early, Leak, Excused).
+
 ## What the brief tells the worker
 
 The brief tells the worker to cite the base-reds table instead of

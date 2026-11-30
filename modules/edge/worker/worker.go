@@ -77,6 +77,13 @@ type (
 		// PreMerge is staging's merge of the stream tip into a retry's prior
 		// head (JobRecord.PreMerge), for the prompt and JOB.md.
 		PreMerge *PreMerge
+		// Trial: a work attempt of a trial stream (trial.go): a plain tree,
+		// a wall that reads no clone and reaches only the key proxy.
+		// RefereeDir is its referee's directory, which that wall must never
+		// reach (trialWallRefusal_internal); never written to the job
+		// directory.
+		Trial      bool
+		RefereeDir string
 	}
 	// PreMerge is the merge staging made of the stream's tip into the prior
 	// head a retry starts from (checkoutJob_internal), so the harness starts
@@ -148,6 +155,12 @@ type (
 		// none). A harness that adds nothing over its Head added nothing over
 		// the prior head (harvestWorkHead_internal).
 		PreMerge *PreMerge `json:",omitempty"`
+		// Isolation is the receipt's ("trial": trial.go). RefereeExit and
+		// RefereeBaseExit are the referee's exits at the head and at the
+		// untouched base (nil: not run; -1: timed out).
+		Isolation       string `json:",omitempty"`
+		RefereeExit     *int   `json:",omitempty"`
+		RefereeBaseExit *int   `json:",omitempty"`
 	}
 	StepLogger struct {
 		mu       sync.Mutex

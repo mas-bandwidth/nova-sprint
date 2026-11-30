@@ -453,6 +453,8 @@ func buildPrompt_internal(j Job) string {
 	fmt.Fprintf(&b, "consumer=%s kind=%s stream=%s tier=%s\n", j.Consumer, j.Kind, j.Stream, j.Tier)
 	if j.Kind == "read" {
 		fmt.Fprintf(&b, "mode=read head=%s (detached checkout; do not edit tracked files)\n", j.Head)
+	} else if j.Trial {
+		fmt.Fprintf(&b, "mode=trial start=%s (a plain tree with no git: edit files, run no git)\n", cmp.Or(j.PriorHead, j.BaseSHA))
 	} else {
 		fmt.Fprintf(&b, "branch=%s base_sha=%s prior_head=%s\n", j.Branch, j.BaseSHA, j.PriorHead)
 	}
@@ -701,9 +703,9 @@ func sandboxFlags_internal(cfg WallConfig, j Job, env []string) []string {
 	}
 	add("--write", append([]string{j.JobDir}, append(slices.Clone(cfg.WritePaths), j.Needs.Writes...)...))
 	add("--read", cfg.ReadPaths)
-	if cfg.NetDeny && !j.Needs.NetOpen {
+	if (cfg.NetDeny && !j.Needs.NetOpen) || j.Trial { // a trial's wall denies the network whatever the config says
 		flags = append(flags, "--net-deny")
-		if j.Needs.Proxy && j.ProxyAddr != "" {
+		if j.Needs.Proxy && j.ProxyAddr != "" && (!j.Trial || !j.Needs.NetOpen) {
 			flags = append(flags, "--net-allow", j.ProxyAddr)
 		}
 	}

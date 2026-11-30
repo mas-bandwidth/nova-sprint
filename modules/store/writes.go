@@ -94,6 +94,7 @@ func (w *work) writePutStream(v PutStream) (string, error) {
 	next := Stream{Name: v.Name, Repo: v.Repo, Base: v.Base, Pos: v.Pos, Mode: cmp.Or(v.Mode, StreamAuto), Forge: v.Forge}
 	if ok && !old.Removed { // a removed stream comes back as a new one: not held, no gates
 		next.Held, next.Gates = old.Held, normList(old.Gates)
+		next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed = old.Isolation, old.Referee, old.RefereeDir, old.RefereeBaseRed
 	}
 	return "", w.putStream(old, ok, next)
 }
@@ -136,6 +137,29 @@ func (w *work) setStreamGates(v SetStreamGates) (string, error) {
 	}
 	next := s
 	next.Gates = gates
+	return "", w.putStream(s, true, next)
+}
+
+// setStreamIsolation sets a stream's trial setting, refused when it is
+// the stream's already, and for a referee on a stream that is no trial or
+// with no directory.
+func (w *work) setStreamIsolation(v SetStreamIsolation) (string, error) {
+	s, r, err := w.mustStream(v.Stream)
+	if r != "" || err != nil {
+		return r, err
+	}
+	switch {
+	case v.Referee != "" && v.Isolation != StreamTrial:
+		return fmt.Sprintf("stream %s: a referee runs only on a trial stream (isolation trial)", v.Stream), nil
+	case v.Referee != "" && v.RefereeDir == "":
+		return fmt.Sprintf("stream %s: a referee needs its directory (referee_dir)", v.Stream), nil
+	case v.Referee == "" && (v.RefereeDir != "" || v.RefereeBaseRed):
+		return fmt.Sprintf("stream %s: a referee directory or base-red check needs a referee", v.Stream), nil
+	case s.Isolation == v.Isolation && s.Referee == v.Referee && s.RefereeDir == v.RefereeDir && s.RefereeBaseRed == v.RefereeBaseRed:
+		return fmt.Sprintf("stream %s's isolation is already %q (referee %q in %q, base red %t)", v.Stream, v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed), nil
+	}
+	next := s
+	next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed = v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed
 	return "", w.putStream(s, true, next)
 }
 
