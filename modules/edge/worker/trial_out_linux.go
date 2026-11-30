@@ -19,6 +19,7 @@ const (
 	trialOutMaxFile  = 64 << 20
 	trialOutMaxFiles = 100000
 	trialOutChunk    = 1024
+	trialOutMaxTotal = 4 << 30
 )
 
 // freeBytes_internal is the space free to the login on path's file system.
@@ -44,7 +45,7 @@ func openBeneath_internal(dirfd int, name string, flags int) (int, error) {
 // <root>/out/slotK) into dst, every directory and file opened beneath out
 // by openat2 (openBeneath_internal) and checked on its own descriptor: a
 // directory or a regular file owned by uid, a file within
-// trialOutMaxFile; a link owned by uid inside the output's PATHS
+// trialOutMaxFile, all of them within trialOutMaxTotal; a link owned by uid inside the output's PATHS
 // (keep[name]; nil: the whole output) is recorded as a link, its target
 // read with readlinkat and never followed; anything else (a FIFO, a
 // device, another owner's, a link outside PATHS) is left, and nothing
@@ -54,18 +55,18 @@ func openBeneath_internal(dirfd int, name string, flags int) (int, error) {
 // trial user's processes are killed (nova-trial-reset --kill-only), so
 // nothing swaps a path as it is read; the openat2 holds even if one did.
 func copyTrialOutTree_internal(out, dst string, uid int, names []string, keep map[string][]string) error {
-	return copyTrialOutCapped_internal(out, dst, uid, names, keep, trialOutMaxFiles)
+	return copyTrialOutCapped_internal(out, dst, uid, names, keep, trialOutMaxFiles, trialOutMaxTotal)
 }
 
 // copyTrialOutCapped_internal is copyTrialOutTree_internal with its entry
-// cap maxFiles.
-func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep map[string][]string, maxFiles int) error {
+// cap maxFiles and its bytes cap maxTotal.
+func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep map[string][]string, maxFiles int, maxTotal int64) error {
 	root, err := unix.Open(out, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open the trial's output %s: %w", out, err)
 	}
 	defer func() { _ = unix.Close(root) }() // the worker's own descriptor
-	count := 0
+	count, total := 0, int64(0)
 	var walk func(dirfd int, name, rel string) error
 	copyEntry := func(dirfd int, n, name, rel string) error {
 		paths := keep[name]
@@ -98,7 +99,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 		if paths != nil && !trialPathsKeep_internal(paths, rel, false) {
 			return nil
 		}
-		return copyBeneath_internal(dirfd, n, filepath.Join(dst, name, rel), uid)
+		return copyBeneath_internal(dirfd, n, filepath.Join(dst, name, rel), uid, &total, maxTotal)
 	}
 	walk = func(dirfd int, name, rel string) error {
 		var st unix.Stat_t
@@ -136,7 +137,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 		}
 		fd, err := openBeneath_internal(root, name, unix.O_RDONLY|unix.O_DIRECTORY)
 		if err != nil {
-			errs = append(errs, copyBeneath_internal(root, name, filepath.Join(dst, name), uid))
+			errs = append(errs, copyBeneath_internal(root, name, filepath.Join(dst, name), uid, &total, maxTotal))
 			continue
 		}
 		errs = append(errs, walk(fd, name, ""))
@@ -147,7 +148,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 
 // copyBeneath_internal copies name under dirfd to to: a regular file owned
 // by uid within trialOutMaxFile, checked on its descriptor; else nothing.
-func copyBeneath_internal(dirfd int, name, to string, uid int) error {
+func copyBeneath_internal(dirfd int, name, to string, uid int, total *int64, maxTotal int64) error {
 	fd, err := openBeneath_internal(dirfd, name, unix.O_RDONLY)
 	if err != nil {
 		return nil // a link, a vanished name: not taken
@@ -160,6 +161,9 @@ func copyBeneath_internal(dirfd int, name, to string, uid int) error {
 	}
 	if st.Size > trialOutMaxFile {
 		return fmt.Errorf("%w: the trial's output %s is %d bytes, over %d", errTrialOutCap, name, st.Size, trialOutMaxFile)
+	}
+	if *total += st.Size; *total > maxTotal {
+		return fmt.Errorf("%w: the trial's outputs pass %d bytes in all", errTrialOutCap, maxTotal)
 	}
 	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(st.Mode&0o755)|0o600)
 	if err != nil {

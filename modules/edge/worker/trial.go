@@ -625,3 +625,51 @@ var ErrBeforeStart = errors.New("before the command started")
 func trialBeforeStart_internal(err error) bool {
 	return errors.Is(err, ErrBeforeStart) || errors.Is(err, ErrNoSlot)
 }
+
+// TrialKeepFor is how long the worker keeps a finished trial's audit trees
+// (its <root>/trial/<consumer>: the collected tree, the outputs' copy, the
+// referee's scratch) and its referee log, after its job directory is
+// retired: then they are pruned (pruneTrials_internal).
+const TrialKeepFor = 14 * 24 * time.Hour
+
+// pruneEvery is how often a pass prunes them.
+const pruneEvery = time.Hour
+
+// pruneTrials_internal removes, at most once per pruneEvery, every trial
+// tree and referee log whose job directory is retired and which nothing
+// changed for TrialKeepFor, so the bench's disk is not filled by audit
+// copies; the ones it removed are logged.
+func (r *Runner) pruneTrials_internal(row string) {
+	now := r.Now()
+	r.mu.Lock()
+	if !r.prunedAt.IsZero() && now.Sub(r.prunedAt) < pruneEvery {
+		r.mu.Unlock()
+		return
+	}
+	r.prunedAt = now
+	r.mu.Unlock()
+	old := func(p string) bool {
+		fi, err := os.Lstat(p)
+		return err == nil && now.Sub(fi.ModTime()) > TrialKeepFor
+	}
+	entries, _ := os.ReadDir(filepath.Join(r.RootDir, TrialDir)) // none yet: nothing to prune
+	for _, e := range entries {
+		dir := filepath.Join(r.RootDir, TrialDir, e.Name())
+		if fileExists_internal(filepath.Join(r.RootDir, "jobs", e.Name())) || !old(dir) {
+			continue
+		}
+		if err := removeTree_internal(dir); err != nil {
+			r.report("pruning the trial tree "+dir, err)
+			continue
+		}
+		r.logStep_internal(row, e.Name(), "prune", "the trial's audit trees, kept "+TrialKeepFor.String()+", removed", 0)
+	}
+	logs, _ := os.ReadDir(filepath.Join(r.RootDir, RefereeLogsDir))
+	for _, e := range logs {
+		p := filepath.Join(r.RootDir, RefereeLogsDir, e.Name())
+		consumer, _, _ := strings.Cut(e.Name(), "@")
+		if !fileExists_internal(filepath.Join(r.RootDir, "jobs", consumer)) && old(p) {
+			r.report("pruning the referee log "+p, os.Remove(p))
+		}
+	}
+}

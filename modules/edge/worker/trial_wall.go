@@ -555,6 +555,15 @@ func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
 	return w.TrialRoom(j.JobDir)
 }
 
+// TrialSlots is how many trials this bench runs at once: its trial users
+// (0: none, so no trial runs).
+func (w *OSReserveWall) TrialSlots() int {
+	if w.TrialUsers == nil {
+		return 0
+	}
+	return w.TrialUsers.Slots
+}
+
 // TrialRoom: the file systems a trial is staged on (dir's, the trial
 // users' root) have trialMinFreeBytes free, else why not. The worker asks
 // it before it takes a trial card (pass.go), and again at staging.

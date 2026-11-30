@@ -266,6 +266,7 @@ func (r *Runner) rehook_internal(ctx context.Context, row string) {
 // width. Each launch is claimed (in flight) before the pass returns, so the
 // next pass never starts it twice. unsent is the owed reports not sent.
 func (r *Runner) planPass_internal(ctx context.Context, row string) (next NextResponse, launches []launch_internal, unsent, err error) {
+	r.pruneTrials_internal(row)
 	resumes, unsent, err := r.recoverRow_internal(ctx, row)
 	if err != nil {
 		return NextResponse{}, nil, nil, err

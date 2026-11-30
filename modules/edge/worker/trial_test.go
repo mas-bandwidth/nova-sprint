@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2151,5 +2152,118 @@ func TestTrialRunProxyBoundToItsCard(t *testing.T) {
 	run = capped
 	if a, b := do("deepseek", `{"model":"deepseek-v4"}`), do("deepseek", `{"model":"deepseek-v4"}`); a != http.StatusOK || b != http.StatusForbidden {
 		t.Fatalf("the request cap: %d then %d, want 200 then 403", a, b)
+	}
+}
+
+// Fifth review, finding 5: a trial user's slot the bench's other trials
+// hold is waited for, polling, up to the reserve wait, and the wait comes
+// out of the step's own bound; none free in it is no slot, before the
+// start. And the worker takes no more trial cards than it has trial users:
+// a take past them is given back before its attempt starts.
+func TestTrialSlotsWaitedForAndCapped(t *testing.T) {
+	t.Parallel()
+	tu := fakeTrialUsers_internal(t)
+	tu.Slots = 1
+	if err := os.MkdirAll(tu.LockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(filepath.Join(tu.LockDir, "slot1.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	polls := 0
+	tu.Sleep = func(context.Context, time.Duration) error {
+		if polls++; polls == 3 {
+			_ = held.Close() // the other trial ends: its slot is free
+		}
+		return nil
+	}
+	k, release, waited, err := tu.acquire_internal(context.Background(), time.Minute)
+	if err != nil || k != 1 || waited != 3*slotPoll {
+		t.Fatalf("a slot freed while waiting: slot %d waited %s: %v, want slot 1 after %s", k, waited, err, 3*slotPoll)
+	}
+	// reversed: held past the wait, no slot
+	_, _, waited, err = tu.acquire_internal(context.Background(), 2*slotPoll)
+	if !errors.Is(err, ErrNoSlot) || waited != 2*slotPoll {
+		t.Fatalf("every slot held past the wait: %v after %s, want no slot", err, waited)
+	}
+	release()
+	// the width: one trial user, one trial already running: the next take
+	// is given back
+	sp := &trialTakeSprint{cr2Sprint{kind: "work"}}
+	r := cr2Runner_internal(t, sp, &slotsWall_internal{slots: 1}, &cr2Procs{}, time.Unix(1000, 0))
+	r.Proxy = NewKeyProxy([]Provider{{Name: "deepseek", Upstream: "https://api.deepseek.com", Host: "api.deepseek.com"}}, func(string) (string, bool) { return "", false })
+	info := TakeInfo{Consumer: "p2.w1", Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}
+	if why := r.trialTakeGate_internal(info); why != "" {
+		t.Fatalf("no trial running: %q", why)
+	}
+	if err := markTrial_internal(filepath.Join(r.RootDir, "jobs", "p1.w1")); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.running["p1.w1"] = func() {}
+	r.mu.Unlock()
+	if why := r.trialTakeGate_internal(info); !strings.Contains(why, "trial users are all at work") {
+		t.Fatalf("one trial running on one trial user: %q, want the take given back", why)
+	}
+}
+
+// slotsWall_internal is cr2Wall on a bench with slots trial users.
+type slotsWall_internal struct {
+	cr2Wall
+	slots int
+}
+
+func (w *slotsWall_internal) TrialSlots() int { return w.slots }
+
+// Fifth review, 9b: a finished trial's audit trees and referee log are kept
+// TrialKeepFor after its job directory is retired, then pruned; a trial
+// whose job is still on the bench, and a recent one, are kept. A second
+// prune within pruneEvery does nothing.
+func TestTrialAuditTreesPruned(t *testing.T) {
+	t.Parallel()
+	r, _ := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	now := time.Unix(1_800_000_000, 0)
+	r.Now = func() time.Time { return now }
+	old := now.Add(-TrialKeepFor - time.Hour)
+	mk := func(p string, at time.Time, dir bool) {
+		t.Helper()
+		var err error
+		if dir {
+			err = os.MkdirAll(filepath.Join(p, "collected"), 0o700)
+		} else {
+			err = errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("log"), 0o600))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trial := func(c string) string { return filepath.Join(r.RootDir, TrialDir, c) }
+	mk(trial("p1.w1"), old, true)                 // retired, old: pruned
+	mk(trial("p2.w1"), old, true)                 // its job still on the bench: kept
+	mk(trial("p3.w1"), now.Add(-time.Hour), true) // recent: kept
+	mk(filepath.Join(r.RootDir, RefereeLogsDir, "p1.w1@2.log"), old, false)
+	if err := os.MkdirAll(filepath.Join(r.RootDir, "jobs", "p2.w1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.pruneTrials_internal("vision.ds")
+	for c, want := range map[string]bool{"p1.w1": false, "p2.w1": true, "p3.w1": true} {
+		if got := fileExists_internal(trial(c)); got != want {
+			t.Errorf("%s kept %v, want %v", c, got, want)
+		}
+	}
+	if fileExists_internal(filepath.Join(r.RootDir, RefereeLogsDir, "p1.w1@2.log")) {
+		t.Error("an old retired trial's referee log kept")
+	}
+	mk(trial("p4.w1"), old, true)
+	r.pruneTrials_internal("vision.ds")
+	if !fileExists_internal(trial("p4.w1")) {
+		t.Error("a second prune within pruneEvery pruned")
 	}
 }

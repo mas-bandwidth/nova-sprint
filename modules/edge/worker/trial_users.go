@@ -60,6 +60,8 @@ type TrialUsers struct {
 	// FreeBytes is the space free on a path's file system
 	// (freeBytes_internal; a unit test's own).
 	FreeBytes func(path string) (uint64, error)
+	// Sleep waits for a slot's next poll (nil: a timer; a test's fake)
+	Sleep func(ctx context.Context, d time.Duration) error
 	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by
 	// openat2, Linux's); a unit test's own off Linux.
 	CopyOut func(out, dst string, uid int, names []string, keep map[string][]string) error
@@ -96,32 +98,66 @@ exit $rc`
 
 // trialSlotLock_internal takes a free slot of tu: the first K whose lock
 // file it can lock exclusively; release unlocks it.
-func (tu *TrialUsers) acquire_internal() (int, func(), error) {
+// slotPoll is how often a wait for a trial user's slot tries again.
+const slotPoll = 250 * time.Millisecond
+
+// acquire_internal takes a free trial user's slot (a lock file each, held
+// for the run), waiting for one up to wait, polling: a slot the bench's
+// other trials hold is waited for, never a failure at once. It is the
+// slot and its release, and how long it waited (the step's own budget's);
+// none free in wait is ErrNoSlot.
+func (tu *TrialUsers) acquire_internal(ctx context.Context, wait time.Duration) (int, func(), time.Duration, error) {
 	if err := os.MkdirAll(tu.LockDir, 0o700); err != nil {
-		return 0, nil, err
+		return 0, nil, 0, err
 	}
-	for k := 1; k <= tu.Slots; k++ {
-		f, err := os.OpenFile(filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
-		if err != nil {
-			return 0, nil, err
+	sleep := tu.Sleep
+	if sleep == nil {
+		sleep = func(c context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-c.Done():
+				return c.Err()
+			case <-t.C:
+				return nil
+			}
 		}
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			_ = f.Close() // taken: the next slot
-			continue
-		}
-		return k, func() { _ = f.Close() }, nil // closing the file drops the lock
 	}
-	return 0, nil, fmt.Errorf("%w: every trial user's slot (1..%d) is in use", ErrNoSlot, tu.Slots)
+	var waited time.Duration
+	for {
+		for k := 1; k <= tu.Slots; k++ {
+			f, err := os.OpenFile(filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				return 0, nil, waited, err
+			}
+			if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				_ = f.Close() // taken: the next slot
+				continue
+			}
+			return k, func() { _ = f.Close() }, waited, nil // closing the file drops the lock
+		}
+		if waited >= wait {
+			return 0, nil, waited, fmt.Errorf("%w: every trial user's slot (1..%d) stayed in use for %s", ErrNoSlot, tu.Slots, wait)
+		}
+		if err := sleep(ctx, slotPoll); err != nil {
+			return 0, nil, waited, err
+		}
+		waited += slotPoll
+	}
 }
 
 // trialUserRun_internal is a trial wall run as a trial user (above).
 func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg WallConfig, cmdArgv, env []string, timeout time.Duration) (WallRunResult, error) {
 	tu := w.TrialUsers
-	k, release, err := tu.acquire_internal()
+	k, release, waited, err := tu.acquire_internal(ctx, cmp.Or(cfg.ReserveWait, 5*time.Second))
 	if err != nil {
 		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	defer release()
+	// the wait for a slot comes out of the step's own bound
+	if timeout -= waited; timeout <= 0 {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, fmt.Errorf("%w: the wait for a trial user's slot spent the step's bound", ErrNoSlot))
+	}
 	user := "trial" + strconv.Itoa(k)
 	in, slot, out := filepath.Join(tu.Root, "in", "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "out", "slot"+strconv.Itoa(k))
 	ex := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec())
@@ -201,6 +237,9 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	if j.TrialOutDir != "" {
 		cerr := fmt.Errorf("killing what %s left before its outputs are read (none read): %w", user, killErr)
 		if killErr == nil {
+			cerr = w.roomToCopy_internal(filepath.Dir(j.TrialOutDir))
+		}
+		if killErr == nil && cerr == nil {
 			cerr = w.copyOut_internal(out, j.TrialOutDir, uid, j.TrialOutputs, j.TrialKeep)
 		}
 		if cerr != nil {
@@ -225,6 +264,20 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		return result, err
 	}
 	return result, nil
+}
+
+// roomToCopy_internal: dir's file system has trialMinFreeBytes free for
+// the outputs' copy, else why not (the worker's: the copy is not made, and
+// noted incomplete).
+func (w *OSReserveWall) roomToCopy_internal(dir string) error {
+	free := freeBytes_internal
+	if w.TrialUsers.FreeBytes != nil {
+		free = w.TrialUsers.FreeBytes
+	}
+	if n, err := free(dir); err != nil || n < trialMinFreeBytes {
+		return fmt.Errorf("%d bytes free on %s's file system (%v), under the %d the outputs' copy needs", n, dir, err, trialMinFreeBytes)
+	}
+	return nil
 }
 
 // copyOut_internal reads a trial user's outputs: openat2 beneath the

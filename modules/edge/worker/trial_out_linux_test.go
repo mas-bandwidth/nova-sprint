@@ -125,7 +125,7 @@ func TestCopyTrialOutPathsAndLinks(t *testing.T) {
 	}
 	keep := map[string][]string{"repo": {"go/slot3.go", "go/link.go", "go/secret.go"}}
 	dst := filepath.Join(t.TempDir(), "got")
-	if err := copyTrialOutCapped_internal(out, dst, uid, []string{"repo"}, keep, 10); err != nil {
+	if err := copyTrialOutCapped_internal(out, dst, uid, []string{"repo"}, keep, 10, 1<<20); err != nil {
 		t.Fatalf("PATHS within the cap: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dst, "repo", "go", "slot3.go")); err != nil || string(b) != "package slot\n" {
@@ -145,7 +145,28 @@ func TestCopyTrialOutPathsAndLinks(t *testing.T) {
 			t.Errorf("%s -> %q, want %q", link, got, want)
 		}
 	}
-	if err := copyTrialOutCapped_internal(out, filepath.Join(t.TempDir(), "got"), uid, []string{"repo"}, nil, 10); !errors.Is(err, errTrialOutCap) {
+	if err := copyTrialOutCapped_internal(out, filepath.Join(t.TempDir(), "got"), uid, []string{"repo"}, nil, 10, 1<<20); !errors.Is(err, errTrialOutCap) {
 		t.Fatalf("reversed, no PATHS: %v, want over the cap", err)
+	}
+}
+
+// Fifth review, 9b: the outputs' bytes in all are capped too, the copy
+// over it the tree's (errTrialOutCap). Reversed: within it, copied.
+func TestCopyTrialOutTotalCap(t *testing.T) {
+	t.Parallel()
+	out := t.TempDir()
+	for _, n := range []string{"a.go", "b.go", "c.go"} {
+		if err := os.MkdirAll(filepath.Join(out, "repo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "repo", n), make([]byte, 1000), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := copyTrialOutCapped_internal(out, filepath.Join(t.TempDir(), "got"), os.Getuid(), []string{"repo"}, nil, 100, 2500); !errors.Is(err, errTrialOutCap) {
+		t.Fatalf("3000 bytes under a 2500 cap: %v, want over its cap", err)
+	}
+	if err := copyTrialOutCapped_internal(out, filepath.Join(t.TempDir(), "got"), os.Getuid(), []string{"repo"}, nil, 100, 3000); err != nil {
+		t.Fatalf("3000 bytes within a 3000 cap: %v", err)
 	}
 }
