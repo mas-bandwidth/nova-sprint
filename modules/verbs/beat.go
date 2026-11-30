@@ -42,6 +42,11 @@ func runBeat(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 // beatWrite is the beat's flags as the store's write for the actor's row.
 func beatWrite(in *input) (store.SetRowLoad, *Fail) {
 	w := store.SetRowLoad{Row: in.actor}
+	if !in.has("load1") && !in.has("cores") && !in.has("slots-used") && !in.has("slots-total") {
+		// a friend in its own session (or inside Nexus) has no bench to measure:
+		// its presence is its bus hook, and nothing asks it to beat
+		return w, refuse("beat is a bench's heartbeat, sent by nova-sprint worker each pass with --load1, --cores, --slots-used and --slots-total; a friend row sends none, its bus hook is its presence", "nothing to run; nova-sprint next --as "+in.actor)
+	}
 	load, err := strconv.ParseFloat(in.str("load1"), 64)
 	if err != nil || math.IsNaN(load) || math.IsInf(load, 0) || load < 0 || load > 1e6 {
 		return w, misuse("beat", "--load1 takes the 1-minute load average as a number, 0 or more ("+badNumber(in.str("load1"), err)+")")

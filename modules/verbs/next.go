@@ -112,7 +112,18 @@ func (e *Engine) look(ctx context.Context, v *nextView, epoch int, inventory boo
 	}
 	fillInventory(v, snap)
 	answer(v, snap, func() *Fail { return e.unmet(ctx, snap, v.Role == "coordinator") })
+	heldAnswer(v, row)
 	return nil
+}
+
+// heldAnswer tells a held worker with nothing in hand that it is held: the
+// run deals a held row nothing, so "wait for the bus" would wait for ever.
+// Its hand (cards it still holds) and a coordinator's seat answer first.
+func heldAnswer(v *nextView, row store.Row) {
+	if !row.Held || v.Role == "coordinator" || len(v.Working)+len(v.Ready) > 0 || v.Next != waitNext {
+		return
+	}
+	v.Message = v.Row + " is held (" + orWord(row.Reason, "no reason given") + "): the sprint deals it nothing until the coordinator unholds it, so no deal will reach it"
 }
 
 // unready is next's answer when the store cannot be read: the fleet down,

@@ -57,7 +57,7 @@ func (e *Engine) onBus(ctx context.Context, name string) error {
 func (e *Engine) busSession(ctx context.Context, name string) (string, error) {
 	p, err := e.busHook(ctx, name)
 	if err == nil && p.Session == "" {
-		err = refuse(name+"'s bus hook shows no session id in nova-bus who", "start it again with nova-tools "+cmp.Or(e.ToolPin, "at this build's pin")+" or later: "+busRecipe(name))
+		err = refuse(name+"'s bus hook shows no session id in nova-bus who", "start it again with nova-tools "+cmp.Or(e.ToolPin, "at this build's pin")+" or later: "+e.busRecipe(name))
 	}
 	return p.Session, err
 }
@@ -76,7 +76,7 @@ func (e *Engine) busHook(ctx context.Context, name string) (bus.Presence, error)
 		return p, err
 	}
 	if !present {
-		return p, refuse(name+" is not on the bus", busRecipe(name))
+		return p, refuse(name+" is not on the bus", e.busRecipe(name))
 	}
 	return p, nil
 }
@@ -93,16 +93,31 @@ func (e *Engine) present(ctx context.Context, name string) (bus.Presence, bool, 
 	switch {
 	case err != nil && errors.As(err, &run) && AsRefusal(err) == nil:
 		// nova-bus never ran: that is the cause, named first
-		return bus.Presence{}, false, broken("cannot run nova-bus: "+edge.RedactN(run.Reason, edge.CommandMax), run.Fix+", then "+busRecipe(name))
+		return bus.Presence{}, false, broken("cannot run nova-bus: "+edge.RedactN(run.Reason, edge.CommandMax), run.Fix+", then "+e.busRecipe(name))
 	case err != nil:
-		return bus.Presence{}, false, RefusalOr(err, broken("nova-bus who failed ("+errText(err)+")", busRecipe(name)))
+		return bus.Presence{}, false, RefusalOr(err, broken("nova-bus who failed ("+errText(err)+")", e.busRecipe(name)))
 	}
 	p, ok := who[name]
 	return p, ok, nil
 }
 
-// busRecipe is how a name hooks in to the bus.
-func busRecipe(name string) string {
+// BusOwnerNexus is NOVA_SPRINT_BUS_OWNER's value when the caller's bus hook
+// is kept by a Nexus server (the nexus_sprint tool runs nova-sprint for an AI
+// whose hook nexus-server starts), as nova-config's startup.bus_owner names it.
+const BusOwnerNexus = "nexus-server"
+
+// busRecipe is how a name hooks in to the bus: under its own session's
+// Monitor tool, or, when a Nexus server keeps the hook, by being in that
+// server's bus roster, which the AI itself cannot do.
+func (e *Engine) busRecipe(name string) string {
+	if e.BusOwner == BusOwnerNexus {
+		return "the Nexus server keeps " + name + "'s bus hook and has none running: it hooks only an AI in its bus roster (nova-config friend " + name + " enabled, startup.bus_owner nexus-server with a bus_listener); tell the Nexus operator, never start a second hook yourself"
+	}
+	return busRecipeFor(name)
+}
+
+// busRecipeFor is the Monitor recipe, for text that names no engine.
+func busRecipeFor(name string) string {
 	return "hook in to the bus first: NOVA_BUS_REDIS=<host:port> nova-bus hook --as " + name + " under your session's Monitor tool"
 }
 
