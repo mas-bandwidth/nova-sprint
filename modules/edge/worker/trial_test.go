@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -68,7 +72,8 @@ type refereeWall_internal struct {
 	empty     bool
 	answer    func(rev, request string) string
 	// buildSeconds is the plan's build bound (0: the default); judgeTimeout
-	// times the judge out; bigOutput makes every launch print 40 MiB.
+	// times the judge out; bigOutput plans 130 cases and makes every launch
+	// print its per-case bound of stdout and of stderr.
 	buildSeconds int
 	judgeTimeout bool
 	bigOutput    bool
@@ -81,7 +86,7 @@ type walledCall_internal struct {
 	phase, rev, tag string
 }
 
-func (w *refereeWall_internal) RunWalled(_ context.Context, j Job, argv []string, reads, env []string, _ time.Duration, _ int) (WallRunResult, error) {
+func (w *refereeWall_internal) RunWalled(_ context.Context, j Job, argv []string, reads, env []string, _ time.Duration, maxOutput int) (WallRunResult, error) {
 	w.rmu.Lock()
 	defer w.rmu.Unlock()
 	get := func(name string) string { v, _ := envValue_internal(env, name); return v }
@@ -102,8 +107,16 @@ func (w *refereeWall_internal) RunWalled(_ context.Context, j Job, argv []string
 		plan := RefereePlan{}
 		plan.Build.Argv, plan.Launch.Argv = []string{"go", "build", "-o", "cand", "./cmd/leg"}, []string{"sh", "-c", `exec ./cand < "$NOVA_SPRINT_REQUEST"`}
 		plan.Build.TimeoutSeconds = w.buildSeconds
+		keys := []string{"c1", "c2"}
+		if w.bigOutput { // enough cases at the per-case bound to pass the total
+			keys = nil
+			for i := range 130 {
+				keys = append(keys, "c"+strconv.Itoa(i+1))
+			}
+			plan.CaseTimeoutSeconds = 1
+		}
 		if !w.empty {
-			for _, k := range []string{"c1", "c2"} {
+			for _, k := range keys {
 				plan.Cases = append(plan.Cases, struct {
 					ID      string `json:"id"`
 					Request string `json:"request"`
@@ -162,8 +175,8 @@ func (w *refereeWall_internal) RunWalled(_ context.Context, j Job, argv []string
 			resp = w.answer(string(rev), key)
 		}
 		w.calls = append(w.calls, c)
-		if w.bigOutput {
-			return WallRunResult{Stdout: []byte(resp), Stderr: make([]byte, 40<<20)}, nil
+		if w.bigOutput { // a response at the stream's per-case bound, as the wall's cap leaves it
+			return WallRunResult{Stdout: make([]byte, maxOutput), Stderr: make([]byte, maxOutput)}, nil
 		}
 		return WallRunResult{Stdout: []byte(resp)}, nil
 	}
@@ -541,8 +554,13 @@ func TestTrialWallRunsUnderTheReaper(t *testing.T) {
 	if _, err := w.RunTest(context.Background(), j, "make test", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if got := fx.cmds[0]; got.Argv[1] != ReapArg || got.MaxBytes != 4096 || !slices.Contains(got.Argv, "--net-deny") || slices.Contains(got.Argv, "--net-allow") {
-		t.Fatalf("a walled trial run: %q (max %d), want the reaper first, the bound, the network denied", got.Argv, got.MaxBytes)
+	got := fx.cmds[0]
+	r := slices.Index(got.Argv, ReapArg)
+	if r < 2 || got.Argv[r-2] != "--" || got.Argv[r+1] != "--bound" || got.Argv[r+2] != "1m0s" || got.MaxBytes != 4096 || !slices.Contains(got.Argv, "--net-deny") || slices.Contains(got.Argv, "--net-allow") {
+		t.Fatalf("a walled trial run: %q (max %d), want the reaper inside the slot with the command's bound, the network denied", got.Argv, got.MaxBytes)
+	}
+	if got.Timeout != 5*time.Second+time.Minute+reapBoundGrace {
+		t.Fatalf("edge's backstop %s: want the slot wait, the bound and the grace", got.Timeout)
 	}
 	if slices.Contains(fx.cmds[1].Argv, ReapArg) {
 		t.Fatalf("reversed: an ordinary gate runs under the reaper: %q", fx.cmds[1].Argv)
@@ -710,10 +728,11 @@ func TestTrialWallReadsNoCloneOrMirror(t *testing.T) {
 type trialExec_internal struct {
 	mu         sync.Mutex
 	cmds       []edge.Cmd
-	oldSandbox bool // its nova-sandbox has no roots verb
-	sharedShm  bool // it reports shm=host
-	noShmLine  bool // it reports no shm= line
-	privateShm bool // it reports shm=private, which no nova-sandbox does
+	res        edge.Result // every wall command's answer
+	oldSandbox bool        // its nova-sandbox has no roots verb
+	sharedShm  bool        // it reports shm=host
+	noShmLine  bool        // it reports no shm= line
+	privateShm bool        // it reports shm=private, which no nova-sandbox does
 	probes     int
 }
 
@@ -735,7 +754,7 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 		return edge.Result{Stdout: minimalRootsOutput_internal}, nil
 	}
 	e.cmds = append(e.cmds, c)
-	return edge.Result{}, nil
+	return e.res, nil
 }
 
 // The agent's wall never reads the referee's directory: the harness's
@@ -1325,5 +1344,194 @@ func TestTrialProbeBeforeTheAttempt(t *testing.T) {
 	rec := JobRecord{Consumer: id, Kind: "work", Isolation: IsolationTrial}
 	if err := r.stageStep_internal(context.Background(), &job, &rec); err == nil || rec.Outcome.Result != "fault" || !strings.HasPrefix(rec.Outcome.Reason, card.MissingRoute+" zig-0.17.1") {
 		t.Fatalf("stage with the toolchain missing: %v %+v, want a route fault naming it", err, rec.Outcome)
+	}
+}
+
+// trialProxy_internal is a key proxy whose upstream answers status with
+// body, of content type ctype.
+func trialProxy_internal(status int, ctype, body string) *KeyProxy {
+	return &KeyProxy{
+		Routes: map[string]ProxyRoute{"deepseek": {Name: "deepseek", UpstreamURL: "https://api.deepseek.com", AllowedHosts: []string{"api.deepseek.com"}, Key: func() (string, error) { return "sk-1", nil }}},
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			h := make(http.Header)
+			h.Set("Content-Type", ctype)
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: h}, nil
+		}),
+	}
+}
+
+// trialRequest_internal is a request through the proxy's deepseek route
+// with the placeholder key naming ident.
+func trialRequest_internal(method, path, ident string) *http.Request {
+	r := httptest.NewRequest(method, "http://127.0.0.1:1/deepseek"+path, strings.NewReader(`{}`))
+	r.Header.Set("Authorization", "Bearer "+ProxyKey(ident))
+	return r
+}
+
+// Proxy, review finding 2: a trial's provider status is bound to its
+// run's token. A request naming the consumer without the token, or another
+// consumer's token, records nothing for it; a trial reaches only the
+// inference endpoints by POST (files, batches, models: 403, nothing
+// recorded); a provider's error mid-stream and a missing key are recorded.
+// Reversed: the bound token's own 503 is recorded.
+func TestTrialProxyBindsStatusToTheWall(t *testing.T) {
+	t.Parallel()
+	p := trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
+	p.Bind("c1", "c1.secret")
+	for name, req := range map[string]*http.Request{
+		"typed consumer": trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1"),
+		"forged token":   trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1.guess"),
+		"files api":      trialRequest_internal(http.MethodPost, "/v1/files", "c1.secret"),
+		"batches":        trialRequest_internal(http.MethodPost, "/v1/messages/batches", "c1.secret"),
+		"models by GET":  trialRequest_internal(http.MethodGet, "/v1/models", "c1.secret"),
+		"chat by GET":    trialRequest_internal(http.MethodGet, "/v1/chat/completions", "c1.secret"),
+		"traversal":      trialRequest_internal(http.MethodPost, "/v1/messages/../files", "c1.secret"),
+		"target host hint": func() *http.Request {
+			r := trialRequest_internal(http.MethodPost, "/v1/files", "c1.secret")
+			r.Header.Set("X-Target-Host", "api.deepseek.com:1")
+			return r
+		}(),
+	} {
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: code %d, want 403", name, rec.Code)
+		}
+		if got := p.ConsumeStatus("c1"); got != 0 {
+			t.Errorf("%s recorded %d for c1", name, got)
+		}
+	}
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1.secret"))
+	if got := p.ConsumeStatus("c1"); got != http.StatusServiceUnavailable {
+		t.Fatalf("reversed: the bound token's own 503 recorded %d", got)
+	}
+	sse := trialProxy_internal(http.StatusOK, "text/event-stream", "event: message_start\ndata: {}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n")
+	sse.Bind("c2", "c2.secret")
+	sse.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/messages", "c2.secret"))
+	if got := sse.ConsumeStatus("c2"); got != http.StatusServiceUnavailable {
+		t.Fatalf("an overloaded_error mid-stream recorded %d, want 503", got)
+	}
+	nokey := trialProxy_internal(http.StatusOK, "application/json", `{}`)
+	route := nokey.Routes["deepseek"]
+	route.Key = func() (string, error) { return "", nil }
+	nokey.Routes["deepseek"] = route
+	nokey.Bind("c3", "c3.secret")
+	nokey.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c3.secret"))
+	if got := nokey.ConsumeStatus("c3"); got != http.StatusServiceUnavailable {
+		t.Fatalf("a missing key recorded %d, want 503 (the worker's evidence)", got)
+	}
+}
+
+// Resume, finding 6: a trial's harness bound is computed from the record's
+// DeadlineAt less the referee's reserve and the push, never from the
+// resume's now with the receipt's whole deadline.
+func TestTrialResumeKeepsTheReserve(t *testing.T) {
+	t.Parallel()
+	w := &boundWall_internal{}
+	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
+	info := TakeInfo{Consumer: id, Kind: "work", Isolation: IsolationTrial, Referee: "./dispatch", Deadline: 7200, BaseSHA: testPriorSHA}
+	job, rec := buildJob_internal(NextResponse{}, info, filepath.Join(r.RootDir, "jobs", id), "", time.Unix(1000, 0))
+	if rec.TrialReserve != int64(TrialRefereeBudget/time.Second) || rec.DeadlineAt != 1000+7200 {
+		t.Fatalf("record reserve %d deadline %d", rec.TrialReserve, rec.DeadlineAt)
+	}
+	// the worker restarts at 1600 (the clock): the receipt's whole deadline
+	// would give the harness 7200 s less the reserve again
+	job, _ = buildJob_internal(NextResponse{}, info, job.JobDir, "", time.Unix(1600, 0))
+	if _, err := r.runStep_internal(context.Background(), job, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Duration(1000+7200-1600)*time.Second - TrialRefereeBudget - r.Timeouts.Push; w.timeout != want {
+		t.Fatalf("harness bound %s after a resume, want %s (DeadlineAt less the reserve and the push)", w.timeout, want)
+	}
+}
+
+// boundWall_internal records the harness's bound and runs nothing.
+type boundWall_internal struct {
+	cr2Wall
+	timeout time.Duration
+}
+
+func (w *boundWall_internal) RunHarness(_ context.Context, _ Job, _, _ []string, timeout time.Duration) (WallRunResult, error) {
+	w.timeout = timeout
+	return WallRunResult{}, nil
+}
+
+// Hard bounds, finding 4: a 60 s case's wall carries the reaper inside the
+// slot with --bound 1m0s, so it is killed 60 s after it starts, the slot
+// wait apart; the reaper's own exit at its bound is the wall's timeout.
+func TestTrialCaseKilledAtItsBound(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fx := &trialExec_internal{}
+	w := linuxHost_internal(&OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReserveWait: 5 * time.Second}})
+	if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"./cand"}, nil, nil, 60*time.Second, 0); err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Join(fx.cmds[0].Argv, " ")
+	if !strings.Contains(argv, "--wait 5s --why c1 -- /usr/local/bin/nova-sprint "+ReapArg+" --bound 1m0s -- ") {
+		t.Fatalf("argv %s: want the 60 s bound inside the slot", argv)
+	}
+	fx.res = edge.Result{ExitCode: reapBoundExit, Stderr: reapBoundMarker + " (1m0s)\n"}
+	_, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"./cand"}, nil, nil, 60*time.Second, 0)
+	var own *WallTimeoutError
+	if !errors.As(err, &own) {
+		t.Fatalf("the reaper's bound: %v, want the wall's timeout", err)
+	}
+}
+
+// Findings 5 and 9: a trial's head is collected, never pushed; and a
+// configuration error is a route fault the first time, never a plain one.
+func TestTrialNoPushAndConfigFaults(t *testing.T) {
+	t.Parallel()
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	jobDir := filepath.Join(r.RootDir, "jobs", id)
+	if err := os.MkdirAll(filepath.Join(jobDir, "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(r.RootDir, RemotesDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := JobRecord{Consumer: id, Kind: "work", Repo: "o/r", Forge: "github", Branch: "sprint/s1/p1", BaseSHA: testPriorSHA, Isolation: IsolationTrial}
+	if err := os.WriteFile(filepath.Join(r.RootDir, RemotesDir, id), []byte(recordRemote_internal(rec)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := r.harvestWorkHead_internal(context.Background(), Job{Consumer: id, Kind: "work", JobDir: jobDir, BaseSHA: testPriorSHA, Trial: true}, &rec, Outcome{Result: "ok"})
+	if g := r.Git.(*trialGit_internal); out.Result != "ok" || out.Head != testCommitSHA || len(g.pushLog) != 0 || rec.PushedHead != "" {
+		t.Fatalf("a trial's head: %+v, %d pushes, pushed %q: want ok at the collected head and no push", out, len(g.pushLog), rec.PushedHead)
+	}
+	got := trialHarnessOutcome_internal(Job{Trial: true}, Outcome{}, &TrialConfigError{Why: "harness codex reaches its provider with its own login"})
+	if got.Result != "fault" || !strings.HasPrefix(got.Reason, card.MissingRoute+" trial-config ") {
+		t.Fatalf("an open-network harness: %+v, want a route fault", got)
+	}
+	w := newRefereeWall_internal()
+	w.buildSeconds = int(TrialRefereeBudget / time.Second)
+	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
+	if got := trialStep_internal(t, r, id, nil, true); !strings.HasPrefix(got.Outcome.Reason, card.MissingRoute+" trial-config ") {
+		t.Fatalf("a referee plan over its budget: %+v, want a route fault", got.Outcome)
+	}
+}
+
+// Finding 7: a trial's stream gates run at its pinned base at staging, the
+// verdict kept per base, and the test step reads it, never running the base
+// again (the candidate cannot starve it).
+func TestTrialBaseGatesAtStaging(t *testing.T) {
+	t.Parallel()
+	w := newRefereeWall_internal()
+	w.res = map[string]WallRunResult{"head make lint": {ExitCode: 2, Output: []byte("lint red")}}
+	r, id := trialRunner_internal(t, w, Referee{})
+	j := Job{Consumer: id, Repo: "o/r", BaseSHA: testPriorSHA, StreamGates: []string{"make lint"}, Trial: true}
+	got, err := r.trialBaseGates_internal(context.Background(), j)
+	if err != nil || got["make lint"] != true {
+		t.Fatalf("base verdicts %v %v: want make lint red at the base", got, err)
+	}
+	runs := len(w.ran())
+	if again, err := r.trialBaseGates_internal(context.Background(), j); err != nil || !again["make lint"] || len(w.ran()) != runs {
+		t.Fatalf("a second card on the same base ran the gate again: %v %v", again, err)
+	}
+	rec := JobRecord{Consumer: id, Repo: "o/r", BaseSHA: testPriorSHA, Isolation: IsolationTrial, BaseGates: got}
+	base, out, why := r.baseGateRed_internal(context.Background(), Job{Trial: true}, rec, []string{"make lint"})
+	if base != testPriorSHA || !out["make lint"] || why != "" || len(w.ran()) != runs {
+		t.Fatalf("the test step's base verdict: %s %v %q, %d runs (want %d)", base, out, why, len(w.ran()), runs)
 	}
 }

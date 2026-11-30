@@ -16,13 +16,11 @@
 #   BaseRed.tla with BaseRed.cfg (the base-red judgement) must pass;
 #     its witnesses BaseRedNoPush, BaseRedQuietSwallows and reach checks BaseRedNever{Opens,Replaced}
 #     must be violated
-#   TrialIsolation.tla with TrialIsolation.cfg (a trial: survivors of the
-#     attempt, the collect after the move, the two-tier referee and its
-#     nonce) must pass; its witnesses TrialIsolation{Early,Leak,Excused,
-#     NoNonce,MissingPasses,InPlace,CandidateInDriver,SamePath,SharedShm,
-#     FaultRetries,AgentFault,GateFault,BaseNoTime,NoSignalScope,PtraceOpen}
-#     and reach check
-#     TrialIsolationNeverOk must be violated
+#   TrialIsolation.tla with TrialIsolation.cfg (a trial: survivors, the
+#     collect after the move, the two-tier referee and its nonce, counted
+#     and capped bench-only faults) must pass; its witnesses, one cfg on it
+#     per design switch (TrialIsolation<Switch>.cfg), and reach checks
+#     TrialIsolationNever{Ok,Held} must be violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
 #     reach check AnsweredQuietNeverReopens must be violated
@@ -280,9 +278,7 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          SetupRunFreshRunning \
          HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
-         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus \
-         TrialIsolationEarly TrialIsolationLeak TrialIsolationExcused TrialIsolationNoNonce \
-         TrialIsolationMissingPasses TrialIsolationInPlace TrialIsolationCandidateInDriver; do
+         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
 done
 
@@ -309,13 +305,15 @@ done
 for m in NeverOpens NeverReplaced; do
     run "reach-BaseRed$m" violate . "BaseRed$m.cfg" BaseRed.tla 1
 done
-run reach-TrialIsolationNeverOk violate . TrialIsolationNeverOk.cfg TrialIsolation.tla 1
-# TrialIsolation's witnesses that are cfgs on it: one path for every
-# attempt, one /dev/shm for every wall, no signal scoping, ptrace open
-# (NoCrossAttempt); a broken tree a fault (BrokenIsFail); the attempt's
-# own fault or its gate's words a fault (FaultIsBench); a base run with no
-# time passing (GreenNeedsBaseRed).
-for m in SamePath SharedShm FaultRetries AgentFault GateFault BaseNoTime NoSignalScope PtraceOpen; do
+# TrialIsolation's reach checks and witnesses: each a cfg on the one model,
+# a design switch turned on (the module's header names each one's invariant).
+for m in NeverOk NeverHeld; do
+    run "reach-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
+done
+for m in RefereeEarly LeakReason ExcuseAtBase NoNonceCheck SkipMissingReferee CollectInPlace \
+         CandidateInDriver SamePath SharedShm SkipLandlockCheck SkipYamaCheck FaultOnBroke \
+         AgentFaultHonored GateTextFault BaseNoTimePasses ProxyUnbound RelaunchOnFault \
+         BoundsShared ResumeFromNow PushHeads NoFaultCap; do
     run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1

@@ -324,9 +324,9 @@ func trialHarnessDirsRefusal_internal(cfg WallConfig, j Job, dirs []string) erro
 func trialWallRefusal_internal(cfg WallConfig, j Job) error {
 	switch {
 	case j.Needs.NetOpen:
-		return fmt.Errorf("trial refused: harness %s reaches its provider with its own login and an open network; a trial attempt reaches only the key proxy: run opencode, or claude through the proxy", cmp.Or(j.HarnessName, "?"))
+		return &TrialConfigError{Why: fmt.Sprintf("trial refused: harness %s reaches its provider with its own login and an open network; a trial attempt reaches only the key proxy: run opencode, or claude through the proxy", cmp.Or(j.HarnessName, "?"))}
 	case !j.Needs.Proxy || j.ProxyAddr == "":
-		return errors.New("trial refused: the harness does not reach its model through the worker's key proxy, the one address a trial attempt's wall opens")
+		return &TrialConfigError{Why: "trial refused: the harness does not reach its model through the worker's key proxy, the one address a trial attempt's wall opens"}
 	}
 	jobDir := resolvePath_internal(j.JobDir)
 	for _, w := range slices.Concat(cfg.WritePaths, j.Needs.Writes) {

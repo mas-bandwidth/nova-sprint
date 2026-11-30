@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // ReapArg is the hidden argument of nova-sprint that runs ReapMain: the
@@ -17,6 +19,17 @@ import (
 // command on Linux (OSReserveWall.Reaper), so what the wall leaves running
 // is ended with it, wherever it went (setsid, a cleared environment, cwd /).
 const ReapArg = "--internal-reap"
+
+// The reaper's bound (--bound D): its command is killed, with every
+// descendant, D after it starts; the reaper then says so on stderr and
+// exits reapBoundExit.
+const (
+	reapBoundMarker = "nova-sprint reaper: the command's bound ran out"
+	reapBoundExit   = 124
+	// reapBoundGrace is how far past a reaped command's bound the worker's
+	// own edge bound waits for the reaper (its slot wait apart).
+	reapBoundGrace = 30 * time.Second
+)
 
 // ReapMain runs argv (after a leading "--") as a child and returns its
 // exit (128 + the signal for one a signal ended). On Linux the reaper is a
@@ -28,6 +41,15 @@ const ReapArg = "--internal-reap"
 // (jobtree.go) and the move of the attempt's tree out of its wall's reach
 // (moveTrialTree_internal). ctx ending (the worker's stop) signals argv.
 func ReapMain(ctx context.Context, args []string) int {
+	var bound time.Duration
+	if len(args) >= 2 && args[0] == "--bound" {
+		d, err := time.ParseDuration(args[1])
+		if err != nil || d <= 0 {
+			fmt.Fprintf(os.Stderr, "nova-sprint %s: --bound takes a positive duration, not %s (%v)\n", ReapArg, args[1], err)
+			return 2
+		}
+		bound, args = d, args[2:]
+	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -46,8 +68,18 @@ func ReapMain(ctx context.Context, args []string) int {
 		return 127
 	}
 	done := make(chan struct{})
+	var expire <-chan time.Time
+	if bound > 0 {
+		t := time.NewTimer(bound)
+		defer t.Stop()
+		expire = t.C
+	}
+	var boundRan atomic.Bool
 	go func() {
 		select {
+		case <-expire:
+			boundRan.Store(true)
+			killDescendants_internal(cmd.Process)
 		case <-ctx.Done():
 			// the worker's timeout or stop (SIGTERM to the group, the
 			// reaper's own caught by its context): every descendant is
@@ -62,6 +94,9 @@ func ReapMain(ctx context.Context, args []string) int {
 	reapOrphans_internal()
 	var xe *exec.ExitError
 	switch {
+	case boundRan.Load():
+		fmt.Fprintf(os.Stderr, "%s (%s)\n", reapBoundMarker, bound)
+		return reapBoundExit
 	case ctx.Err() != nil:
 		return 128 + int(syscall.SIGTERM)
 	case err == nil:

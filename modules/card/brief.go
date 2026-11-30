@@ -66,3 +66,19 @@ func Tags(brief string) (tags [][2]string, ok bool) {
 	}
 	return tags, true
 }
+
+// BaseField is the brief's metadata line that pins a trial card's base
+// (CARD-CONTRACT "Trial isolation"): `BASE: <40-hex commit>`, the exact
+// commit every attempt of it starts from, never the stream's head.
+const BaseField = "BASE"
+
+var pinnedBase_internal = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// PinnedBase is brief's BASE commit, "" when it names none or not one
+// full lowercase sha, or names more than one.
+func PinnedBase(brief string) string {
+	if v := BriefField(brief, BaseField); len(v) == 1 && pinnedBase_internal.MatchString(v[0]) {
+		return v[0]
+	}
+	return ""
+}

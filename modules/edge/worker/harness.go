@@ -260,7 +260,7 @@ func (h *ClaudeHarness) Command(j Job) ([]string, []string) {
 		cfgDir := cmp.Or(h.ConfigDir, filepath.Join(j.JobDir, "home", ".claude"))
 		env = append(env,
 			"ANTHROPIC_BASE_URL="+ProxyRouteURL(j.ProxyAddr, provider),
-			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(j.Consumer),
+			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(proxyIdent_internal(j)),
 			"ANTHROPIC_MODEL="+id,
 			"ANTHROPIC_SMALL_FAST_MODEL="+id,
 			"CLAUDE_CONFIG_DIR="+cfgDir,
@@ -315,7 +315,7 @@ func (h *CodexHarness) Command(j Job) ([]string, []string) {
 func (h *OpenCodeHarness) Command(j Job) ([]string, []string) {
 	argv := append(append([]string{"opencode", "run"}, modelFlag_internal(j, "")...), buildPrompt_internal(j))
 	env := baseWallEnv_internal(j)
-	if cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
+	if cfg := OpenCodeConfig(j.ProxyAddr, proxyIdent_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
 		env = append(env, "OPENCODE_CONFIG_CONTENT="+cfg)
 	}
 	return argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr)
@@ -419,7 +419,7 @@ func openCodeConfigRefusal_internal(v string) error {
 // OpenCodeConfig and the wall's check is never a bare "not in the
 // harness's model list".
 func (h *OpenCodeHarness) WallRefusal(j Job) error {
-	cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model))
+	cfg := OpenCodeConfig(j.ProxyAddr, proxyIdent_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model))
 	if j.ProxyAddr == "" || cfg == "" {
 		return nil
 	}
@@ -663,6 +663,10 @@ type WallConfig struct {
 	// reports them (trialSandbox_internal), set on a trial wall's config:
 	// a closed directory under one is refused.
 	MinimalRoots []string
+	// Inner is put between nova-reserve and nova-sandbox: a trial's reaper
+	// with the command's bound (ReapMain --bound), so the bound runs from
+	// the command's start once a slot is held, never from the wait.
+	Inner []string
 	// OutputMax caps a wall command's output (edge.Cmd.MaxBytes; 0: edge's
 	// default), the candidate runs' response bound.
 	OutputMax int
@@ -706,7 +710,8 @@ func BuildWallArgv(cfg WallConfig, j Job, env, harnessArgv []string) []string {
 	if j.SlotWeight > 0 {
 		argv = append(argv, "--slots", strconv.Itoa(j.SlotWeight))
 	}
-	argv = append(argv, "--wait", cmp.Or(cfg.ReserveWait, 5*time.Second).String(), "--why", cmp.Or(j.Consumer, "probe"), "--", cmp.Or(cfg.SandboxBin, "nova-sandbox"))
+	argv = append(argv, "--wait", cmp.Or(cfg.ReserveWait, 5*time.Second).String(), "--why", cmp.Or(j.Consumer, "probe"), "--")
+	argv = append(append(argv, cfg.Inner...), cmp.Or(cfg.SandboxBin, "nova-sandbox"))
 	argv = append(argv, sandboxFlags_internal(cfg, j, env)...)
 	return append(append(argv, "--"), harnessArgv...)
 }

@@ -463,6 +463,16 @@ func (m *mover) finished(e Finished) *Refusal {
 	if r != nil {
 		return r
 	}
+	if m.s.Trial && m.s.Name == m.p.Stream {
+		// a trial's ok is measured, not reviewed: its head was never pushed
+		m.state(m.p.ID, Done)
+		m.head(m.p.ID, m.p.Head, c.Head)
+		if c.Holder != m.p.Author {
+			m.write(store.SetCardAuthor{Card: m.p.ID, Author: c.Holder})
+		}
+		m.clearRed()
+		return nil
+	}
 	if r := m.raiseReview(); r != nil {
 		return r
 	}

@@ -55,6 +55,10 @@ type Row struct {
 type Stream struct {
 	Name string
 	Held bool
+	// Trial: a trial stream's (store.StreamTrial): a work consumer's ok
+	// ends the producer done, measured, with no review and no landing (its
+	// head is never pushed for a reader to fetch).
+	Trial bool
 }
 
 // Plan is what a legal move writes: layer 1's conditions and writes, applied
@@ -211,7 +215,9 @@ func RowFromStore(r store.Row, width int, tiers []string) Row {
 }
 
 // StreamFromStore is a store stream as the machine reads it.
-func StreamFromStore(s store.Stream) Stream { return Stream{Name: s.Name, Held: s.Held} }
+func StreamFromStore(s store.Stream) Stream {
+	return Stream{Name: s.Name, Held: s.Held, Trial: s.Isolation == store.StreamTrial}
+}
 
 // Stream events. HoldStream holds the stream and parks, in the same op,
 // the ready producers named (the caller passes every ready producer of the

@@ -42,6 +42,10 @@ type (
 		mu         sync.Mutex
 		tick       int                        // numbers each request sent and each status recorded, in the order they happen
 		lastStatus map[string]status_internal // per job (ProxyKey's consumer)
+		// bound are the trial consumers' idents (Bind): a request for one
+		// that does not carry its ident records nothing, and is held to
+		// the inference endpoints (trialPathAllowed_internal).
+		bound map[string]string
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -98,20 +102,86 @@ func (p *KeyProxy) answered_internal(job string, sent int) {
 	}
 }
 
-// jobOf_internal is the job a request's placeholder key names ("" for the
-// bare placeholder), sent as a Bearer token or, by an Anthropic client, in
-// x-api-key.
-func jobOf_internal(r *http.Request) string {
-	if job, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ProxyKey("")); ok {
-		return job
+// identOf_internal is the ident a request's placeholder key names ("" for
+// the bare placeholder), sent as a Bearer token or, by an Anthropic client,
+// in x-api-key.
+func identOf_internal(r *http.Request) string {
+	if id, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ProxyKey("")); ok {
+		return id
 	}
-	job, _ := strings.CutPrefix(r.Header.Get("X-Api-Key"), ProxyKey(""))
-	return job
+	id, _ := strings.CutPrefix(r.Header.Get("X-Api-Key"), ProxyKey(""))
+	return id
+}
+
+// Bind ties trial consumer job to ident (its run's ProxyToken): from now
+// only a request carrying ident records a status for job, and requests for
+// job are held to the inference endpoints. Unbind ends it.
+func (p *KeyProxy) Bind(job, ident string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bound == nil {
+		p.bound = map[string]string{}
+	}
+	p.bound[job] = ident
+}
+
+// Unbind ends job's binding (Bind).
+func (p *KeyProxy) Unbind(job string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.bound, job)
+}
+
+// jobOf_internal is the job a request records its status for, and whether
+// that job is a bound trial's: the ident's consumer (before a "."), "" for
+// one that names a bound consumer without its ident (a request naming
+// another job records nothing for it).
+func (p *KeyProxy) jobOf_internal(r *http.Request) (string, bool) {
+	ident := identOf_internal(r)
+	job, _, _ := strings.Cut(ident, ".")
+	if p == nil {
+		return job, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	want, bound := p.bound[job]
+	switch {
+	case bound && want == ident:
+		return job, true
+	case bound:
+		return "", true // a forged or stale ident: nothing recorded, the trial's limits held
+	}
+	return ident, false
+}
+
+// trialEndpoints_internal are the provider endpoints a trial's harness
+// calls (opencode's openai-compatible chat, Anthropic's messages and their
+// token count): nothing else, no file, batch or other storage or management
+// API, reaches a provider from a trial.
+var trialEndpoints_internal = []string{"/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"}
+
+// trialPathAllowed_internal: a trial's request is a POST to an inference
+// endpoint.
+func trialPathAllowed_internal(r *http.Request) bool {
+	return r.Method == http.MethodPost && slices.Contains(trialEndpoints_internal, r.URL.Path)
 }
 func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := p.resolveRoute_internal(r)
 	if !ok {
 		http.Error(w, "proxy refused: no route for this request: the harness's base URL is /<provider>/v1 for a --providers route", http.StatusBadGateway)
+		return
+	}
+	job, trial := p.jobOf_internal(r)
+	if trial && (job == "" || !trialPathAllowed_internal(r)) {
+		// a trial reaches only the inference endpoints, with its own ident;
+		// the refusal records no status, so no request can make a fault
+		http.Error(w, "proxy refused: a trial's harness reaches only "+strings.Join(trialEndpoints_internal, ", ")+" by POST, with its own key", http.StatusForbidden)
 		return
 	}
 	u, targetHost, err := resolveTargetURL_internal(route, r)
@@ -136,10 +206,11 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if route.Key != nil {
 			cause = "the key source returned an empty key"
 		}
+		p.RecordStatus(job, http.StatusServiceUnavailable) // the worker's own evidence: its key is missing
 		http.Error(w, fmt.Sprintf("proxy refused: missing API key for route %s: %s", route.Name, edge.RedactN(cause, edge.FailureMax)), http.StatusServiceUnavailable)
 		return
 	}
-	p.forward_internal(w, r, u, route.API, key)
+	p.forward_internal(w, r, u, route.API, key, job)
 }
 
 // resolveRoute_internal is the request's route: the first path segment when
@@ -350,14 +421,7 @@ func resolveTargetURL_internal(route ProxyRoute, r *http.Request) (*url.URL, str
 	if base.Scheme == "" || base.Host == "" {
 		return nil, "", fmt.Errorf("proxy refused: invalid upstream URL %q for route %s: no scheme or host", edge.Redact(route.UpstreamURL), route.Name)
 	}
-	targetHost := base.Hostname()
-	if override := strings.TrimSpace(r.Header.Get("X-Target-Host")); override != "" {
-		targetHost = strings.ToLower(override)
-		if h, _, err := net.SplitHostPort(targetHost); err == nil {
-			targetHost = h
-		}
-		base.Host = override
-	}
+	targetHost := base.Hostname() // the route's upstream, never a header's: a request cannot name another host
 	joined := *base
 	reqPath := r.URL.Path
 	if !strings.HasPrefix(reqPath, "/") {
@@ -379,7 +443,7 @@ func hostAllowed_internal(host string, allowed []string) bool {
 	}
 	return false
 }
-func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, api, apiKey string) {
+func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, api, apiKey, job string) {
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
 		http.Error(w, "proxy refused: invalid request: "+err.Error(), http.StatusBadRequest)
@@ -406,19 +470,22 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	if err != nil {
 		// a harness that hung up before the answer is no provider failure
 		if r.Context().Err() == nil {
-			p.RecordStatus(jobOf_internal(r), http.StatusBadGateway)
+			p.RecordStatus(job, http.StatusBadGateway)
 		}
 		http.Error(w, "proxy upstream fault: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		p.RecordStatus(jobOf_internal(r), resp.StatusCode)
+		p.RecordStatus(job, resp.StatusCode)
 	} else {
-		p.answered_internal(jobOf_internal(r), sent)
+		p.answered_internal(job, sent)
 	}
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
+	sse := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
+	var tail []byte // the stream's last bytes, so an error event split across reads is seen
+	sseErr := false
 	buf, left := make([]byte, 32<<10), maxBody_internal
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -427,6 +494,15 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 			n = left
 		}
 		left -= n
+		if sse && n > 0 && !sseErr {
+			// a provider's error mid-stream (overloaded_error, api_error) is
+			// its status, as a status line would have been
+			tail = append(tail[max(0, len(tail)-64):], buf[:n]...)
+			if sseErrorEvent_internal(tail) {
+				sseErr = true
+				p.RecordStatus(job, http.StatusServiceUnavailable)
+			}
+		}
 		if n > 0 {
 			if _, err := w.Write(buf[:n]); err != nil {
 				reportTo(nil, "key proxy: the harness stopped reading its response", err)
@@ -455,7 +531,7 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 			// gets a broken connection, never a short body that ends cleanly.
 			reportTo(nil, "key proxy: response body cut short", readErr)
 			if r.Context().Err() == nil {
-				p.RecordStatus(jobOf_internal(r), http.StatusBadGateway)
+				p.RecordStatus(job, http.StatusBadGateway)
 			}
 			panic(http.ErrAbortHandler)
 		}
@@ -506,4 +582,11 @@ func (p *KeyProxy) ListenLoopback(addr string) (*http.Server, string, error) {
 		}
 	}()
 	return srv, ln.Addr().String(), nil
+}
+
+// sseErrorEvent_internal: b holds a server-sent error event (event: error,
+// or an event whose data is "type":"error").
+func sseErrorEvent_internal(b []byte) bool {
+	s := string(b)
+	return strings.Contains(s, "event: error") || strings.Contains(s, `"type":"error"`) || strings.Contains(s, `"type": "error"`)
 }

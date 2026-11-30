@@ -85,6 +85,8 @@ func lintAt(id string, line int, field string) error {
 		rule = "must contain a valid DONE-WHEN section (one command: a program and its arguments, no shell syntax outside quotes)"
 	case card.RouteField:
 		rule = "must contain a valid " + card.RouteField + " section (one route name per line, 1 to 128 of a-z A-Z 0-9 . _ -)"
+	case card.BaseField:
+		rule = "must contain a valid " + card.BaseField + " section (one full lowercase 40-hex commit sha)"
 	case card.TagsField:
 		rule = "must contain a valid " + card.TagsField + " section (key=value pairs split by spaces or commas, each key once: a key starts with a letter and holds letters, digits and _; a value is 1 to 128 of a-z A-Z 0-9 . _ -)"
 	}
@@ -101,7 +103,7 @@ func (p *briefParts) line(line string) string {
 	switch strings.ToUpper(key) {
 	case "DEPENDS-ON", "DEPENDENCIES", "NEED":
 		return "NEEDS"
-	case "PATHS", "NEEDS", "AFTER", "PRIORITY", "TEST", "DONE-WHEN", card.RouteField, card.TagsField:
+	case "PATHS", "NEEDS", "AFTER", "PRIORITY", "TEST", "DONE-WHEN", card.RouteField, card.TagsField, card.BaseField:
 		if key != strings.ToUpper(key) || value == "" || (p.seen[key] && !repeatable[key]) {
 			return strings.ToUpper(key)
 		}
@@ -146,6 +148,10 @@ func (p *briefParts) field(key, value string) string {
 	case card.TagsField:
 		if _, ok := card.Tags("tier: x\n" + key + ": " + value); !ok {
 			return card.TagsField
+		}
+	case card.BaseField:
+		if card.PinnedBase("tier: x\n"+key+": "+value) == "" {
+			return card.BaseField
 		}
 	}
 	return ""

@@ -135,6 +135,9 @@ func refereeEnv_internal(rec JobRecord, brief string, paths []string, head strin
 type refereeVerdict struct {
 	green bool
 	fault string
+	// config: the fault is the referee's configuration's (a plan over its
+	// budget), a route fault the first time (trialConfigReason_internal)
+	config bool
 }
 
 // refereeRun_internal is the referee protocol at rev (above).
@@ -189,7 +192,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	buildTimeout := time.Duration(limit_internal(p.Build.TimeoutSeconds, refereeDefBuildSeconds, int(TrialRefereeBudget/time.Second))) * time.Second
 	caseTimeout := time.Duration(limit_internal(p.CaseTimeoutSeconds, refereeDefCaseSeconds, refereeCapCaseSeconds)) * time.Second
 	if need := buildTimeout + time.Duration(len(p.Cases))*caseTimeout + refereeJudgeReserve; need > remaining() {
-		return refereeVerdict{fault: fmt.Sprintf("the referee's plan needs %s at its bounds (build, %d cases, the judge), more than the %s left of its budget", need, len(p.Cases), remaining().Round(time.Second))}
+		return refereeVerdict{fault: fmt.Sprintf("the referee's plan needs %s at its bounds (build, %d cases, the judge), more than the %s left of its budget", need, len(p.Cases), remaining().Round(time.Second)), config: true}
 	}
 	// 3: the candidate's build
 	candDir, err := r.trialDir_internal(rec.Consumer, TrialCandidate)
@@ -237,7 +240,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
 		}
-		if total += len(res.Stdout) + len(res.Stderr); total > refereeCapResults { // the candidate's output over every case's bound: red
+		if total += len(res.Stdout); total > refereeCapResults { // the candidate's responses over every case's bound together: red (stderr is capped per case only)
 			return refereeVerdict{}
 		}
 		if err := keepResult_internal(filepath.Join(results, c.ID), res, err); err != nil {
@@ -418,6 +421,9 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 		return min(TrialRefereeBudget, left)
 	}
 	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg, budget())
+	if v.config {
+		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal(v.fault)}, true
+	}
 	if v.fault != "" {
 		return fault(v.fault)
 	}
@@ -427,12 +433,15 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 	}
 	if ref.BaseRed && rec.BaseSHA != "" {
 		b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget())
+		if b.config {
+			return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal("at the base: " + b.fault)}, true
+		}
 		if b.fault != "" {
 			return fault("at the base: " + b.fault)
 		}
 		rec.RefereeBase = verdictWord_internal(b.green)
 		if b.green {
-			return fault("the referee is green at the untouched base " + rec.BaseSHA + " too, so it does not tell the work from none: fix the referee (" + logPath + " on " + r.Host + ")")
+			return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal("the referee is green at the untouched base " + rec.BaseSHA + " too, so it does not tell the work from none: fix the referee (" + logPath + " on " + r.Host + ")")}, true
 		}
 	}
 	return Outcome{}, false

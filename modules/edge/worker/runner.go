@@ -218,6 +218,7 @@ type Runner struct {
 	hookRefused               map[string]string // per row: the last hook refusal the pass logged ("" when none; rehook_internal)
 	advertised                string            // the tiers the heartbeat says this harness serves (advertise_internal)
 	baseGates                 map[string]bool   // per repository, base sha and stream gate: green there (baseGateRed_internal)
+	trialBase                 map[string]bool   // per repository, pinned base and stream gate: red there (trialBaseGates_internal)
 }
 
 // NewRunner is a runner on any machine nova-config gives the bench role;
@@ -245,7 +246,7 @@ func NewRunner(cfg Runner) (*Runner, error) {
 	}
 	cfg.mu, cfg.probed, cfg.withdrawn, cfg.served, cfg.tiers = &sync.Mutex{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}
 	cfg.jobs, cfg.fatal = &sync.WaitGroup{}, make(chan error, 1)
-	cfg.running, cfg.gone, cfg.baseGates = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}
+	cfg.running, cfg.gone, cfg.baseGates, cfg.trialBase = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}, map[string]bool{}
 	cfg.hookRefused = map[string]string{}
 	return &cfg, nil
 }
@@ -615,6 +616,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 	if job.Trial {
 		rec.Isolation, rec.TrialRead, rec.RefereeRequired, rec.PriorHead, rec.PriorFinished = IsolationTrial, info.TrialRead, info.Referee != "", "", false
 		rec.RefereeBaseRed = info.Referee != "" && info.RefereeBaseRed
+		rec.TrialReserve = int64(refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed) / time.Second)
 	}
 	return job, rec
 }
@@ -645,7 +647,7 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 	}
 	if job.Trial && job.Deadline <= 0 {
 		err := fmt.Errorf("the card's deadline leaves the attempt no time beside the referee's reserved %s: give the tier a longer deadline (policy timeouts)", refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed))
-		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: " + err.Error()}
+		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: trialConfigReason_internal(err.Error())} // a configuration's: the card waits for the coordinator
 		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 		return err
 	}
@@ -661,6 +663,13 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+err.Error(), 0)
 			return err
 		}
+		verdicts, err := r.trialBaseGates_internal(ctx, *job)
+		if err != nil {
+			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: the stream gates at the pinned base: " + err.Error()}
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			return err
+		}
+		rec.BaseGates = verdicts
 	}
 	if err := writeJobMD_internal(*job); err != nil {
 		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: " + err.Error()}
@@ -708,6 +717,23 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 			return WallRunResult{}, err
 		}
 	}
+	if job.Trial {
+		// a run's own token at the key proxy, so only this wall's requests
+		// record a provider status for it; and its bound from the record's
+		// deadline, never from a resume's now, less the referee's reserve
+		nonce, err := newNonce_internal()
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		job.ProxyToken = job.Consumer + "." + nonce
+		r.Proxy.Bind(job.Consumer, job.ProxyToken)
+		if rec.DeadlineAt > 0 {
+			job.Deadline = min(job.Deadline, time.Unix(rec.DeadlineAt, 0).Sub(r.Now())-time.Duration(rec.TrialReserve)*time.Second-r.Timeouts.Push)
+		}
+		if job.Deadline <= 0 {
+			return WallRunResult{}, fmt.Errorf("no time is left of the attempt's bound (the card's deadline less the referee's reserve) at %s: the bench's delay", r.Now().UTC().Format(time.RFC3339))
+		}
+	}
 	argv, env := h.Command(job)
 	rec.State = JobRunning
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
@@ -724,7 +750,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 			return WallRunResult{}, fmt.Errorf("worker refused: an earlier run's result.json could not be removed: %w", err)
 		}
 		last, runErr = r.Wall.RunHarness(ctx, job, argv, env, job.Deadline)
-		if errors.Is(runErr, ErrNoSlot) {
+		if errors.Is(runErr, ErrNoSlot) && !job.Trial { // a trial's no slot is the bench's fault, counted (trialHarnessOutcome_internal)
 			rec.State, rec.PID, rec.Nonce = JobStaged, 0, ""
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 			r.logStep_internal(job.Row, job.Consumer, "run", "no nova-reserve slot on "+r.Host+"; staged, waiting for one", 0)
@@ -737,7 +763,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		r.report("harness logs", keepLogs_internal(job.JobDir, last))
 		job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(job.Consumer))
 		out := ClassifyJob(h, job, last.ExitCode, last.Elapsed, r.Timeouts.LaunchGrace, last.Output)
-		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries || (job.Trial && job.ProxyStatus < 500) { // a trial relaunches only on the proxy's own 5xx, never on the attempt's words
+		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries || job.Trial { // a trial never relaunches: a provider fault ends the attempt, counted
 			// the harvest classifies this launch from the same status: read
 			// here it was forgotten, and the harvest saw none
 			r.Proxy.RecordStatus(job.Consumer, job.ProxyStatus)
@@ -915,6 +941,12 @@ func (r *Runner) harvestWorkHead_internal(ctx context.Context, job Job, rec *Job
 	case herr != nil:
 		r.report("sealing the tree of "+job.Consumer, herr)
 		return out
+	case sha != "" && sha != job.BaseSHA && sha != job.PriorHead && trialJob_internal(*rec):
+		// a trial's head is collected and kept on the bench, never pushed
+		if byHead {
+			return Outcome{Result: "ok", Head: sha}
+		}
+		out.Head = sha
 	case sha != "" && sha != job.BaseSHA && sha != job.PriorHead:
 		if perr := r.pushBranch_internal(ctx, rec, sha); perr != nil {
 			if byHead {
@@ -1196,7 +1228,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			rec.Outcome.Reason = TailBytes([]byte(strings.TrimPrefix(rec.Outcome.Reason+"; trial: DONE-WHENs green; referee green", "; ")), MaxReasonBytes)
 		}
 	}
-	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead {
+	if r.Git != nil && rec.Outcome.Head != "" && rec.Outcome.Head != rec.PushedHead && !trialJob_internal(*rec) {
 		if err := r.pushBranch_internal(ctx, rec, rec.Outcome.Head); err != nil {
 			// The head that did land is reported, so the next attempt's
 			// prior head (and its lease) is the branch as it stands.
@@ -1234,7 +1266,7 @@ func (r *Runner) doneWhenBound_internal(rec JobRecord) (bound, left time.Duratio
 		return r.Timeouts.RebaseAndTest, r.Timeouts.RebaseAndTest, "the worker's step bound (the job record carries no deadline)"
 	}
 	left = time.Unix(rec.DeadlineAt, 0).Sub(r.Now())
-	if res := refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed); trialJob_internal(rec) && res > 0 { // the referee's budget is reserved: the attempt's gates never spend it
+	if res := time.Duration(rec.TrialReserve) * time.Second; trialJob_internal(rec) && res > 0 { // the referee's budget is reserved: the attempt's gates never spend it
 		return left - r.Timeouts.Push - res, left - res, fmt.Sprintf("what was left of the card's deadline less the %s kept for the push and the report and the referee's %s", r.Timeouts.Push, res)
 	}
 	return left - r.Timeouts.Push, left, fmt.Sprintf("what was left of the card's deadline less the %s kept for the push and the report", r.Timeouts.Push)
@@ -1389,6 +1421,16 @@ func (r *Runner) streamGates_internal(ctx context.Context, j Job, rec JobRecord)
 // was killed or did not run there is not judged.
 func (r *Runner) baseGateRed_internal(ctx context.Context, j Job, rec JobRecord, cmds []string) (base string, out map[string]bool, why string) {
 	out, base = map[string]bool{}, rec.BaseSHA
+	if j.Trial { // a trial's base verdicts were taken at staging, before the candidate ran (trialBaseGates_internal)
+		for _, cmd := range cmds {
+			if red, ok := rec.BaseGates[cmd]; ok {
+				out[cmd] = red
+			} else {
+				why = "the stream gate " + cmd + " has no verdict from staging at the pinned base"
+			}
+		}
+		return base, out, why
+	}
 	if r.Git != nil && rec.StreamRef != "" && !j.Trial { // a trial merged no stream: its base is its pinned base
 		tip, err := r.Git.StreamTip(ctx, r.clonePath_internal(rec.Consumer))
 		if err == nil && tip == "" {
@@ -2515,6 +2557,9 @@ func (w *OSReserveWall) runArgv_internal(ctx context.Context, j Job, fields, rea
 		cfg.ReadPaths = append(cfg.ReadPaths, more...)
 	}
 	cfg.ReserveWait, cfg.OutputMax = stepReserveWait_internal(cfg.ReserveWait, timeout), maxOutput
+	if j.Trial { // a trial's slot wait has its own limit, never stretched to its bound: no slot is the bench's fault
+		cfg.ReserveWait = cmp.Or(w.Config.ReserveWait, 5*time.Second)
+	}
 	return w.runWallCmd_internal(ctx, j, cfg, fields, env, timeout)
 }
 
@@ -2751,10 +2796,15 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 		return WallRunResult{}, err
 	}
 	env = append(env, "NOVA_WORKER_NONCE="+nonce)
-	argv := BuildWallArgv(cfg, j, env, cmdArgv)
-	if j.Trial && len(w.Reaper) > 0 {
-		argv = append(slices.Clone(w.Reaper), argv...)
+	edgeBound := timeout
+	if j.Trial && len(w.Reaper) >= 2 {
+		// the reaper inside the slot: the command's bound from its own
+		// start, its every descendant killed at it; edge's bound, the wait
+		// plus this plus a grace, is only the backstop
+		cfg.Inner = []string{w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--"}
+		edgeBound = timeout + reapBoundGrace
 	}
+	argv := BuildWallArgv(cfg, j, env, cmdArgv)
 	// The wait for a slot and the command's run are timed apart: the
 	// whole of nova-reserve run is bounded by the wait plus timeout, so a
 	// command held at the last moment of its wait still has all of timeout
@@ -2762,7 +2812,7 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	// out", the card blamed for the bench's queue).
 	wait := cmp.Or(cfg.ReserveWait, 5*time.Second)
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{
-		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + timeout, MaxBytes: cfg.OutputMax,
+		Argv: argv, Dir: cmp.Or(j.WorktreeDir, j.JobDir), Env: env, CleanEnv: true, Timeout: wait + edgeBound, MaxBytes: cfg.OutputMax,
 		OnStart: func(pid int) {
 			if pid <= 0 || pid == os.Getpid() {
 				pid = fallbackPID
@@ -2793,6 +2843,10 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	}
 	out := WallRunResult{Truncated: res.Truncated, Leftovers: leftovers, LeftoverErr: leftoverErr, ExitCode: res.ExitCode, Output: []byte(strings.TrimPrefix(combined, "\n")), Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr),
 		Argv: argv, PID: pid, Nonce: nonce, Elapsed: res.Duration}
+	if j.Trial && err == nil && res.ExitCode == reapBoundExit && strings.Contains(res.Stderr, reapBoundMarker) {
+		// the reaper's bound ran out (the command's own, from its start)
+		return out, &WallTimeoutError{Err: fmt.Errorf("killed at its bound of %s: %s", timeout, reapBoundMarker)}
+	}
 	if noSlot_internal(res) {
 		return out, fmt.Errorf("%w: waited %s: %w", ErrNoSlot, wait, edge.Failure(argv, nil, res.ExitCode, res.Stdout, res.Stderr, nil))
 	}

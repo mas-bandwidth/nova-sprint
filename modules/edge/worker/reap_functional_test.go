@@ -85,3 +85,23 @@ func TestFunctionalReaperOnTimeout(t *testing.T) {
 	}
 	gone_internal(t, pidFile)
 }
+
+// TestFunctionalReaperBound (functional tier, Linux): a reaped command's
+// bound runs from its own start: with --bound 2s a command that would run
+// 300 s, and its escaped grandchild, are killed at 2 s, the reaper says so
+// and exits reapBoundExit, well before edge's backstop.
+func TestFunctionalReaperBound(t *testing.T) {
+	t.Parallel()
+	bin := reaperBinary_internal(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	start := time.Now()
+	res, err := edge.NewOSExec().Run(context.Background(), edge.Cmd{Argv: []string{bin, ReapArg, "--bound", "2s", "--", "sh", "-c", escape_internal(pidFile, true)}, Timeout: time.Minute})
+	took := time.Since(start)
+	if err != nil || res.ExitCode != reapBoundExit || !strings.Contains(res.Stderr, reapBoundMarker) {
+		t.Fatalf("exit %d, %v, stderr %q: want the reaper's bound exit and its line", res.ExitCode, err, res.Stderr)
+	}
+	if took < 2*time.Second || took > 10*time.Second {
+		t.Fatalf("killed after %s, want at its 2 s bound", took)
+	}
+	gone_internal(t, pidFile)
+}

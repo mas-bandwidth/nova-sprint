@@ -132,21 +132,57 @@ acknowledgement. Reads are staged as ever: only work attempts are isolated.
 Several trials may run on one bench at once (width matters); see the limits
 for what they share.
 
-**One attempt, measured alone.** Every attempt starts from the card's pinned
-base: take sends no prior head and no reader's finding, and the worker heeds
-none; staging merges nothing in, and the head is judged on that base, no
-stream merged in after. A trial stream lands nothing: its mode is hand and
+**One attempt, measured alone.** A trial card pins its base: its brief names
+the exact commit, `BASE: <40-hex>`, and add refuses a trial card without one.
+Every attempt starts from that commit, never the stream's head: take sends no
+prior head and no reader's finding, and the worker heeds none; staging merges
+nothing in, and the head is judged on that base, no stream merged in after. A
+trial's head is never pushed: the worker collects it into its own clone,
+reports it, and keeps the collected tree and the clone on the bench for
+audit; its ok ends the card done (measured: no review of a head no reader
+could fetch, no landing). A trial stream lands nothing: its mode is hand and
 `land` refuses its cards.
 
-**A fault is the bench's only.** A fault deals the card again with no
-attempt spent, so on a trial nothing the attempt can write or cause is one:
+**Faults are counted and capped.** A fault deals the card again with no
+attempt spent, so whatever route an attempt finds to one, a trial card's
+attempts may report at most 2 faults; the 3rd holds the card, as a route
+fault (`trial-faults`) naming every fault's evidence, for the coordinator,
+never a free deal. A trial never relaunches its harness: a provider fault
+ends the attempt, counted, and the next starts from the pinned base. A
+configuration error (a deadline shorter than the referee's reserve, a referee
+plan over its budget, a referee green at the base, a harness on an open
+network) is a route fault (`trial-config`) the first time, never a plain
+fault. OOM from a neighbour and a full disk are the bench's faults, counted,
+so bounded.
+
+**A fault is the bench's only.** On a trial nothing the attempt can write or
+cause is a fault:
 its result.json (a fault, a fail, a refutation), its words (a toolchain not
 installed, a path outside PATHS, a rate limit), an exit of 125 to 127 or
 above 128, the wall's timeout. The head it left decides. Only the worker's
 own evidence is a fault: the wall refusing or failing to start before the
-agent runs, the snapshot or an export failing, the worker's key proxy seeing
-the provider refuse (402, 429, 5xx). A trial relaunches its harness only on
-the proxy's own 5xx. A DONE-WHEN or stream gate's red output is red, never a
+agent runs, no slot, the snapshot or an export failing, the worker's key
+proxy seeing the provider refuse (402, 429, 5xx, an error event mid-stream,
+the worker's own missing key as 503). The proxy binds that evidence to the
+wall: each trial run gets a random token, in its wall's environment and its
+proxy binding alone, and only a request carrying it records a status for
+it; a request naming the consumer without it records nothing. A trial's
+requests reach only the inference endpoints by POST (`/v1/chat/completions`,
+`/v1/messages`, `/v1/messages/count_tokens`): files, batches and every other
+storage or management API are refused with a 403 that records nothing. No
+request names its host (X-Target-Host is gone): the route's upstream is the
+only one.
+
+**Hard bounds.** A trial wall command's bound runs from its own start: the
+worker's reaper sits inside the nova-reserve slot (`--bound`), kills the
+command and every descendant at the bound, and exits 124 saying so. The slot
+wait has its own limit (the worker's reserve wait), is never taken from the
+attempt or the referee, and no slot is the bench's fault, counted. Every
+budget is computed from the job record's DeadlineAt less the referee's
+reserve (kept in the record, beside DeadlineAt, never a referee secret), so a
+worker that restarts gives the attempt nothing more. A trial's stream gates
+run at its pinned base at staging, before the harness, the verdict kept per
+base; the candidate cannot starve them. A DONE-WHEN or stream gate's red output is red, never a
 missing route or an infra fault: the toolchain is checked before the attempt
 (every `--trial-read` entry present and allowed, every trial tool on the
 wall's PATH inside the grants), the one place a missing toolchain is a fault
@@ -293,6 +329,12 @@ nova-sprint, which drives the protocol, holds no answer: it never reads the
 driver's staged ledger, and carries only requests (to candidate walls) and
 results (to the judge).
 
+Residuals, raised with nova-sandbox separately: `--net-allow` opens the
+proxy's port on every address (the port is random per job, but the wall
+cannot name the proxy's address alone); and Landlock ABI 6 shows the kernel
+can scope signals and abstract sockets, not that nova-sandbox applies the
+scope.
+
 Limits: trials running at once on one bench share the read-only toolchains,
 so flock, inotify and futexes on those files, and /proc/<pid>/cmdline of
 each other's processes, remain channels between them; they are accepted as
@@ -301,15 +343,17 @@ A launch still sees its own case's request (it must decode it), and
 every candidate wall reads the head it was built from; trials need a nova-sandbox with `--system-roots minimal`
 (/dev/shm closed, SysV IPC and mqueue refused) and its `roots` verb on
 every bench (nova-tools #6527). The model:
-`tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, ExpectedNeverInCandidate,
-CollectSafe, RefereeAfterAgent, NoCrossAttempt, BrokenIsFail, FaultIsBench,
-GreenNeedsBaseRed; survivors across retries, a shared /dev/shm, a concurrent
-trial on the bench, the attempt's own fault claims and its gates' output, the
-referee's own budget and its base run, the candidate's grants as directories
-with their contents; reversed witnesses AgentFault, GateFault, BaseNoTime,
-NoSignalScope, PtraceOpen, Early, Leak, Excused, NoNonce,
-MissingPasses, InPlace, CandidateInDriver, SamePath, SharedShm,
-FaultRetries; reach check NeverOk).
+`tla/TrialIsolation.tla`, one model with every design choice a switch and a
+reversed witness per switch, each a cfg on it: FaultIsBench (every fault the
+bench's, counted, within the cap) broken by AgentFaultHonored,
+GateTextFault, ProxyUnbound, FaultOnBroke, RelaunchOnFault, BoundsShared,
+ResumeFromNow, PushHeads and NoFaultCap; NoCrossAttempt (survivors across
+retries, a concurrent trial on the bench) by SamePath, SharedShm,
+SkipLandlockCheck and SkipYamaCheck; NoPeek by RefereeEarly and LeakReason;
+GreenIsBoth by ExcuseAtBase, NoNonceCheck and SkipMissingReferee;
+GreenNeedsBaseRed (the base's run, opt-in) by BaseNoTimePasses; CollectSafe by
+CollectInPlace; ExpectedNeverInCandidate (the candidate's actual grants) by
+CandidateInDriver; reach checks NeverOk and NeverHeld.
 
 ## What the brief tells the worker
 

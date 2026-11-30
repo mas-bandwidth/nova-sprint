@@ -199,9 +199,21 @@ func (r *Runner) refereeOf_internal(consumer string) (Referee, bool, error) {
 }
 
 // dropTrial_internal removes what the worker kept for consumer's trial
-// outside its job directory but the referee's logs.
+// outside its job directory but the referee's logs, the collected tree and
+// the worker's clone (kept for audit), and ends its proxy binding.
 func (r *Runner) dropTrial_internal(consumer string) {
-	for _, p := range []string{filepath.Join(r.RootDir, RefereesDir, consumer), filepath.Join(r.RootDir, TrialDir, consumer)} {
+	r.Proxy.Unbind(consumer)
+	// the collected tree (<root>/trial/<consumer>/collected) and the
+	// worker's clone stay for audit: a trial's head is never pushed
+	paths := []string{filepath.Join(r.RootDir, RefereesDir, consumer)}
+	if entries, err := os.ReadDir(filepath.Join(r.RootDir, TrialDir, consumer)); err == nil {
+		for _, e := range entries {
+			if e.Name() != TrialCollected {
+				paths = append(paths, filepath.Join(r.RootDir, TrialDir, consumer, e.Name()))
+			}
+		}
+	}
+	for _, p := range paths {
 		if err := removeTree_internal(p); err != nil {
 			r.report("removing "+p, err)
 		}
@@ -440,7 +452,10 @@ func trialTreeOutcome_internal(err error) Outcome {
 // nothing failing there. A fault would deal it again with no attempt spent.
 func trialHarnessOutcome_internal(j Job, out Outcome, runErr error) Outcome {
 	var own *WallTimeoutError
+	var conf *TrialConfigError
 	switch {
+	case errors.As(runErr, &conf):
+		return Outcome{Result: "fault", Reason: trialConfigReason_internal(conf.Why)}
 	case runErr != nil && !errors.As(runErr, &own):
 		return Outcome{Result: "fault", Reason: "wall execution fault: " + runErr.Error()}
 	case j.ProxyStatus == 429:
@@ -480,4 +495,81 @@ func (r *Runner) probeTrial_internal(ctx context.Context, j Job) error {
 		j.Needs = h.Needs()
 	}
 	return p.ProbeTrial(ctx, j)
+}
+
+// proxyIdent_internal is the ident j's harness names itself by at the key
+// proxy: a trial run's bound token, else its consumer.
+func proxyIdent_internal(j Job) string { return cmp.Or(j.ProxyToken, j.Consumer) }
+
+// trialConfigReason_internal is the reason of a trial's configuration
+// error (a deadline shorter than the referee's reserve, a referee plan over
+// its budget, a referee green at the base, a harness on an open network):
+// a route fault, so the card waits for the coordinator the first time,
+// never a plain fault dealt again.
+func trialConfigReason_internal(why string) string {
+	return routeReason_internal("trial-config", why)
+}
+
+// TrialConfigError is a trial's configuration error found at the wall
+// (trialWallRefusal_internal): reported as trialConfigReason_internal.
+type TrialConfigError struct{ Why string }
+
+func (e *TrialConfigError) Error() string { return e.Why }
+
+// trialBaseGateBound bounds each stream gate's run at the pinned base.
+const trialBaseGateBound = 10 * time.Minute
+
+// trialBaseGates_internal runs j's stream gates at its pinned base, at
+// staging, before the harness, each verdict (red: true) kept per
+// repository, base and gate for the life of the worker; the candidate
+// cannot starve them. A gate that did not run there is an error, the
+// bench's.
+func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string]bool, error) {
+	var gates []string
+	for _, g := range j.StreamGates {
+		if strings.TrimSpace(g) != "" {
+			gates = append(gates, g)
+		}
+	}
+	if len(gates) == 0 {
+		return nil, nil
+	}
+	tg, ok := r.Git.(TrialGit)
+	if !ok || r.Wall == nil {
+		return nil, errors.New("this worker's git or wall cannot run a trial's gates at its base")
+	}
+	out := map[string]bool{}
+	key := func(g string) string { return j.Repo + "\x00" + j.BaseSHA + "\x00" + g }
+	for _, g := range gates {
+		r.mu.Lock()
+		red, known := r.trialBase[key(g)]
+		r.mu.Unlock()
+		if known {
+			out[g] = red
+			continue
+		}
+		dir, err := r.trialDir_internal(j.Consumer, TrialGate)
+		if err == nil {
+			err = tg.ExportTree(ctx, r.clonePath_internal(j.Consumer), j.BaseSHA, filepath.Join(dir, "repo"))
+		}
+		for _, sub := range []string{"home", "tmp", "data"} {
+			if err == nil {
+				err = os.MkdirAll(filepath.Join(dir, sub), 0o755)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		bj := Job{Consumer: j.Consumer, Row: j.Row, Repo: j.Repo, Forge: j.Forge, JobDir: dir, WorktreeDir: filepath.Join(dir, "repo"), Trial: true, TrialRead: j.TrialRead, RefereeDir: j.RefereeDir}
+		res, err := r.Wall.RunTest(ctx, bj, g, trialBaseGateBound)
+		r.report("removing the base gate's tree", removeTree_internal(dir))
+		if err != nil {
+			return nil, fmt.Errorf("stream gate %s did not run at the base %s: %w", g, j.BaseSHA, err)
+		}
+		out[g] = res.ExitCode != 0
+		r.mu.Lock()
+		r.trialBase[key(g)] = out[g]
+		r.mu.Unlock()
+	}
+	return out, nil
 }

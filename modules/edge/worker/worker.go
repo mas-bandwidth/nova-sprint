@@ -84,6 +84,10 @@ type (
 		// directory.
 		Trial      bool
 		RefereeDir string
+		// ProxyToken is a trial run's ident at the key proxy,
+		// <consumer>.<random>, bound to the consumer there (KeyProxy.Bind):
+		// only a request carrying it records a provider status for it.
+		ProxyToken string
 		// TrialRead is the stream's toolchain allow-list, the only reads
 		// a trial's walls get beside the harness binary and the siblings.
 		TrialRead string
@@ -167,8 +171,16 @@ type (
 		TrialRead       string `json:",omitempty"`
 		RefereeRequired bool   `json:",omitempty"`
 		RefereeBaseRed  bool   `json:",omitempty"` // the referee runs at the base too: twice its budget is reserved
-		RefereeHead     string `json:",omitempty"`
-		RefereeBase     string `json:",omitempty"`
+		// TrialReserve is the referee's time reserved out of DeadlineAt, in
+		// seconds: every bound of the attempt (its harness, its gates) is
+		// computed from DeadlineAt less it, never from a resume's now.
+		TrialReserve int64 `json:",omitempty"`
+		// BaseGates are a trial's stream gates' verdicts at its pinned base
+		// (true: red there), run at staging before the harness, so the
+		// candidate cannot starve them.
+		BaseGates   map[string]bool `json:",omitempty"`
+		RefereeHead string          `json:",omitempty"`
+		RefereeBase string          `json:",omitempty"`
 	}
 	StepLogger struct {
 		mu       sync.Mutex

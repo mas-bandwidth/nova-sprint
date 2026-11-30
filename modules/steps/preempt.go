@@ -51,7 +51,7 @@ func (t *tick) preempt() {
 
 // preemptOn plans the preemption of victim on row for blocker b.
 func (t *tick) preemptOn(b store.Card, row, victim string) {
-	base, ok := t.base(b.Stream)
+	base, ok := t.baseOf(b)
 	if !ok {
 		return
 	}

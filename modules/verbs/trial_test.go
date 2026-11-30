@@ -2,9 +2,11 @@ package verbs
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/mas-bandwidth/nova-sprint/modules/card"
 	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
@@ -124,4 +126,74 @@ func TestTrialStreamLandsNothing(t *testing.T) {
 	if got := w.snap(t).Streams["s"].Mode; got != "hand" {
 		t.Fatalf("a trial stream's mode %q", got)
 	}
+}
+
+// Finding 1 of the second review: a trial card's faults are capped. Its
+// attempts may report TrialFaultCap faults, dealt again; the next is a
+// route fault ("trial-faults") that holds the card for the coordinator,
+// naming every fault's evidence. Reversed: an ordinary stream's third fault
+// is reported as given.
+func TestTrialFaultCap(t *testing.T) {
+	t.Parallel()
+	for _, trial := range []bool{true, false} {
+		s := sprint()
+		if trial {
+			trialStream(&s)
+		}
+		for i, why := range []string{"provider HTTP 503 at the worker's key proxy", "wall execution fault: no slot"} {
+			id := fmt.Sprintf("p1.w0%c", 'a'+i)
+			s.Cards[id] = store.Card{ID: id, Kind: "work", Of: "p1", Stream: "s", State: "done", Gen: 1, Attempt: 0, Tier: "pro", Priority: "normal", Result: "fault", Reason: why, Branch: "sprint/s/p1"}
+		}
+		w := worldFrom(t, s)
+		takeArgs := []string{"take", "p1.w1@1"}
+		if trial {
+			takeArgs = append(takeArgs, "--isolation", "trial")
+		}
+		w.ok(t, "alice", takeArgs...)
+		want(t, w.do("alice", "report", "p1.w1@1", "--result", "fault", "--reason", "provider HTTP 502 at the worker's key proxy"), 0, "")
+		got := w.snap(t).Cards["p1.w1"].Reason
+		capped := strings.HasPrefix(got, card.MissingRoute+" trial-faults ")
+		if trial && (!capped || !strings.Contains(got, "p1.w0a: provider HTTP 503") || !strings.Contains(got, "p1.w0b: wall execution fault") || !strings.Contains(got, "p1.w1: provider HTTP 502")) {
+			t.Fatalf("a trial card's third fault: %q, want a route fault naming every fault", got)
+		}
+		if !trial && capped {
+			t.Fatalf("reversed: an ordinary card's fault capped: %q", got)
+		}
+	}
+}
+
+// Finding 10: a trial card names its exact base commit; add refuses one
+// that does not, and take hands the card's own pinned base, never the
+// stream's head.
+func TestTrialCardPinsItsBase(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.ok(t, "carol", "stream", "set", "s", "--isolation", "trial")
+	dir := t.TempDir()
+	brief := "tier: pro\nPATHS: a.go\nTEST: go test ./...\nDONE-WHEN: go test ./...\n\nDo it.\n"
+	want(t, w.do("carol", "add", "--stream", "s", "--brief-file", briefFile(t, dir, "t1", brief)), 1, "names no exact base commit", "BASE: <40-hex commit>")
+	want(t, w.do("carol", "add", "--stream", "s", "--brief-file", briefFile(t, dir, "t2", strings.Replace(brief, "PATHS: a.go", "PATHS: a.go\nBASE: abc", 1))), 1, "must contain a valid BASE section")
+	if got := card.PinnedBase("tier: pro\nBASE: " + strings.Repeat("c", 40) + "\n\nx"); got != strings.Repeat("c", 40) {
+		t.Fatalf("PinnedBase %q", got)
+	}
+}
+
+// Finding 5: a trial's head is never pushed, so its ok is taken without
+// origin, and the card ends done, measured: no review, no read of a head
+// no reader could fetch, no landing. Reversed: an ordinary card's ok of a
+// head not at origin is refused.
+func TestTrialOkEndsDoneWithoutOrigin(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("e", 40)
+	s := sprint()
+	trialStream(&s)
+	w := worldFrom(t, s)
+	w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+	want(t, w.do("alice", "finish", "p1.w1@1", "--head", head), 0, "")
+	if p := w.snap(t).Cards["p1"]; p.State != "done" || p.Head != head {
+		t.Fatalf("a trial producer after its ok: %+v, want done at the collected head", p)
+	}
+	plain := newWorld(t)
+	takeW1(t, plain)
+	want(t, plain.do("alice", "finish", "p1.w1@1", "--head", head), 1, "is not the tip of")
 }

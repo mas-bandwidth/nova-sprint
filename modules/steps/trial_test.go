@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
@@ -18,7 +19,7 @@ func TestTickTrialDealsOnlyToBenchRows(t *testing.T) {
 	s.stream("s1")
 	s.must("trial", store.SetStreamIsolation{Stream: "s1", Isolation: store.StreamTrial})
 	s.kin("k1", "m-friend", 2, "pro")
-	s.producer("p1", "s1", "pro")
+	s.must("add", store.PutCard{ID: "p1", Kind: "producer", Stream: "s1", Tier: "pro", Brief: "tier: pro\nBASE: " + strings.Repeat("a", 40) + "\n\ndo p1"})
 	s.run(3)
 	s.requireState("p1", "ready")
 	s.row("m1", 1, "pro") // a macOS bench: trials are Linux-only
