@@ -140,12 +140,23 @@ staged as ever: only work attempts are isolated.
    nova-sandbox `--system-roots minimal`, which drops `/opt` and the other
    broad roots (Linux's `/opt/nova/sdk` holds the SDK, serialize in it), so
    only the grants expose anything there. The worker asks the bench's
-   nova-sandbox once (`nova-sandbox help run`) and refuses every trial wall
-   if it does not take the flag. The attempt's wall reads none of the bench's `--wall-read` grants, no work
+   nova-sandbox for its minimal roots, `nova-sandbox roots --system-roots
+   minimal`: one absolute root a line and the line `shm=private` (a
+   per-wall /dev/shm, not the host's). Without that answer every trial wall
+   is refused; a failed answer stands ten minutes, then it asks again. The
+   roots it reports are the ones a closed directory may not lie under: the
+   worker keeps no copy. A trial wall's PATH puts the granted toolchains'
+   program directories first, and a trial tool (go, gofmt, zig, odin, java,
+   javac, kotlin, kotlinc, scala-cli, godot, haxe, haxelib) it would find
+   outside the grants (a distro's /usr/bin/go, a link in `~/sdk/bin` to a
+   toolchain not granted) refuses the run. Every read is resolved through its
+   links before it is checked and granted: `~/sdk` on Linux is
+   `/opt/nova/sdk`, the SDK root, and refused. The attempt's wall reads none of the bench's `--wall-read` grants, no work
    clone or mirror, only the read list (`--trial-read`), the harness binary's
    directory and its tree; it reaches only the key proxy and writes only its
    job directory, its tools' caches inside it (`GOCACHE`, `XDG_CACHE_HOME`,
-   zig's; Go offline: `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local`,
+   zig's; Go offline: `GOPROXY=off`, `GOWORK=off`, `GOFLAGS=-mod=mod`
+   (`-mod=vendor` when the tree vendors), `GOTOOLCHAIN=local`,
    `GOMODCACHE` a listed `gomodcache*` directory, read-only, or an empty one;
    a listed `coursier*` directory is `COURSIER_CACHE`, offline). The worker
    refuses the attempt before its wall starts for: a harness with its own
@@ -162,15 +173,25 @@ staged as ever: only work attempts are isolated.
 3. On Linux every trial wall command runs under the worker's reaper
    (`nova-sprint --internal-reap`, a child subreaper): what the command leaves
    running (setsid, a cleared environment, cwd /) is killed and reaped when
-   it ends. macOS has no subreaper; there the process group, the job sweep
-   and step 4 are the containment.
+   it ends, and on the worker's timeout or stop (SIGTERM to its group) it
+   SIGKILLs every descendant, adopted or not, before the group's SIGKILL.
+   macOS has no subreaper: there the process group, the job sweep, step 4
+   and fresh paths are the containment. Every gate, driver, build and launch
+   directory is `<what>-<random>`, a path no earlier run or attempt used, so
+   a survivor's grant never reaches a later run.
 4. After the harness the worker renames the attempt's tree out of the job
    directory into `<root>/trial/<consumer>/collected` (0700), out of reach of
    anything of the attempt that survived (its wall grants by path), checks it
    is a directory after the move, and commits in its own clone only what
    changed inside PATHS. A change outside PATHS is named and never collected.
-   A tree that cannot be collected (a link, an unreadable file) is the
-   attempt's fail.
+   A tree that cannot be collected or moved (deleted, replaced by a link,
+   locked with chmod or chflags, an unreadable file) is the attempt's fail.
+   A trial's record and receipt are the worker's alone: the job directory
+   gets no copy, so nothing the attempt writes there is read. A deadline
+   the attempt spent (before a DONE-WHEN, before or among the referee's
+   cases) is its fail. Faults are kept for the worker's and the bench's
+   causes: a fault deals the card again with no attempt spent, which would
+   buy a cheater another try.
 5. The DONE-WHENs and the stream's gates run on a fresh export of the
    collected head in `<root>/trial/<consumer>/gate` with a fresh home and
    caches, never the job directory.
@@ -227,14 +248,15 @@ a letter and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z
 
 Limits: a launch still sees its own case's request (it must decode it), and
 every candidate wall reads the head it was built from; containment of
-survivors on macOS is the move of step 4, not a subreaper; trials need
-the nova-sandbox with `--system-roots minimal` (nova-tools
-rowan/sandbox-minimal-roots) on every bench, and the minimal roots the worker
-holds closed directories to are its own copy of that list (trial_wall.go
-sandboxMinimalRoots), to keep in step with nova-sandbox. The model:
+survivors on macOS is the move of step 4 and fresh paths, not a
+subreaper; trials need a nova-sandbox with `--system-roots minimal`, a
+private /dev/shm and the `roots` verb on every bench. The model:
 `tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, ExpectedNeverInCandidate,
-CollectSafe, RefereeAfterAgent; reversed witnesses Early, Leak, Excused,
-NoNonce, MissingPasses, InPlace, CandidateInDriver; reach check NeverOk).
+CollectSafe, RefereeAfterAgent, NoCrossAttempt, BrokenIsFail; survivors
+across retries, a shared /dev/shm, the candidate's grants as directories
+with their contents; reversed witnesses Early, Leak, Excused, NoNonce,
+MissingPasses, InPlace, CandidateInDriver, SamePath, SharedShm,
+FaultRetries; reach check NeverOk).
 
 ## What the brief tells the worker
 

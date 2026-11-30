@@ -106,21 +106,58 @@ func trialJob_internal(rec JobRecord) bool {
 // IsolationTrial is the take receipt's isolation of a trial stream.
 const IsolationTrial = "trial"
 
-// trialDir_internal is consumer's worker-only directory what (TrialGate,
-// ...), its parent made 0700 and what made empty.
-func (r *Runner) trialDir_internal(consumer, what string) (string, error) {
+// trialParent_internal is consumer's worker-only trial directory, made
+// 0700.
+func (r *Runner) trialParent_internal(consumer string) (string, error) {
 	parent := filepath.Join(r.RootDir, TrialDir, consumer)
 	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return "", fmt.Errorf("the trial's %s directory: %w", what, err)
+		return "", fmt.Errorf("the trial's directory: %w", err)
 	}
 	if err := os.Chmod(parent, 0o700); err != nil {
-		return "", fmt.Errorf("the trial's %s directory: %w", what, err)
+		return "", fmt.Errorf("the trial's directory: %w", err)
 	}
-	d := filepath.Join(parent, what)
-	if err := os.RemoveAll(d); err != nil {
-		return "", fmt.Errorf("clear the trial's %s directory: %w", what, err)
+	return parent, nil
+}
+
+// trialDir_internal is a new worker-only directory of consumer's trial for
+// what (TrialGate, TrialDriver, TrialCandidate): <what>-<random>, a path no
+// earlier run used, so nothing an earlier wall left running (on macOS, with
+// no subreaper) holds a grant on it. It is not made; its parent is.
+func (r *Runner) trialDir_internal(consumer, what string) (string, error) {
+	parent, err := r.trialParent_internal(consumer)
+	if err != nil {
+		return "", err
 	}
-	return d, nil
+	nonce, err := newNonce_internal()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, what+"-"+nonce[:12]), nil
+}
+
+// TrialMark is the file, in the worker's kept copy of a trial job's
+// directory (RecordsDir), that keeps its record and receipt there alone:
+// the job directory gets no copy (writeKept_internal), so nothing the
+// attempt changes there is read, nor refuses a read (a fault would buy the
+// attempt another try).
+const TrialMark = "trial"
+
+// markTrial_internal marks jobDir's kept copy a trial's (TrialMark).
+func markTrial_internal(jobDir string) error {
+	kept := keptDir_internal(jobDir)
+	if kept == "" {
+		return nil
+	}
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(kept, TrialMark), nil, 0o600)
+}
+
+// trialKept_internal: jobDir's kept copy is a trial's.
+func trialKept_internal(jobDir string) bool {
+	kept := keptDir_internal(jobDir)
+	return kept != "" && fileExists_internal(filepath.Join(kept, TrialMark))
 }
 
 // keepReferee_internal keeps info's referee outside the job directory and
@@ -164,7 +201,7 @@ func (r *Runner) refereeOf_internal(consumer string) (Referee, bool, error) {
 // outside its job directory but the referee's logs.
 func (r *Runner) dropTrial_internal(consumer string) {
 	for _, p := range []string{filepath.Join(r.RootDir, RefereesDir, consumer), filepath.Join(r.RootDir, TrialDir, consumer)} {
-		if err := os.RemoveAll(p); err != nil {
+		if err := removeTree_internal(p); err != nil {
 			r.report("removing "+p, err)
 		}
 	}
@@ -202,7 +239,7 @@ func (g *OSGitOps) StageSnapshot(ctx context.Context, j Job, clone string) (Stag
 	}
 	to := g.to_internal(g.Timeouts.WithDefaults().Stage)
 	for _, d := range []string{clone, j.WorktreeDir} {
-		if err := os.RemoveAll(d); err != nil {
+		if err := removeTree_internal(d); err != nil {
 			return Staged{}, fmt.Errorf("stage: clear %s: %w", d, err)
 		}
 	}
@@ -239,7 +276,7 @@ func (g *OSGitOps) StageSnapshot(ctx context.Context, j Job, clone string) (Stag
 // never one the attempt can reach.
 func (g *OSGitOps) ExportTree(ctx context.Context, clone, rev, dir string) error {
 	to := g.to_internal(g.Timeouts.WithDefaults().Stage)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeTree_internal(dir); err != nil {
 		return fmt.Errorf("export: clear %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -318,25 +355,31 @@ var ErrTrialTree = errors.New("the attempt's tree could not be collected")
 // path) can no longer reach it, and what is checked after it holds. A tree
 // that is gone with one already moved (a restart mid-collect) is that one.
 // The moved tree must be a directory, not a link (checked after the move).
+// A move the attempt's own doing stops (the tree deleted, replaced, locked:
+// chmod, chflags uchg) is ErrTrialTree, the attempt's fail; only the
+// worker's own directory failing is not.
 func (r *Runner) moveTrialTree_internal(jobDir, consumer string) (string, error) {
 	src := filepath.Join(jobDir, "repo")
-	dst := filepath.Join(r.RootDir, TrialDir, consumer, TrialCollected)
+	parent, err := r.trialParent_internal(consumer)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(parent, TrialCollected)
 	if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
 		if fi, err := os.Lstat(dst); err == nil && fi.IsDir() {
 			return dst, nil
 		}
 	}
-	d, err := r.trialDir_internal(consumer, TrialCollected)
-	if err != nil {
-		return "", err
+	if err := removeTree_internal(dst); err != nil {
+		return "", fmt.Errorf("clear the trial's collect directory: %w", err)
 	}
-	if err := os.Rename(src, d); err != nil {
-		return "", fmt.Errorf("move the attempt's tree out of its reach: %w", err)
+	if err := os.Rename(src, dst); err != nil {
+		return "", fmt.Errorf("%w: it could not be moved out of the attempt's reach: %w", ErrTrialTree, err)
 	}
-	if fi, err := os.Lstat(d); err != nil || !fi.IsDir() {
+	if fi, err := os.Lstat(dst); err != nil || !fi.IsDir() {
 		return "", fmt.Errorf("%w: it is not a directory (%v)", ErrTrialTree, err)
 	}
-	return d, nil
+	return dst, nil
 }
 
 // collectTrial_internal ends a trial attempt's tree: moved out of the
@@ -352,7 +395,7 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 	start := r.Now()
 	tree, err := r.moveTrialTree_internal(job.JobDir, rec.Consumer)
 	if err != nil {
-		r.logStep_internal(rec.Row, rec.Consumer, "collect", "fault: "+err.Error(), r.Now().Sub(start))
+		r.logStep_internal(rec.Row, rec.Consumer, "collect", err.Error(), r.Now().Sub(start))
 		return "", err
 	}
 	msg := rec.Consumer + ": the attempt's work, collected by nova-worker\n\nThe attempt edited a plain tree with no git; the worker committed its changes inside the card's PATHS.\n"
@@ -375,4 +418,11 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 	}
 	r.logStep_internal(rec.Row, rec.Consumer, "collect", note, r.Now().Sub(start))
 	return head, err
+}
+
+// trialTreeOutcome_internal is the outcome of an attempt whose own tree
+// could not be collected (ErrTrialTree: deleted, replaced, locked, a file
+// git cannot read): its fail, never a fault dealt again.
+func trialTreeOutcome_internal(err error) Outcome {
+	return Outcome{Result: "fail", Reason: TailBytes([]byte(err.Error()), MaxReasonBytes)}
 }

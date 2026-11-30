@@ -221,6 +221,9 @@ func keptDir_internal(jobDir string) string {
 // left is never followed) renamed into place.
 func writeKept_internal(jobDir, name string, data []byte) error {
 	dirs := []string{jobDir}
+	if trialKept_internal(jobDir) { // a trial's record and receipt are the worker's alone
+		dirs = nil
+	}
 	if kept := keptDir_internal(jobDir); kept != "" {
 		dirs = append(dirs, kept)
 	}
@@ -258,6 +261,9 @@ func readKept_internal(jobDir, name string) ([]byte, error) {
 		return os.ReadFile(filepath.Join(jobDir, name))
 	}
 	data, err := os.ReadFile(filepath.Join(kept, name))
+	if trialKept_internal(jobDir) { // the job directory's copy is not read: there is none, and the attempt owns the directory
+		return data, err
+	}
 	if errors.Is(err, os.ErrNotExist) && fileExists_internal(filepath.Join(jobDir, name)) { // a job taken before kept copies, or one the job dir made up
 		return nil, fmt.Errorf("%s of %s: %w (the worker kept no copy: %w)", name, filepath.Base(jobDir), ErrJobDirChanged, err)
 	}

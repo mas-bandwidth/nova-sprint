@@ -93,6 +93,12 @@ const (
 
 var refereeCaseID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
+// refereeCaseIDOK: id names a case's results directory: refereeCaseID, not
+// . or .., not build.
+func refereeCaseIDOK(id string) bool {
+	return refereeCaseID.MatchString(id) && id != "." && id != ".." && id != "build"
+}
+
 // limit is v within (0, cap], def when unset.
 func limit_internal(v, def, cap int) int {
 	if v <= 0 {
@@ -125,8 +131,9 @@ type refereeVerdict struct {
 // refereeRun_internal is the referee protocol at rev (above).
 func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Referee, refDir, rev string, brief string, paths []string, rw RefereeWall, tg TrialGit) refereeVerdict {
 	bound, left, _ := r.doneWhenBound_internal(rec)
-	if bound <= 0 {
-		return refereeVerdict{fault: fmt.Sprintf("only %s of the card's deadline was left at the referee", left.Round(time.Second))}
+	if bound <= 0 { // the attempt spent the deadline (its harness, its DONE-WHENs): red, never a fault that buys a try
+		r.logStep_internal(rec.Row, rec.Consumer, "referee", fmt.Sprintf("red: only %s of the card's deadline was left", left.Round(time.Second)), 0)
+		return refereeVerdict{}
 	}
 	deadline := r.Now().Add(bound)
 	remaining := func() time.Duration { return deadline.Sub(r.Now()) }
@@ -144,7 +151,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	if why != "" {
 		return refereeVerdict{fault: "the referee command is not one command: " + why}
 	}
-	driver := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: driverDir, WorktreeDir: driverDir, Trial: true, TrialRead: rec.TrialRead}
+	driver := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: driverDir, WorktreeDir: driverDir, Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
 	env := append(refereeEnv_internal(rec, brief, paths, rev), "NOVA_SPRINT_STAGED="+staged, "NOVA_SPRINT_PLAN="+plan, "NOVA_SPRINT_RESULTS="+results)
 	phase := func(name string, reads []string, extra ...string) (WallRunResult, error) {
 		res, err := rw.RunWalled(ctx, driver, argv, reads, append(append(env[:len(env):len(env)], "NOVA_SPRINT_REFEREE_PHASE="+name), extra...), remaining(), 0)
@@ -179,7 +186,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 			return refereeVerdict{fault: err.Error()}
 		}
 	}
-	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead}
+	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
 	buildTimeout := min(time.Duration(limit_internal(p.Build.TimeoutSeconds, refereeDefBuildSeconds, int(remaining()/time.Second)))*time.Second, remaining())
 	res, err := rw.RunWalled(ctx, cand, p.Build.Argv, nil, nil, buildTimeout, 0)
 	r.keepRefereeLog_internal(rec, "candidate build", rev, res)
@@ -196,8 +203,8 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	maxReq, maxResp := limit_internal(p.MaxRequestBytes, refereeDefRequest, refereeCapRequest), limit_internal(p.MaxResponseBytes, refereeDefResponse, refereeCapResponse)
 	caseTimeout := time.Duration(limit_internal(p.CaseTimeoutSeconds, refereeDefCaseSeconds, refereeCapCaseSeconds)) * time.Second
 	for i, c := range p.Cases {
-		if remaining() <= 0 {
-			return refereeVerdict{fault: "the card's deadline passed among the referee's cases"}
+		if remaining() <= 0 { // the candidate's cases took the deadline: its own time, red
+			return refereeVerdict{}
 		}
 		run := filepath.Join(candDir, "run-"+strconv.Itoa(i))
 		req := filepath.Join(run, "request.json")
@@ -210,7 +217,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if err := copyRegular_internal(filepath.Join(plan, c.Request), req, int64(maxReq)); err != nil {
 			return refereeVerdict{fault: fmt.Sprintf("the referee's request %s: %v", c.ID, err)}
 		}
-		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead}
+		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
 		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(build, "repo")}, min(caseTimeout, remaining()), maxResp)
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
@@ -218,7 +225,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if err := keepResult_internal(filepath.Join(results, c.ID), res, err); err != nil {
 			return refereeVerdict{fault: err.Error()}
 		}
-		r.report("removing a candidate run's scratch", os.RemoveAll(run))
+		r.report("removing a candidate run's scratch", removeTree_internal(run))
 	}
 	// 5: the judge, with this run's nonce
 	nonce, err := newNonce_internal()
@@ -299,7 +306,7 @@ func readRefereePlan_internal(dir string) (RefereePlan, error) {
 	}
 	seen := map[string]bool{}
 	for _, c := range p.Cases {
-		if !refereeCaseID.MatchString(c.ID) || c.ID == "build" || seen[c.ID] || !filepath.IsLocal(c.Request) {
+		if !refereeCaseIDOK(c.ID) || seen[c.ID] || !filepath.IsLocal(c.Request) {
 			return p, fmt.Errorf("plan.json case %q: an id is 1 to 128 of a-z A-Z 0-9 . _ -, unique, not build; a request a path in the plan directory", c.ID)
 		}
 		seen[c.ID] = true

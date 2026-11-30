@@ -49,7 +49,11 @@ func ReapMain(ctx context.Context, args []string) int {
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = cmd.Process.Signal(syscall.SIGTERM) // best effort: the sweep below kills what stays
+			// the worker's timeout or stop (SIGTERM to the group, the
+			// reaper's own caught by its context): every descendant is
+			// killed now, adopted or not, ignoring SIGTERM or not, before
+			// the group's SIGKILL could end the reaper first
+			killDescendants_internal(cmd.Process)
 		case <-done:
 		}
 	}()
@@ -58,6 +62,8 @@ func ReapMain(ctx context.Context, args []string) int {
 	reapOrphans_internal()
 	var xe *exec.ExitError
 	switch {
+	case ctx.Err() != nil:
+		return 128 + int(syscall.SIGTERM)
 	case err == nil:
 		return 0
 	case errors.As(err, &xe):
@@ -83,21 +89,56 @@ func procChildren_internal(root string, self int) []int {
 		if err != nil {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(root, e.Name(), "stat"))
-		if err != nil {
-			continue
-		}
-		s := string(b)
-		i := strings.LastIndexByte(s, ')')
-		if i < 0 {
-			continue
-		}
-		f := strings.Fields(s[i+1:])
-		if len(f) >= 2 {
-			if ppid, err := strconv.Atoi(f[1]); err == nil && ppid == self {
-				out = append(out, pid)
-			}
+		if ppid, ok := procParent_internal(root, e.Name()); ok && ppid == self {
+			out = append(out, pid)
 		}
 	}
 	return out
+}
+
+// procDescendants_internal are every pid, of the /proc at root, below
+// self in the parent tree.
+func procDescendants_internal(root string, self int) []int {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	kids := map[int][]int{}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if ppid, ok := procParent_internal(root, e.Name()); ok {
+			kids[ppid] = append(kids[ppid], pid)
+		}
+	}
+	var out []int
+	for queue := []int{self}; len(queue) > 0; queue = queue[1:] {
+		for _, k := range kids[queue[0]] {
+			out = append(out, k)
+			queue = append(queue, k)
+		}
+	}
+	return out
+}
+
+// procParent_internal is the parent of /proc/<name> at root: the 4th
+// field of its stat, after the command's parenthesised name.
+func procParent_internal(root, name string) (int, bool) {
+	b, err := os.ReadFile(filepath.Join(root, name, "stat"))
+	if err != nil {
+		return 0, false
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return 0, false
+	}
+	f := strings.Fields(s[i+1:])
+	if len(f) < 2 {
+		return 0, false
+	}
+	ppid, err := strconv.Atoi(f[1])
+	return ppid, err == nil
 }

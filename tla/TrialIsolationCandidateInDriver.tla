@@ -3,7 +3,7 @@
 \* which reads the ledger. ExpectedNeverInCandidate must be violated.
 EXTENDS TrialIsolation
 
-NextW == Common \/ Move \/ CheckFrom("moved") \/ Collect \/ RefereeWith("driver", {"expected"}) \/ ReportWith(TRUE, FALSE, FALSE, FALSE)
+NextW == Common \/ Move \/ CheckFrom("moved") \/ Collect \/ RefereeWith("driver", CandGrants \cup {"staged"}) \/ ReportWith(TRUE, FALSE, FALSE, FALSE)
 
 SpecW == Init /\ [][NextW]_vars
 =============================================================================

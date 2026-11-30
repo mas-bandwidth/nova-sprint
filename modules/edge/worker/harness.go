@@ -659,6 +659,10 @@ type WallConfig struct {
 	// GOOS is the OS whose nova-sandbox system roots a trial is held to
 	// (SystemRootOf); "" is this one (a unit test names another).
 	GOOS string
+	// MinimalRoots are the bench's nova-sandbox minimal system roots as it
+	// reports them (trialSandbox_internal), set on a trial wall's config:
+	// a closed directory under one is refused.
+	MinimalRoots []string
 	// OutputMax caps a wall command's output (edge.Cmd.MaxBytes; 0: edge's
 	// default), the candidate runs' response bound.
 	OutputMax int

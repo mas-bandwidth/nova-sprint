@@ -19,7 +19,8 @@
 #   TrialIsolation.tla with TrialIsolation.cfg (a trial: survivors of the
 #     attempt, the collect after the move, the two-tier referee and its
 #     nonce) must pass; its witnesses TrialIsolation{Early,Leak,Excused,
-#     NoNonce,MissingPasses,InPlace,CandidateInDriver} and reach check
+#     NoNonce,MissingPasses,InPlace,CandidateInDriver,SamePath,SharedShm,
+#     FaultRetries} and reach check
 #     TrialIsolationNeverOk must be violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
@@ -308,6 +309,12 @@ for m in NeverOpens NeverReplaced; do
     run "reach-BaseRed$m" violate . "BaseRed$m.cfg" BaseRed.tla 1
 done
 run reach-TrialIsolationNeverOk violate . TrialIsolationNeverOk.cfg TrialIsolation.tla 1
+# TrialIsolation's witnesses that are cfgs on it: one path for every
+# attempt, one /dev/shm for every wall (NoCrossAttempt), a broken tree a
+# fault (BrokenIsFail).
+for m in SamePath SharedShm FaultRetries; do
+    run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
+done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
 run reach-MergeNagNeverNags violate . MergeNagNeverNags.cfg MergeNag.tla 1
 # MergeFlow's reversed witnesses: the uncapped group and the red group held

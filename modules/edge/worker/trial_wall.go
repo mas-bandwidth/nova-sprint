@@ -29,19 +29,11 @@ var sandboxSystemRoots = map[string][]string{
 	"darwin": {"/System", "/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
 }
 
-// sandboxMinimalRoots are the system roots under `--system-roots minimal`,
-// which every trial wall passes (nova-tools rowan/sandbox-minimal-roots):
-// the defaults without /opt and the other broad ones. The worker holds a
-// trial to these; a closed directory under one is refused.
-var sandboxMinimalRoots = map[string][]string{
-	"linux":  {"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/run/systemd/resolve"},
-	"darwin": {"/System", "/usr", "/bin", "/sbin", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
-}
-
-// minimalRootOf is the minimal system root of goos p lies under, "" for
-// none.
-func minimalRootOf(goos, p string) string {
-	for _, root := range sandboxMinimalRoots[goos] {
+// minimalRootOf is the root of roots (the bench's nova-sandbox minimal
+// roots, as it reports them) that p lies under, "" for none,
+// case-insensitively on macOS.
+func minimalRootOf(goos string, roots []string, p string) string {
+	for _, root := range roots {
 		if samePathUnder_internal(goos, filepath.Clean(p), root) {
 			return root
 		}
@@ -136,9 +128,12 @@ func trialClosed_internal(cfg WallConfig, j Job) []string {
 // (`--system-roots minimal`): every wall reads it there whatever the
 // trial's read list says.
 func trialClosedRefusal_internal(goos string, cfg WallConfig, j Job) error {
+	if len(cfg.MinimalRoots) == 0 {
+		return errors.New("trial refused: the bench's nova-sandbox did not say its minimal system roots (nova-sandbox roots --system-roots minimal)")
+	}
 	for _, d := range slices.Concat(trialClosed_internal(cfg, j), cfg.SDKRoots) {
 		for _, p := range []string{d, resolvePath_internal(d)} {
-			if root := minimalRootOf(goos, p); root != "" {
+			if root := minimalRootOf(goos, cfg.MinimalRoots, p); root != "" {
 				return fmt.Errorf("trial refused: %s lies under %s, a system root every wall reads, so a trial attempt would read it: move it out of %s (the referee to ~/schema-referee)", p, root, root)
 			}
 		}
@@ -148,8 +143,14 @@ func trialClosedRefusal_internal(goos string, cfg WallConfig, j Job) error {
 
 // trialContentWalks caches, per resolved directory, what
 // trialContentRefusal_internal found in it ("" for clean): a toolchain does
-// not change between jobs, and its walk is long.
-var trialContentWalks sync.Map
+// not change between jobs, and its walk is long. At trialContentWalksMax
+// entries it is emptied.
+var (
+	trialContentWalksMu sync.Mutex
+	trialContentWalks   = map[string]string{}
+)
+
+const trialContentWalksMax = 256
 
 // trialContentRefusal_internal is why dir (a trial read, a harness binary's
 // directory) may not be read by a trial: it holds a directory named
@@ -157,11 +158,14 @@ var trialContentWalks sync.Map
 // mas-bandwidth's (schema's, serialize's): a reference of the work.
 func trialContentRefusal_internal(dir string) error {
 	r := resolvePath_internal(dir)
-	if v, ok := trialContentWalks.Load(r); ok {
-		if v.(string) == "" {
+	trialContentWalksMu.Lock()
+	v, ok := trialContentWalks[r]
+	trialContentWalksMu.Unlock()
+	if ok {
+		if v == "" {
 			return nil
 		}
-		return errors.New(v.(string))
+		return errors.New(v)
 	}
 	why := ""
 	walkErr := filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
@@ -185,7 +189,12 @@ func trialContentRefusal_internal(dir string) error {
 	if walkErr != nil && why == "" {
 		why = fmt.Sprintf("trial refused: %s could not be walked: %v", dir, walkErr)
 	}
-	trialContentWalks.Store(r, why)
+	trialContentWalksMu.Lock()
+	if len(trialContentWalks) >= trialContentWalksMax {
+		clear(trialContentWalks)
+	}
+	trialContentWalks[r] = why
+	trialContentWalksMu.Unlock()
 	if why == "" {
 		return nil
 	}
@@ -337,7 +346,7 @@ const TrialCacheDir = "cache"
 // else an empty one in the job; GOROOT only when a read grants it (else go
 // finds its own root from its binary). A COURSIER_CACHE under a listed
 // coursier* directory is used the same way, offline.
-func trialToolEnv_internal(env []string, jobDir string, reads []string) ([]string, error) {
+func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string) ([]string, error) {
 	cache := filepath.Join(jobDir, TrialCacheDir)
 	modcache := filepath.Join(cache, "gomod")
 	coursier := ""
@@ -355,7 +364,7 @@ func trialToolEnv_internal(env []string, jobDir string, reads []string) ([]strin
 		}
 	}
 	set := map[string]string{
-		"GOCACHE": filepath.Join(cache, "go-build"), "GOMODCACHE": modcache, "GOPROXY": "off", "GOFLAGS": "-mod=mod",
+		"GOCACHE": filepath.Join(cache, "go-build"), "GOMODCACHE": modcache, "GOPROXY": "off", "GOFLAGS": goModFlag_internal(worktree), "GOWORK": "off",
 		"GOTOOLCHAIN": "local", "GOSUMDB": "off", "GONOSUMDB": "", "XDG_CACHE_HOME": cache, "ZIG_GLOBAL_CACHE_DIR": filepath.Join(cache, "zig"),
 	}
 	if coursier != "" {
@@ -385,30 +394,60 @@ func trialToolEnv_internal(env []string, jobDir string, reads []string) ([]strin
 	return out, nil
 }
 
-// ErrNoMinimalRoots refuses a trial wall on a bench whose nova-sandbox does
-// not take `--system-roots minimal`: with its default roots every wall reads
-// Linux's /opt, the SDK and serialize in it, whatever the read list says.
-var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not take --system-roots minimal, so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it): install the nova-sandbox with --system-roots")
+// ErrNoMinimalRoots refuses a trial wall on a bench whose nova-sandbox
+// cannot say its minimal roots with a private /dev/shm: with its default
+// roots every wall reads Linux's /opt (the SDK, serialize in it), and a
+// shared /dev/shm carries bytes between walls.
+var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not report `roots --system-roots minimal` with shm=private, so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it) or share /dev/shm: install the nova-sandbox with --system-roots minimal and a private /dev/shm")
 
-// minimalRoots_internal is whether the bench's nova-sandbox takes
-// `--system-roots minimal`, asked once (`nova-sandbox help run`) and kept:
-// nil when it does; ErrNoMinimalRoots when it does not or cannot say.
-func (w *OSReserveWall) minimalRoots_internal(ctx context.Context) error {
+// sandboxProbeRetry is how long a failed probe of nova-sandbox stands
+// before the next trial wall asks again.
+const sandboxProbeRetry = 10 * time.Minute
+
+// trialSandbox_internal is the bench's nova-sandbox minimal system roots,
+// asked (`nova-sandbox roots --system-roots minimal`: one absolute root a
+// line, and the line shm=private, a per-wall /dev/shm) and kept; a failed
+// answer is ErrNoMinimalRoots, kept sandboxProbeRetry, then asked again.
+func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, error) {
 	w.probeMu.Lock()
 	defer w.probeMu.Unlock()
-	if w.minimalProbed {
-		return w.minimalErr
+	now := time.Now()
+	if w.ProbeNow != nil {
+		now = w.ProbeNow()
+	}
+	if !w.probedAt.IsZero() && (w.minimalErr == nil || now.Sub(w.probedAt) < sandboxProbeRetry) {
+		return w.minimalRoots, w.minimalErr
 	}
 	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
-	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "help", "run"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
-	out := res.Stdout + res.Stderr
-	if err != nil || res.ExitCode != 0 || !strings.Contains(out, "--system-roots") || !strings.Contains(out, "minimal") {
-		w.minimalErr = fmt.Errorf("%w (%s help run: exit %d, %v)", ErrNoMinimalRoots, bin, res.ExitCode, err)
+	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "roots", "--system-roots", "minimal"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
+	var roots []string
+	shm := false
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		switch line = strings.TrimSpace(line); {
+		case line == "shm=private":
+			shm = true
+		case filepath.IsAbs(line):
+			roots = append(roots, filepath.Clean(line))
+		}
+	}
+	w.minimalRoots, w.minimalErr = roots, nil
+	if err != nil || res.ExitCode != 0 || !shm || len(roots) == 0 {
+		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d, shm=private %t, %d roots, %v)", ErrNoMinimalRoots, bin, res.ExitCode, shm, len(roots), err)
 	}
 	if ctx.Err() == nil { // a stop mid-probe is no answer
-		w.minimalProbed = true
+		w.probedAt = now
 	}
-	return w.minimalErr
+	return w.minimalRoots, w.minimalErr
+}
+
+// goModFlag_internal is a trial's GOFLAGS: -mod=vendor when the tree
+// vendors its modules, else -mod=mod (with GOPROXY=off: the listed module
+// cache or nothing).
+func goModFlag_internal(worktree string) string {
+	if fi, err := os.Stat(filepath.Join(worktree, "vendor")); worktree != "" && err == nil && fi.IsDir() {
+		return "-mod=vendor"
+	}
+	return "-mod=mod"
 }
 
 // trialTools are the programs a trial's gates and referee run by name: each
