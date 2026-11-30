@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 // The trace walk of tla/MergeNag.tla: mergingNag (the merge-queue nag)
 // on a View the walk moves, its clock an argument. Cards enter and leave
 // merging, time passes, the coordinator hooks on and drops off the bus,
-// and each tick plans the nag; each step's state is projected onto the
+// its hook moves between carol and nexus/carol, and each tick plans the nag; each step's state is projected onto the
 // model's variables (a card is old when it has merged longer than
 // timeouts merging_nag) and written as MergeNagTraceLog.tla under
 // NOVA_TRACE_DIR; tla/check-trace.sh MergeNag checks every step is one of
@@ -29,6 +30,7 @@ type nagWalk_internal struct {
 	now    time.Time
 	v      *View
 	seen   map[string]time.Time
+	nexus  bool // carol's hook shows as nexus/carol (Inputs.Nexus)
 	pushed int
 	ticked bool
 	// perCard is the breaker's nag: one line per card past the threshold.
@@ -67,7 +69,7 @@ func (w *nagWalk_internal) tick_internal() {
 	if w.coord_internal() {
 		w.seen["carol"] = w.now // the run keeps a hooked row's last sight
 	}
-	t := &tick{v: w.v, in: Inputs{Now: w.now, Seen: w.seen}, rowNames: []string{"carol"}}
+	t := &tick{v: w.v, in: Inputs{Now: w.now, Seen: w.seen, Nexus: map[string]bool{"carol": w.nexus}}, rowNames: []string{"carol"}}
 	ns := t.mergingNag()
 	w.pushed = len(ns)
 	if w.perCard && len(ns) == 1 {
@@ -89,7 +91,7 @@ func (w *nagWalk_internal) tick_internal() {
 // step_internal plays one move and returns it, or "" when the move left
 // the model's state as it was (time passed and no card crossed).
 func (w *nagWalk_internal) step_internal() (string, string) {
-	switch k := w.rng.Intn(10); {
+	switch k := w.rng.Intn(11); {
 	case k < 3:
 		w.tick_internal()
 		return "Tick", ""
@@ -113,6 +115,10 @@ func (w *nagWalk_internal) step_internal() (string, string) {
 		}
 		w.ticked = false
 		return "Hook", ""
+	case k < 7:
+		w.nexus = !w.nexus
+		w.ticked = false
+		return "Rehook", ""
 	default:
 		before := make([]string, len(nagCards))
 		for i, c := range nagCards {
@@ -137,8 +143,8 @@ func (w *nagWalk_internal) record_internal(n int, act, arg string) string {
 	for i, c := range nagCards {
 		st[i] = fmt.Sprintf("%s |-> %q", c, w.state_internal(c))
 	}
-	return fmt.Sprintf("  [i |-> %d, action |-> %q, arg |-> %q, st |-> [%s], coord |-> %s, pushed |-> %d, ticked |-> %s]",
-		n, act, arg, strings.Join(st, ", "), strings.ToUpper(fmt.Sprint(w.coord_internal())), w.pushed, strings.ToUpper(fmt.Sprint(w.ticked)))
+	return fmt.Sprintf("  [i |-> %d, action |-> %q, arg |-> %q, st |-> [%s], coord |-> %s, nexus |-> %s, pushed |-> %d, ticked |-> %s]",
+		n, act, arg, strings.Join(st, ", "), strings.ToUpper(fmt.Sprint(w.coord_internal())), strings.ToUpper(fmt.Sprint(w.nexus)), w.pushed, strings.ToUpper(fmt.Sprint(w.ticked)))
 }
 
 func nagTraceModule_internal(records []string) string {
@@ -164,6 +170,9 @@ func walkMergeNag_internal(t *testing.T, seed int64, steps int, perCard bool) ([
 		}
 		if act == "Tick" && w.pushed == 0 && w.coord_internal() && seen["pushed"] {
 			seen["stopped"] = true
+		}
+		if act == "Tick" && w.pushed == 0 && w.coord_internal() && w.nexus && slices.ContainsFunc(nagCards, func(c string) bool { return w.state_internal(c) == "old" }) {
+			seen["nexus-skipped"] = true // past the threshold, on the bus, hooked as nexus/carol: no line
 		}
 		if perCard && w.pushed > 1 {
 			break // the breaker's last record: the model refuses it
@@ -195,7 +204,7 @@ func TestMergeNagTraceWalk(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"Tick", "Enter", "Leave", "Ages", "Hook", "pushed", "stopped"} {
+	for _, want := range []string{"Tick", "Enter", "Leave", "Ages", "Hook", "Rehook", "pushed", "stopped", "nexus-skipped"} {
 		if !all[want] {
 			t.Errorf("the walks never reached %s", want)
 		}

@@ -264,6 +264,13 @@ func (t *tick) present(n string) bool {
 	return ok && t.in.Now.Sub(seen) <= seconds(Engine.PresentGrace)
 }
 
+// nagged says whether row n is sent nudges (the ready nudge, the
+// merge-queue nag): present, and not hooked as nexus/<n> (Inputs.Nexus).
+// Every other push (DEAL, WITHDRAWN, the results) goes as before.
+func (t *tick) nagged(n string) bool {
+	return t.present(n) && !t.in.Nexus[n]
+}
+
 // readingOn says whether row holds a live read of c's head.
 func (t *tick) readingOn(c store.Card, row string) bool {
 	for id := range t.v.liveOnRow[row] {

@@ -53,6 +53,9 @@ func (c credentials) sprint() (string, error) {
 // archive, the long-running services and the up walk.
 func newEngine(args []string, phase string) (*verbs.Engine, func()) {
 	actor, creds := os.Getenv("NOVA_SPRINT_AS"), credentialsFromEnv()
+	if seat, ok := store.Seat(actor); ok { // nexus/<name> is <name>; any other '/' the verb refuses
+		actor = seat
+	}
 	st := &lazyStore{creds: creds}
 	ro := &lazyRoster{creds: creds, friends: st}
 	pol := policy.NewEngine(policy.RealClock{})

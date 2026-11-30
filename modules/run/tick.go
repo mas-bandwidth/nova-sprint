@@ -44,7 +44,8 @@ type Ticker struct {
 	refused    []steps.RefusedOp
 	broken     map[string]bool // the last plan's Broken: answered judgements whose quiet a tick ended
 	seen       map[string]time.Time
-	last       time.Time // the last tick's Now
+	nexus      map[string]bool // each row's hook in the last who read that showed it: nexus/<row> or not (steps.Inputs.Nexus)
+	last       time.Time       // the last tick's Now
 	prev       int
 	counts     TickCounts
 	push       *Pusher
@@ -152,7 +153,7 @@ func NewTicker(ctx context.Context, st store.Store, h Health, p Asking, now time
 		return nil, fmt.Errorf("run: cold snapshot: %w", err)
 	}
 	t := &Ticker{store: st, health: h, policy: p, view: steps.Build(snap, now), snap: snapshotCopy(snap),
-		inflight: map[string]steps.EdgeRequest{}, seen: map[string]time.Time{}, push: NewPusher()}
+		inflight: map[string]steps.EdgeRequest{}, seen: map[string]time.Time{}, nexus: map[string]bool{}, push: NewPusher()}
 	if err := witness(ctx, st, t.view, now); err != nil {
 		return nil, err
 	}
@@ -314,6 +315,10 @@ type Observed struct {
 	Now     time.Time
 	Present []string
 	Unread  bool // the who read failed: Present is unknown, not empty
+	// Nexus is the rows of Present whose hook showed as nexus/<row>: they
+	// get no nudges (steps.Inputs.Nexus). A row this read does not show
+	// (Unread, or its hook gone a moment) keeps the hook it last showed.
+	Nexus   []string
 	Roster  roster.Roster
 	Heads   map[string]string
 	Results []steps.InboxItem
@@ -364,6 +369,9 @@ func (t *Ticker) tick(ctx context.Context, o Observed) ([]steps.EdgeRequest, err
 	for _, name := range o.Present {
 		t.seen[name] = o.Now
 	}
+	for _, name := range o.Present { // a row the read does not show keeps its last hook while it stays present (PresentGrace)
+		t.nexus[name] = slices.Contains(o.Nexus, name)
+	}
 	if err := t.raiseSeen(ctx, o); err != nil { // presence deals nothing, so it runs while stopped too
 		return nil, err
 	}
@@ -372,7 +380,7 @@ func (t *Ticker) tick(ctx context.Context, o Observed) ([]steps.EdgeRequest, err
 	}
 	o.Roster = o.Roster.Advertised(t.snap.Rows, o.Version) // a worker's own width and tiers (defect 74), none when its binary is behind the run's (D3)
 	in := steps.Inputs{Now: o.Now, Inbox: t.inbox, Inflight: t.requests(), Heads: maps.Clone(o.Heads),
-		Seen: maps.Clone(t.seen), Refused: t.refused, Roster: o.Roster, Unadmitted: o.Unadmitted, Bases: o.Bases,
+		Seen: maps.Clone(t.seen), Nexus: maps.Clone(t.nexus), Refused: t.refused, Roster: o.Roster, Unadmitted: o.Unadmitted, Bases: o.Bases,
 		Moves: o.Moves, Broken: t.broken}
 	a := t.asker(ctx, o.Roster)
 	plan := steps.Tick(t.view, in, a)

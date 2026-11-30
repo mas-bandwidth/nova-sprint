@@ -273,7 +273,7 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          SetupRunFreshRunning \
          HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
-         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus; do
+         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus MergeNagToNexus; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
 done
 
@@ -302,6 +302,7 @@ for m in NeverOpens NeverReplaced; do
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
 run reach-MergeNagNeverNags violate . MergeNagNeverNags.cfg MergeNag.tla 1
+run reach-MergeNagNeverSkipsNexus violate . MergeNagNeverSkipsNexus.cfg MergeNag.tla 1
 # MergeFlow's reversed witnesses: the uncapped group and the red group held
 # starve (MergingDrains), no cancel queues the gate behind its cards (GateFirst).
 for m in MergeFlowUncapped MergeFlowNoPeel MergeFlowNoCancel; do

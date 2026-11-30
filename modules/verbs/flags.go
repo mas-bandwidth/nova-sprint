@@ -4,7 +4,21 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
+
+// rowArgs are the verbs whose positional arguments may name a row, so a
+// nexus/<name> among them is the row <name> (store.Seat), as --as is.
+// friend set's name is a friend's: nexus/<name> is the same friend.
+var rowArgs = map[string]bool{"hold": true, "unhold": true, "retire": true, "unhook": true, "show": true, "friend set": true}
+
+// slashRefusal refuses a name holding '/' that is not nexus/<name>: a real
+// name never holds one, and nexus/ is the one prefix (Nexus's own) taken.
+func slashRefusal(name, where string) *Fail {
+	return refuse(clip(name)+" ("+where+") is not a name the sprint takes: a name holds no '/', and nexus/<name> (a Nexus AI, the seat of <name>) is the one prefix taken",
+		"pass your own name, with no '/'; inside Nexus, nexus/<name>")
+}
 
 // input is one verb's parsed arguments: the one flag parser's output.
 // Positional arguments keep their order; a flag given twice is bad usage
@@ -83,6 +97,26 @@ func parse(v *verb, args []string, actor string) (*input, *Fail) {
 func (in *input) finish(v *verb) *Fail {
 	if as := in.str("as"); as != "" {
 		in.actor = as
+	}
+	seat, ok := store.Seat(in.actor)
+	switch {
+	case ok:
+		in.actor = seat
+	case in.str("as") != "":
+		return slashRefusal(in.actor, "--as")
+	case v.actsAsName():
+		return slashRefusal(in.actor, "NOVA_SPRINT_AS")
+	default: // a verb that acts as no one (help, version, check) runs as no one
+		in.actor = ""
+	}
+	if rowArgs[v.name] {
+		for i, a := range in.args {
+			seat, ok := store.Seat(a)
+			if !ok {
+				return slashRefusal(a, v.name)
+			}
+			in.args[i] = seat
+		}
 	}
 	if _, f := in.num("epoch"); f != nil {
 		return f

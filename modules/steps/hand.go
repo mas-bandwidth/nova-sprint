@@ -63,7 +63,7 @@ func (t *tick) dealtAt(c string) time.Time {
 // human, 2026-11-07: "nag every second until taken", "ready_take withdraws
 // and re-deals"): a working consumer its row has not acknowledged is nudged
 // each tick from timeouts ready_nag after the deal while the row is on the
-// bus (present), with the row's count of
+// bus (present) and not hooked as nexus/<row> (nagged), with the row's count of
 // such cards, the cards it has taken and its width; at ready_take a work
 // card is withdrawn and its producer dealt in the same group, by the
 // engine's ranking, to another row with room, never the slow one, and a
@@ -93,7 +93,7 @@ func (t *tick) unacked() []Nudge {
 				t.group("withdraw", id, t.withdraw(id, fmt.Sprintf("in %s's hand %d s, not taken; back to the queue, branch %s kept", n, int(since/time.Second), branch(t.v.Cards[c.Of])))) != nil) {
 				continue // another step moves it this tick, or it is dealt again or back in the queue
 			}
-			if t.present(n) { // the bus only queues a nudge to an absent row
+			if t.nagged(n) { // the bus only queues a nudge to an absent row; Nexus acts on the DEAL alone
 				cmd := fmt.Sprintf("nova-sprint take %s --as %s --epoch %d", ShellWord(fmt.Sprintf("%s@%d", id, c.Gen)), n, t.v.Epoch)
 				out = append(out, Nudge{Row: n, Card: id, Every: seconds(t.tmo.ReadyNag), Line: fmt.Sprintf("NUDGE you have a new ready card. you have %d ready cards, you are currently working on %d, and your width is %d. Please work to width! card=%s dealt %s ago is in your hand, not acknowledged; run: %s",
 					untaken, len(live)-untaken, t.room(n), id, since.Truncate(time.Second), cmd)})
