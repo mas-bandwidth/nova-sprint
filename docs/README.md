@@ -431,6 +431,12 @@ the board and policy see only `rowan` (a policy rule for `rowan` matches its
 Nexus session). A hook that `nova-bus who` shows as `nexus/rowan` is row
 `rowan`'s presence, and the run's bus messages to row `rowan` go to that bus
 name. A real name holds no `/`: any other name with one is refused.
+While row `rowan`'s hook shows as `nexus/rowan`, the run sends it only what
+Nexus acts on (`DEAL`, `WITHDRAWN`, `STOP` and the one-shot results and
+judgements); it skips the repeated reminders, the ready `NUDGE` and the
+merge-queue `MERGING` nag. Nexus takes a `DEAL` at delivery. With both
+`rowan` and `nexus/rowan` hooked, the `nexus/` hook holds the seat, so the
+reminders are skipped for both.
 
 ### Work a dealt card
 

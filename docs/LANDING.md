@@ -244,7 +244,8 @@ While any card has been merging longer than `timeouts.merging_nag`
 its age, and the exact command that clears it (the open land judgement's
 command, or `nova-sprint land <card> --head <sha> --reason "<why>"`). It
 is one line for the whole queue, never one per card. It stops when the
-queue clears, and goes only to a coordinator hooked on the bus
+queue clears, and goes only to a coordinator hooked on the bus, and never
+to one whose hook shows as `nexus/<name>`: Nexus never starts a turn on it
 (`modules/steps/nag.go`, `tla/MergeNag.tla`). `nova-sprint check` prints
 CHECK RED with the same facts while any card is merging past
 `merging_nag`. `landing_stall` now defaults to 300.

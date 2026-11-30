@@ -19,13 +19,14 @@ const MergingNagCard = "merging-nag"
 // gets one nudge every merging_nag_every with how many are past it, the
 // oldest and its age, and the command that clears that one: its open land
 // judgement's, else its hand landing. None past it is no nudge, so the
-// nag stops the tick the queue clears.
+// nag stops the tick the queue clears. A coordinator hooked as
+// nexus/<row> (Inputs.Nexus) gets none: Nexus never starts a turn on it.
 func (t *tick) mergingNag() []Nudge {
 	limit := seconds(cmp.Or(t.tmo.MergingNag, Engine.Timeouts.MergingNag))
 	every := seconds(cmp.Or(t.tmo.MergingNagEvery, Engine.Timeouts.MergingNagEvery))
 	row := t.coordinatorRow()
-	if r, ok := t.v.Rows[row]; !ok || !Hooked(r) || !t.present(row) {
-		return nil // the bus only queues to an absent row: a nag a second would pile up there
+	if r, ok := t.v.Rows[row]; !ok || !Hooked(r) || !t.nagged(row) {
+		return nil // the bus only queues to an absent row: a nag a second would pile up there; Nexus never acts on it
 	}
 	n, oldest, age := 0, "", time.Duration(0)
 	for _, p := range t.v.Producers("merging") {
