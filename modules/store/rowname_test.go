@@ -28,6 +28,8 @@ func TestSeat(t *testing.T) {
 		{"/rowan", "/rowan", false},
 		{"rowan/", "rowan/", false},
 		{"/", "/", false},
+		{"nexus/sprint", "nexus/sprint", false}, // the run's own name is no Nexus AI's seat
+		{"sprint", "sprint", true},
 	} {
 		seat, ok := Seat(c.in)
 		if seat != c.seat || ok != c.ok {

@@ -98,6 +98,9 @@ func TestParseWhoKeysBySeat(t *testing.T) {
 	who, err = ParseWho([]byte("WHO OK present=2\nnexus/emma\t3m\tnx-e\nemma\t2m\tbare-e\n"))
 	require.NoError(t, err)
 	assert.Equal(t, "nexus/emma", who["emma"].Name, "the nexus/ hook holds the seat whatever the order")
+	who, err = ParseWho([]byte("WHO OK present=2\nnexus/sprint\t1m\tnx-s\nsprint\t9m\trun\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]Presence{"sprint": {Name: "sprint", Uptime: "9m", Session: "run"}}, who, "nexus/sprint never stands in for the run's hook")
 	_, err = ParseWho([]byte("WHO OK present=2\nnexus/rowan\t1m\nnexus/rowan\t2m\n"))
 	require.Error(t, err, "a bus name twice is refused, as before")
 }

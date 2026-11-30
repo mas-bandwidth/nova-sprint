@@ -72,6 +72,10 @@ func TestNexusPrefixIsTheSeat(t *testing.T) {
 		r = w.do("carol", "hold", bad, "--reason", "r")
 		want(t, r, 1, "(hold) is not a name the sprint takes")
 	}
+	want(t, w.do("other/carol", "help"), 0) // a verb that acts as no one runs whatever NOVA_SPRINT_AS holds
+	want(t, w.do("other/carol", "hold", "alice", "--reason", "r"), 1, "(NOVA_SPRINT_AS) is not a name")
+	want(t, w.do("carol", "hold", "alice", "--reason", "r", "--as", "other/carol"), 1, "(--as) is not a name")
+	want(t, w.do("nexus/carol", "friend", "set", "nexus/dave", "--width", "2"), 0, "FRIEND dave ")
 	before := w.snap(t)
 	for n := range before.Rows {
 		if strings.Contains(n, "/") {
