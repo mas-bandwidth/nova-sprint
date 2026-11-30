@@ -115,10 +115,13 @@ func Serve(ctx context.Context, c Config, out func(string)) error {
 		return err
 	}
 	r.Records, r.ModelHarnesses, r.RecordRoutes = c.Records, recs.Harnesses, c.Providers == ""
-	// the worker's own health probe of each provider records outages
-	// (health.go); each trial run gets a key proxy of its own (runStep)
+	// the worker's provider gate for trial deals (health.go): its probe
+	// with a provider's health key, or the failures its proxy sees from
+	// every job; each trial run gets a key proxy of its own (runStep)
 	r.Health = &ProviderHealth{}
 	r.ProbeProvider = proxy.ProbeRoute
+	health, now := r.Health, r.Now
+	proxy.OnUpstream = func(route string, ok bool) { health.Observe(route, ok, now()) }
 	out(fmt.Sprintf("worker: key-proxy routes %s (%s); %d model records name a harness, %s for a model without one",
 		cmp.Or(strings.Join(proxy.RouteNames(), ","), "none"), recs.from, len(recs.Harnesses), cmp.Or(c.Harness, DefaultHarnessName)))
 	return r.ServeRow(ctx, c.Row, cmp.Or(c.Harness, DefaultHarnessName))

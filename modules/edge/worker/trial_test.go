@@ -237,6 +237,26 @@ func trialRunner_internal(t *testing.T, wall ReserveWall, ref Referee) (*Runner,
 // record it left; required: its receipt named a referee.
 func trialStep_internal(t *testing.T, r *Runner, id string, doneWhen []string, required bool) JobRecord {
 	t.Helper()
+	rec, jobDir := trialRecord_internal(t, r, id, doneWhen, required)
+	if err := r.rebaseAndTestStep_internal(context.Background(), jobDir, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// trialStage_internal runs the referee's staging check of id on r (the
+// record trialStep_internal judges), and returns the record and its error.
+func trialStage_internal(t *testing.T, r *Runner, id string) (JobRecord, error) {
+	t.Helper()
+	rec, jobDir := trialRecord_internal(t, r, id, nil, true)
+	err := r.refereeStage_internal(context.Background(), jobDir, &rec)
+	return rec, err
+}
+
+// trialRecord_internal is id's harvested ok trial work record on base
+// testPriorSHA, written, and its job directory.
+func trialRecord_internal(t *testing.T, r *Runner, id string, doneWhen []string, required bool) (JobRecord, string) {
+	t.Helper()
 	rec := JobRecord{Consumer: id, Producer: "p1", Stream: "schema-go", Kind: "work", Row: "vision.ds", Repo: "o/r", Forge: "github", Gen: 2, StreamRef: "sprint/s1",
 		Branch: "sprint/s1/" + id, BaseSHA: testPriorSHA, PushedHead: testCommitSHA, StartedAt: 1000, DeadlineAt: 1000 + 5400,
 		DoneWhen: doneWhen, Isolation: IsolationTrial, RefereeRequired: required, Outcome: Outcome{Result: "ok", Head: testCommitSHA}}
@@ -250,10 +270,7 @@ func trialStep_internal(t *testing.T, r *Runner, id string, doneWhen []string, r
 	if err := os.WriteFile(filepath.Join(r.RootDir, RemotesDir, id), []byte(recordRemote_internal(rec)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.rebaseAndTestStep_internal(context.Background(), jobDir, &rec); err != nil {
-		t.Fatal(err)
-	}
-	return rec
+	return rec, jobDir
 }
 
 func envValue_internal(env []string, name string) (string, bool) {
@@ -383,20 +400,32 @@ func TestTrialRefereeRedCases(t *testing.T) {
 	}
 }
 
-// With BaseRed the referee must be red at the untouched base; green there
-// is a fault naming the referee.
+// With BaseRed the referee must be red at the untouched base, checked at
+// staging before the attempt starts: red lets it start (kept, so a second
+// card on the base does not run it again), green is a configuration's
+// (TrialConfigError: the card is held, no attempt spent). The head's step
+// runs only the head.
 func TestTrialRefereeBaseRed(t *testing.T) {
 	t.Parallel()
 	w := newRefereeWall_internal()
 	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
-	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "ok" || rec.RefereeBase != "red" {
-		t.Fatalf("green at the head, red at the base: got %+v base %q", rec.Outcome, rec.RefereeBase)
+	rec, err := trialStage_internal(t, r, id)
+	if err != nil || rec.RefereeBase != "red" {
+		t.Fatalf("red at the base: %v base %q", err, rec.RefereeBase)
+	}
+	n := len(w.calls)
+	if _, err := trialStage_internal(t, r, id); err != nil || len(w.calls) != n {
+		t.Fatalf("the base's red again: %v, %d more calls, want it kept", err, len(w.calls)-n)
+	}
+	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "ok" || len(w.calls) != n+6 {
+		t.Fatalf("green at the head: got %+v after %d calls, want ok from the head's run alone", rec.Outcome, len(w.calls)-n)
 	}
 	w = newRefereeWall_internal()
 	w.answer = func(_, key string) string { return "EXPECTED-" + key } // the base answers too
 	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
-	if rec := trialStep_internal(t, r, id, nil, true); rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "green at the untouched base") {
-		t.Fatalf("green at the base too: want a fault naming the referee, got %+v", rec.Outcome)
+	var ce *TrialConfigError
+	if _, err := trialStage_internal(t, r, id); !errors.As(err, &ce) || !strings.Contains(ce.Why, "green at the untouched base") {
+		t.Fatalf("green at the base too: %v, want a configuration's refusal naming the referee", err)
 	}
 }
 
@@ -1047,6 +1076,9 @@ func TestTrialRunsNeverReusePaths(t *testing.T) {
 	t.Parallel()
 	w := newRefereeWall_internal()
 	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
+	if _, err := trialStage_internal(t, r, id); err != nil {
+		t.Fatal(err)
+	}
 	trialStep_internal(t, r, id, []string{"go test ./go"}, true)
 	seen := map[string]string{}
 	var builds []string
@@ -1295,8 +1327,8 @@ func TestTrialStartsFromThePinnedBase(t *testing.T) {
 	if job.PriorHead != "" || job.Finding != "" || rec.PriorHead != "" {
 		t.Fatalf("job prior %q finding %q record prior %q: want the pinned base and no finding", job.PriorHead, job.Finding, rec.PriorHead)
 	}
-	if job.Deadline != 7200*time.Second-2*TrialRefereeBudget || !rec.RefereeBaseRed {
-		t.Fatalf("harness deadline %s: want the card's less twice the referee's budget", job.Deadline)
+	if job.Deadline != 7200*time.Second-TrialRefereeBudget || !rec.RefereeBaseRed {
+		t.Fatalf("harness deadline %s: want the card's less the referee's budget (the base's run is at staging)", job.Deadline)
 	}
 	w := newRefereeWall_internal()
 	r, id := trialRunner_internal(t, w, Referee{})
@@ -1548,8 +1580,18 @@ func TestTrialNoPushAndConfigFaults(t *testing.T) {
 	w := newRefereeWall_internal()
 	w.buildSeconds = int(TrialRefereeBudget / time.Second)
 	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
-	if got := trialStep_internal(t, r, id, nil, true); !strings.HasPrefix(got.Outcome.Reason, card.MissingRoute+" trial-config ") {
-		t.Fatalf("a referee plan over its budget: %+v, want a route fault", got.Outcome)
+	// after the start a plan over its budget is nothing scoreable: a fail
+	// at the report, never a hold
+	stepped := trialStep_internal(t, r, id, nil, true)
+	stepped.TrialStarted = true
+	if stepped.Outcome.Result != "fault" || !strings.Contains(stepped.Outcome.Reason, "plan needs") || r.trialFinal_internal(stepped).Outcome.Result != "fail" {
+		t.Fatalf("a referee plan over its budget after the start: %+v, want a fail at the report", stepped.Outcome)
+	}
+	// at staging (the base's run) it is a configuration's
+	r, id = trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir(), BaseRed: true})
+	var ce *TrialConfigError
+	if _, err := trialStage_internal(t, r, id); !errors.As(err, &ce) || !strings.Contains(ce.Why, "plan needs") {
+		t.Fatalf("a referee plan over its budget at staging: %v, want a configuration's refusal", err)
 	}
 }
 
@@ -1602,35 +1644,34 @@ func fakeTrialUsers_internal(t *testing.T) *TrialUsers {
 	return tu
 }
 
-// Redesign 1 and 3: once a trial's harness started no fault exists. A fault
-// after the start (the worker could not judge it) is void; a route fault (a
-// configuration's) still holds the card; before the start a fault stands.
-// A result whose run overlapped an outage the worker's own probe recorded is
-// void; an outage only the attempt's traffic showed (proxy statuses) is
-// none.
-func TestTrialFinalVoids(t *testing.T) {
+// Every started attempt is scored (Glenn's final design). A fault after
+// the start (the worker could not judge it), a route fault found only after
+// the start included, is a fail, nothing scoreable; before the start a
+// fault and a route fault stand. The provider's health never touches a
+// started attempt: its result stands whether the attempt's own traffic
+// drew 503s or the worker's gate found the provider down during the run,
+// with the real health record and key proxy wired (so it can fail).
+func TestTrialFinalScoresEveryStartedAttempt(t *testing.T) {
 	t.Parallel()
 	r, _ := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
 	rec := JobRecord{Kind: "work", Isolation: IsolationTrial, TrialStarted: true, RunStartedAt: 1500, TrialProvider: "deepseek"}
-	rec.Outcome = Outcome{Result: "fault", Reason: "referee did not run: the judge exited 137"}
-	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fail" || !card.Void(got.Reason) {
-		t.Fatalf("a fault after the start: %+v, want void", got)
-	}
-	rec.Outcome = Outcome{Result: "fault", Reason: trialConfigReason_internal("the referee is green at the base")}
-	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fault" {
-		t.Fatalf("a configuration's route fault: %+v, want it to hold the card", got)
+	for _, why := range []string{"referee did not run: the judge exited 137", trialConfigReason_internal("the referee is green at the base"), "staging fault: an export failed"} {
+		rec.Outcome = Outcome{Result: "fault", Reason: why}
+		if got := r.trialFinal_internal(rec).Outcome; got.Result != "fail" || !strings.Contains(got.Reason, "nothing scoreable") || !strings.Contains(got.Reason, why) {
+			t.Fatalf("a fault after the start (%s): %+v, want a fail naming it", why, got)
+		}
 	}
 	pre := rec
-	pre.TrialStarted, pre.Outcome = false, Outcome{Result: "fault", Reason: "the harness did not start: no slot"}
-	if got := r.trialFinal_internal(pre).Outcome; got.Result != "fault" {
-		t.Fatalf("a fault before the start: %+v, want it to stand", got)
+	pre.TrialStarted = false
+	for _, why := range []string{"the harness did not start: no slot", trialConfigReason_internal("no referee directory")} {
+		pre.Outcome = Outcome{Result: "fault", Reason: why}
+		if got := r.trialFinal_internal(pre).Outcome; got != pre.Outcome {
+			t.Fatalf("a fault before the start: %+v, want it to stand", got)
+		}
 	}
-	// the worker's real health record and key proxy: the probe finds the
-	// provider up, then the attempt's own traffic draws 503s through its
-	// run's proxy (the parent's route and transport); no window opens, and
-	// its fail stands (fourth review, finding 6: this half could not fail
-	// before, with no health record wired)
 	r.Health, r.Proxy = &ProviderHealth{}, trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
+	health, now := r.Health, r.Now
+	r.Proxy.OnUpstream = func(route string, ok bool) { health.Observe(route, ok, now()) }
 	down := false
 	r.ProbeProvider = func(context.Context, string) error {
 		if down {
@@ -1654,28 +1695,23 @@ func TestTrialFinalVoids(t *testing.T) {
 			t.Fatalf("the attempt's request: %d, want the provider's 503 through the run's proxy", w.Code)
 		}
 	}
-	reprobe()
-	rec.Outcome = Outcome{Result: "fail", Reason: "tests red"}
-	if r.providerDown_internal("deepseek") {
-		t.Fatal("the attempt's own 503s opened an outage window")
+	if !r.providerDown_internal("deepseek") {
+		t.Fatal("three failures seen: the gate does not have the provider down for the next deal")
 	}
-	if got := r.trialFinal_internal(rec).Outcome; card.Void(got.Reason) || got.Result != "fail" {
-		t.Fatalf("an outage the attempt drew: %+v, want its fail to stand", got)
-	}
-	// the worker's own probe finds the provider down during the run
 	down = true
 	reprobe()
-	if !r.providerDown_internal("deepseek") {
-		t.Fatal("the probe's outage is not recorded")
-	}
-	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fail" || !card.Void(got.Reason) || !strings.Contains(got.Reason, "own probe") {
-		t.Fatalf("a run during the probe's outage: %+v, want void", got)
+	for _, res := range []Outcome{{Result: "fail", Reason: "tests red"}, {Result: "ok", Head: testCommitSHA}} {
+		rec.Outcome = res
+		if got := r.trialFinal_internal(rec).Outcome; got != res {
+			t.Fatalf("a run during an outage: %+v, want %+v to stand", got, res)
+		}
 	}
 }
 
-// Redesign 4: a worker that restarts mid-trial voids the attempt: reported,
-// counted, never released free, never pushed.
-func TestTrialRestartVoids(t *testing.T) {
+// A worker that cannot go on with a started trial (its restart found the
+// job unreadable) scores it a fail: reported, counted, never released
+// free, never pushed.
+func TestTrialReleaseScoresAStartedAttempt(t *testing.T) {
 	t.Parallel()
 	sp := &cr2Sprint{}
 	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
@@ -1688,11 +1724,11 @@ func TestTrialRestartVoids(t *testing.T) {
 	r.releaseNoBlame_internal(context.Background(), rec, "its worker restarted")
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if len(sp.releases) != 0 || len(sp.reports) != 1 || sp.reports[0].Result != "fail" || !card.Void(sp.reports[0].Reason) {
-		t.Fatalf("releases %v reports %+v: want one void report and no release", sp.releases, sp.reports)
+	if len(sp.releases) != 0 || len(sp.reports) != 1 || sp.reports[0].Result != "fail" || !strings.Contains(sp.reports[0].Reason, "its worker restarted") {
+		t.Fatalf("releases %v reports %+v: want one fail report and no release", sp.releases, sp.reports)
 	}
 	if g := r.Git.(*trialGit_internal); len(g.pushLog) != 0 {
-		t.Fatalf("a void attempt pushed: %v", g.pushLog)
+		t.Fatalf("a failed attempt pushed: %v", g.pushLog)
 	}
 	if got := r.harvestPartialPush_internal(context.Background(), jobDir, rec); got != "" {
 		t.Fatalf("a trial's partial push: %q", got)
@@ -1948,6 +1984,52 @@ func TestTrialCollectIncomplete(t *testing.T) {
 			t.Errorf("the worker's read failing: %v, %d collects, want the worker's refusal and none", err, len(g.collected)-before)
 		case c.name == "whole" && (err != nil || len(g.collected) != before+1 || !g.collected[before].InPathsOnly):
 			t.Errorf("a whole copy: %v %+v, want collected within PATHS only", err, g.collected)
+		}
+	}
+}
+
+// roomWall_internal is cr2Wall with a bench's free disk for trials.
+type roomWall_internal struct {
+	cr2Wall
+	room error
+}
+
+func (w *roomWall_internal) TrialRoom(string) error { return w.room }
+
+// Bench health before the deal: a trial card the worker takes while its
+// disk is short is given back before its attempt starts, no report.
+// Reversed: room enough goes on.
+func TestTrialTakeGivesBackWithoutDisk(t *testing.T) {
+	t.Parallel()
+	for _, room := range []error{errors.New("trial refused: 1 bytes free on /w's file system"), nil} {
+		sp := &trialTakeSprint{cr2Sprint{kind: "work", next: NextResponse{Row: "vision.ds", State: card.Up, Width: 1, Working: []ConsumerSummary{{ID: "p1.w1", Kind: "work", Gen: 2}}}}}
+		r := cr2Runner_internal(t, sp, &roomWall_internal{room: room}, &cr2Procs{}, time.Unix(1000, 0))
+		_ = r.RunConsumer(context.Background(), sp.next, sp.next.Working[0])
+		sp.mu.Lock()
+		released := len(sp.releases) == 1 && strings.Contains(sp.releases[0], "bytes free")
+		reports := len(sp.reports)
+		sp.mu.Unlock()
+		if room != nil && (!released || reports != 0) {
+			t.Fatalf("a short disk: releases %v reports %d, want it given back unstarted", sp.releases, reports)
+		}
+		if room == nil && released {
+			t.Fatalf("room enough: given back: %v", sp.releases)
+		}
+	}
+}
+
+// A configuration the attempt would trip over is found at staging, before
+// the start, a route fault holding the card: a referee the receipt named
+// and none kept, or no referee directory on the bench. Reversed: a kept
+// referee with its directory passes.
+func TestTrialRefereeConfigAtStaging(t *testing.T) {
+	t.Parallel()
+	for name, ref := range map[string]Referee{"none kept": {}, "no directory": {Command: "./dispatch", Dir: "/nonexistent/schema-referee"}, "ok": {Command: "./dispatch", Dir: t.TempDir()}} {
+		r, id := trialRunner_internal(t, newRefereeWall_internal(), ref)
+		_, err := trialStage_internal(t, r, id)
+		var ce *TrialConfigError
+		if (name == "ok") != (err == nil) || name != "ok" && !errors.As(err, &ce) {
+			t.Errorf("%s: %v, want a configuration's refusal (none for ok)", name, err)
 		}
 	}
 }

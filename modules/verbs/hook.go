@@ -256,13 +256,20 @@ func (e *Engine) unhook(ctx context.Context, snap store.Snapshot, target, actor 
 // tick returns it or names its refusal as an engine judgement.
 func handBack(snap store.Snapshot, row, why string) (card.Plan, string) {
 	var plans []card.Plan
-	var back, kept []store.Card
+	var back, kept, trials []store.Card
 	for _, id := range slices.Sorted(maps.Keys(snap.Cards)) {
 		c := snap.Cards[id]
 		if c.Holder != row || !live(c) {
 			continue
 		}
-		if p, err := withdraw(snap, []store.Card{c}, card.Returned(row, why)); err == nil {
+		if trialTaken(snap, c) && c.State == card.Working {
+			// a trial attempt stays its row's: its worker scores it when
+			// it comes back (on the head it collected, else a fail), or the
+			// run's tick scores it a fail; it is never dealt again free
+			trials = append(trials, c)
+			continue
+		}
+		if p, err := withdraw(snap, []store.Card{c}, card.Returned(row, why), false); err == nil {
 			plans, back = append(plans, p), append(back, c)
 		} else {
 			kept = append(kept, c)
@@ -278,6 +285,9 @@ func handBack(snap store.Snapshot, row, why string) (card.Plan, string) {
 	}
 	if len(kept) > 0 {
 		line += "; returned by the run's next tick: " + idList(kept)
+	}
+	if len(trials) > 0 {
+		line += "; trial attempts kept for their worker to score (never dealt again free): " + idList(trials)
 	}
 	return plan, line
 }

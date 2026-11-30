@@ -685,6 +685,19 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 			return err
 		}
 		rec.BaseGates = verdicts
+		if err := r.refereeStage_internal(ctx, job.JobDir, rec); err != nil {
+			// before the start: a configuration's holds the card, the
+			// bench's is a fault counted toward the cap
+			reason := "staging fault: the referee: " + err.Error()
+			var conf *TrialConfigError
+			if errors.As(err, &conf) {
+				reason = trialConfigReason_internal(conf.Why)
+			}
+			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: reason}
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+reason, 0)
+			return err
+		}
 	}
 	if err := writeJobMD_internal(*job); err != nil {
 		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: " + err.Error()}

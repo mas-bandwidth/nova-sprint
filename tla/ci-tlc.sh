@@ -16,13 +16,14 @@
 #   BaseRed.tla with BaseRed.cfg (the base-red judgement) must pass;
 #     its witnesses BaseRedNoPush, BaseRedQuietSwallows and reach checks BaseRedNever{Opens,Replaced}
 #     must be violated
-#   TrialIsolation.tla with TrialIsolation.cfg (a trial: no fault after
-#     the start, voids final and never re-dealt or pushed, outage windows
-#     only from the worker's probe, the kill before the outputs are read,
-#     two trials under two uids, the two-tier referee and its nonce, counted
-#     and capped pre-start faults) must pass; its witnesses, one cfg on it
-#     per design switch (TrialIsolation<Switch>.cfg), and reach checks
-#     TrialIsolationNever{Ok,Held,Void} must be violated
+#   TrialIsolation.tla with TrialIsolation.cfg (a trial: every started
+#     attempt scored, ok or fail on its head; faults and holds only before
+#     the start, counted and capped; the operator's invalidation the only
+#     exclusion; the kill before the outputs are read; two trials under two
+#     uids; the two-tier referee and its nonce) must pass; its witnesses,
+#     one cfg on it per design switch (TrialIsolation<Switch>.cfg), and
+#     reach checks TrialIsolationNever{Ok,Held,Excluded,Withdrawn} must be
+#     violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
 #     reach check AnsweredQuietNeverReopens must be violated
@@ -309,14 +310,14 @@ for m in NeverOpens NeverReplaced; do
 done
 # TrialIsolation's reach checks and witnesses: each a cfg on the one model,
 # a design switch turned on (the module's header names each one's invariant).
-for m in NeverOk NeverHeld NeverVoid; do
+for m in NeverOk NeverHeld NeverExcluded NeverWithdrawn; do
     run "reach-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 for m in RefereeEarly LeakReason ExcuseAtBase NoNonceCheck SkipMissingReferee \
          CandidateInDriver SamePath SharedShm SkipLandlockCheck FaultOnBroke \
          AgentFaultHonored GateTextFault BaseNoTimePasses RelaunchOnFault \
          BoundsShared ResumeFromNow PushHeads NoFaultCap ProxyStatusFault RestartRedeal \
-         WithdrawRedeal AttemptOutage PushOnVoid ReadBeforeKill SkipReset SameUid; do
+         WithdrawRedeal AttemptVoid ProbeVoid PostStartHold ReadBeforeKill SkipReset SameUid; do
     run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1

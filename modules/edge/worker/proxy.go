@@ -35,6 +35,11 @@ type (
 		// model), and none is sent.
 		API   string
 		NoKey bool
+		// HealthKey is the provider's health key, a key of its own apart
+		// from the attempts' (the key's name with _HEALTH, when the worker's
+		// environment holds it): the only key the health probe sends, so the
+		// probe never shares the attempts' key or rate limit. nil: none.
+		HealthKey func() (string, error)
 	}
 	KeyProxy struct {
 		Routes     map[string]ProxyRoute
@@ -52,6 +57,10 @@ type (
 		// it uses (nil: its own).
 		Strict bool
 		Parent *KeyProxy
+		// OnUpstream hears each upstream request's outcome by route (ok:
+		// answered; else 402, 429, 5xx or no answer): the worker's provider
+		// health, which only gates the deal of a trial card.
+		OnUpstream func(route string, ok bool)
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -59,6 +68,18 @@ type (
 
 // maxBody_internal is the most of one response body the proxy passes on.
 const maxBody_internal = 16 << 20
+
+// observe_internal tells the root proxy's OnUpstream (the worker's
+// provider health) what an upstream request to route came to: answered,
+// or failed (402, 429, 5xx, no answer). A run's proxy tells its parent's.
+func (p *KeyProxy) observe_internal(route string, ok bool) {
+	for p != nil && p.Parent != nil {
+		p = p.Parent
+	}
+	if p != nil && p.OnUpstream != nil {
+		p.OnUpstream(route, ok)
+	}
+}
 
 // RecordStatus keeps code as job's last provider status: a failure (402,
 // 429, 5xx, a response cut short as 502). An answered request ends it only
@@ -214,7 +235,7 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("proxy refused: missing API key for route %s: %s", route.Name, edge.RedactN(cause, edge.FailureMax)), http.StatusServiceUnavailable)
 		return
 	}
-	p.forward_internal(w, r, u, route.API, key, job)
+	p.forward_internal(w, r, u, route.Name, route.API, key, job)
 }
 
 // resolveRoute_internal is the request's route: the first path segment when
@@ -361,6 +382,9 @@ func (p *KeyProxy) SetRoutes(providers []Provider, lookup func(string) (string, 
 		route := ProxyRoute{Name: pr.Name, UpstreamURL: pr.Upstream, AllowedHosts: []string{pr.Host}, API: pr.API, NoKey: pr.Key == ""}
 		if !route.NoKey {
 			route.Key = EnvKey(pr.Key, lookup)
+			if v, ok := lookup(pr.Key + HealthKeySuffix); ok && strings.TrimSpace(v) != "" {
+				route.HealthKey = EnvKey(pr.Key+HealthKeySuffix, lookup)
+			}
 		}
 		routes[pr.Name] = route
 	}
@@ -450,7 +474,7 @@ func hostAllowed_internal(host string, allowed []string) bool {
 	}
 	return false
 }
-func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, api, apiKey, job string) {
+func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, routeName, api, apiKey, job string) {
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
 		http.Error(w, "proxy refused: invalid request: "+err.Error(), http.StatusBadRequest)
@@ -482,6 +506,7 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 		// a harness that hung up before the answer is no provider failure
 		if r.Context().Err() == nil {
 			p.RecordStatus(job, http.StatusBadGateway)
+			p.observe_internal(routeName, false)
 		}
 		http.Error(w, "proxy upstream fault: "+err.Error(), http.StatusBadGateway)
 		return
@@ -489,8 +514,10 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		p.RecordStatus(job, resp.StatusCode)
+		p.observe_internal(routeName, false)
 	} else {
 		p.answered_internal(job, sent)
+		p.observe_internal(routeName, true)
 	}
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
@@ -602,14 +629,26 @@ func sseErrorEvent_internal(b []byte) bool {
 	return strings.Contains(s, "event: error") || strings.Contains(s, `"type":"error"`) || strings.Contains(s, `"type": "error"`)
 }
 
+// HealthKeySuffix names a provider's health key: its key's name with it.
+const HealthKeySuffix = "_HEALTH"
+
+// ErrNoHealthKey: the provider has no health key apart from the attempts'
+// key, so the worker does not probe it (health.go gates on the failures it
+// saw instead).
+var ErrNoHealthKey = errors.New("no health key apart from the attempts' key")
+
 // ProbeRoute is the worker's own health probe of provider (health.go): a GET
-// of its models list through its route, with its key; nil when it answers
-// below 500 and not 429.
+// of its models list through its route with its health key, never the
+// attempts' key (ErrNoHealthKey without one; a provider that takes no key
+// is probed with none); nil when it answers below 500 and not 429.
 func (p *KeyProxy) ProbeRoute(ctx context.Context, provider string) error {
 	r := httptest_internal(ctx, provider)
 	route, ok := p.resolveRoute_internal(r)
 	if !ok {
 		return fmt.Errorf("no route %s", provider)
+	}
+	if !route.NoKey && route.HealthKey == nil {
+		return ErrNoHealthKey
 	}
 	u, _, err := resolveTargetURL_internal(route, r)
 	if err != nil {
@@ -619,10 +658,10 @@ func (p *KeyProxy) ProbeRoute(ctx context.Context, provider string) error {
 	if err != nil {
 		return err
 	}
-	if route.Key != nil {
-		key, err := route.Key()
+	if !route.NoKey {
+		key, err := route.HealthKey()
 		if err != nil || strings.TrimSpace(key) == "" {
-			return fmt.Errorf("the worker's key for %s is missing (%v)", provider, err)
+			return fmt.Errorf("the worker's health key for %s is missing (%v)", provider, err)
 		}
 		if route.API == "anthropic" {
 			req.Header.Set("X-Api-Key", strings.TrimSpace(key))

@@ -130,9 +130,10 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 	p.job, _ = buildJob_internal(next, info, jobDir, r.ProxyAddr, r.Now())
 	p.rec = rec
 	if trialJob_internal(rec) && rec.TrialStarted && rec.State != JobHarvested {
-		// the worker restarted mid-attempt: void, never run or judged again
-		p.rec.State, p.rec.Outcome = JobHarvested, trialVoid_internal("the worker restarted mid-attempt")
-		r.logStep_internal(rec.Row, rec.Consumer, "resume", "trial attempt void: the worker restarted mid-attempt", 0)
+		// the worker restarted mid-attempt, its head not collected: scored
+		// a fail, never run again (a harvested one is judged on its head)
+		p.rec.State, p.rec.Outcome = JobHarvested, trialUnscoreable_internal("the worker restarted mid-attempt, before its head was collected")
+		r.logStep_internal(rec.Row, rec.Consumer, "resume", "trial attempt failed: the worker restarted before its head was collected", 0)
 		return
 	}
 	p.job.PreMerge = rec.PreMerge // staging's, for the prompt of a job run again; a job staged again stages it afresh
@@ -165,11 +166,12 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 func (r *Runner) releaseNoBlame_internal(ctx context.Context, rec JobRecord, why string) {
 	jobDir := filepath.Join(r.RootDir, "jobs", rec.Consumer)
 	if trialJob_internal(rec) && rec.TrialStarted {
-		// a started trial attempt is never given back free: it is void,
-		// reported, counted as an attempt, and nothing of it is pushed
-		rec.State, rec.Outcome = JobReporting, trialVoid_internal(why)
+		// a started trial attempt is never given back free: the worker
+		// cannot go on judging it, so it is scored a fail, reported,
+		// counted as an attempt, and nothing of it is pushed
+		rec.State, rec.Outcome = JobReporting, trialUnscoreable_internal(why)
 		r.report("job record "+rec.Consumer, WriteJobRecord(jobDir, rec))
-		r.report("the void report of "+rec.Consumer, r.send_internal(ctx, jobDir, rec))
+		r.report("the report of "+rec.Consumer, r.send_internal(ctx, jobDir, rec))
 		return
 	}
 	if fileExists_internal(jobDir) {

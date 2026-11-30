@@ -49,11 +49,12 @@ func TestTickTrialDealsOnlyToBenchRows(t *testing.T) {
 	o.requireState("p2", "working")
 }
 
-// TestTrialWithdrawVoidsAStartedAttempt: a trial's taken work consumer past
-// its deadline is never given back free: it ends done, result fail, its
-// reason void, one bounce spent, the producer back for its next attempt.
-// Reversed: an ordinary stream's is withdrawn (failed, no bounce).
-func TestTrialWithdrawVoidsAStartedAttempt(t *testing.T) {
+// TestTrialWithdrawScoresAStartedAttempt: a trial's taken work consumer
+// past its deadline (late) is never given back free: it is scored a fail,
+// done with result fail and the withdraw's note, one bounce spent, the
+// producer back for its next attempt. Reversed: an ordinary stream's is
+// withdrawn (failed, no bounce).
+func TestTrialWithdrawScoresAStartedAttempt(t *testing.T) {
 	t.Parallel()
 	for _, trial := range []bool{true, false} {
 		s := newSim(t)
@@ -78,8 +79,8 @@ func TestTrialWithdrawVoidsAStartedAttempt(t *testing.T) {
 		if trial {
 			assert.Equal(t, "done", c.State)
 			assert.Equal(t, "fail", c.Result)
-			assert.True(t, card.Void(c.Reason), c.Reason)
-			assert.Equal(t, 1, p.Bounces, "a void counts as an attempt")
+			assert.True(t, strings.HasPrefix(c.Reason, card.TrialWithdrawnPrefix), c.Reason)
+			assert.Equal(t, 1, p.Bounces, "a withdrawn attempt counts as one")
 		} else {
 			assert.Equal(t, "fail", c.State)
 			assert.Equal(t, 0, p.Bounces)

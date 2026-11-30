@@ -552,11 +552,22 @@ func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
 		return err
 	}
 	// no quota holds a trial: the space it may fill is checked before it starts
+	return w.TrialRoom(j.JobDir)
+}
+
+// TrialRoom: the file systems a trial is staged on (dir's, the trial
+// users' root) have trialMinFreeBytes free, else why not. The worker asks
+// it before it takes a trial card (pass.go), and again at staging.
+func (w *OSReserveWall) TrialRoom(dir string) error {
 	free := freeBytes_internal
-	if w.TrialUsers.FreeBytes != nil {
+	if w.TrialUsers != nil && w.TrialUsers.FreeBytes != nil {
 		free = w.TrialUsers.FreeBytes
 	}
-	for _, p := range []string{j.JobDir, w.TrialUsers.Root} {
+	paths := []string{dir}
+	if w.TrialUsers != nil {
+		paths = append(paths, w.TrialUsers.Root)
+	}
+	for _, p := range paths {
 		if n, err := free(p); err != nil || n < trialMinFreeBytes {
 			return fmt.Errorf("trial refused: %d bytes free on %s's file system (%v), under the %d a trial is staged with", n, p, err, trialMinFreeBytes)
 		}

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
 )
 
 // Trial isolation (CARD-CONTRACT "Trial isolation"; Glenn, 2026-11-30: "I
@@ -594,33 +593,26 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 	return out, nil
 }
 
-// trialVoid_internal is a void trial attempt's outcome: a fail whose reason
-// starts card.VoidPrefix, final, counted as an attempt (its bounce), never
-// scored, never dealt again free.
-func trialVoid_internal(why string) Outcome {
-	return Outcome{Result: "fail", Reason: TailBytes([]byte(card.VoidPrefix+" "+why), MaxReasonBytes)}
-}
-
 // trialFinal_internal is a trial record as it is reported. Before its
 // harness started a fault stands (the bench's setup, counted toward the
-// card's cap). Once started no fault exists: a fault (the worker could not
-// judge it: an export, a gate or the referee that did not run) is void,
-// unless it is a route fault (a configuration's, which holds the card); and
-// an ok or fail whose run overlapped a provider outage the worker's own
-// probe recorded is void.
+// card's cap; a configuration's route fault holds the card). Once started
+// every attempt is scored (CARD-CONTRACT "Trial isolation"): ok or fail on
+// the head it left, and whatever kept the worker from judging it (an
+// export, the copy, a gate or the referee that did not run, a budget gone,
+// a configuration found only now) is a fail, nothing scoreable. Only the
+// coordinator excludes a result (nova-sprint trial invalidate).
 func (r *Runner) trialFinal_internal(rec JobRecord) JobRecord {
-	if !trialJob_internal(rec) || !rec.TrialStarted || card.Void(rec.Outcome.Reason) {
+	if !trialJob_internal(rec) || !rec.TrialStarted || rec.Outcome.Result != "fault" {
 		return rec
 	}
-	if _, route := card.RouteFault(rec.Outcome.Reason); rec.Outcome.Result == "fault" && !route {
-		rec.Outcome = trialVoid_internal("the worker could not judge the attempt: " + rec.Outcome.Reason)
-		return rec
-	}
-	if from, to, ok := r.outageDuring_internal(rec.TrialProvider, rec.RunStartedAt, r.Now().Unix()); ok && (rec.Outcome.Result == "ok" || rec.Outcome.Result == "fail") {
-		rec.Outcome = trialVoid_internal(fmt.Sprintf("the run overlapped a %s outage the worker's own probe recorded (%s to %s); the result stood as %s: %s",
-			rec.TrialProvider, time.Unix(from, 0).UTC().Format(time.RFC3339), time.Unix(to, 0).UTC().Format(time.RFC3339), rec.Outcome.Result, rec.Outcome.Reason))
-	}
+	rec.Outcome = trialUnscoreable_internal(rec.Outcome.Reason)
 	return rec
+}
+
+// trialUnscoreable_internal is a started trial attempt's outcome when
+// nothing of it could be scored: a fail, naming why.
+func trialUnscoreable_internal(why string) Outcome {
+	return Outcome{Result: "fail", Reason: TailBytes([]byte("trial attempt failed, nothing scoreable: "+why), MaxReasonBytes)}
 }
 
 // ErrBeforeStart marks a wall's refusal or failure before its command ran

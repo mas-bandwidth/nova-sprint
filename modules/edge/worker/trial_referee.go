@@ -379,40 +379,95 @@ func lastLine_internal(out []byte) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// refereeStep_internal runs rec's referee after its DONE-WHENs and stream
-// gates (the protocol above), at the head and, with BaseRed, at the
-// untouched base, where it must be red. A trial whose receipt named a
-// referee (rec.RefereeRequired) faults when the kept referee, its
-// directory, the wall or the git to run it is missing: never green without
-// it. red: the attempt is not green, and out is its outcome.
-func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *JobRecord) (out Outcome, red bool) {
-	fault := func(why string) (Outcome, bool) {
-		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: TailBytes([]byte("referee did not run: "+why), MaxReasonBytes)}, true
-	}
-	ref, ok, err := r.refereeOf_internal(rec.Consumer)
+// refereeAt_internal is rec's kept referee and the directory of it on this
+// bench, its wall and git, or why there is none: a configuration's, found
+// at staging before the attempt starts (TrialConfigError), and after the
+// start only if it changed, then nothing scoreable. ok false with no error:
+// the receipt named no referee.
+func (r *Runner) refereeAt_internal(rec JobRecord) (ref Referee, refDir string, rw RefereeWall, tg TrialGit, ok bool, err error) {
+	ref, ok, err = r.refereeOf_internal(rec.Consumer)
 	switch {
 	case err != nil:
-		return fault(err.Error())
+		return ref, "", nil, nil, false, err
 	case !ok && rec.RefereeRequired:
-		return fault("the take receipt named a referee and none is kept for " + rec.Consumer)
+		return ref, "", nil, nil, false, &TrialConfigError{Why: "the take receipt named a referee and none is kept for " + rec.Consumer}
 	case !ok:
-		return Outcome{}, false
+		return ref, "", nil, nil, false, nil
 	}
 	rw, okWall := r.Wall.(RefereeWall)
 	tg, okGit := r.Git.(TrialGit)
 	if r.Wall == nil || r.Git == nil || !okWall || !okGit {
-		return fault("this worker's wall or git cannot run a referee")
+		return ref, "", nil, nil, false, &TrialConfigError{Why: "this worker's wall or git cannot run a referee"}
 	}
 	dirs := RefereeDirs(ref.Dir)
-	refDir := ""
 	for _, d := range dirs {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
-			refDir = d
-			break
+			return ref, d, rw, tg, true, nil
 		}
 	}
-	if refDir == "" {
-		return fault(fmt.Sprintf("no referee directory (%s) is a directory on %s: deploy it there", strings.Join(dirs, ", "), r.Host))
+	return ref, "", nil, nil, false, &TrialConfigError{Why: fmt.Sprintf("no referee directory (%s) is a directory on %s: deploy it there", strings.Join(dirs, ", "), r.Host)}
+}
+
+// refereeStage_internal checks rec's referee at staging, before the
+// attempt starts, so a configuration's error holds the card instead of
+// failing an attempt: the referee kept, its directory on this bench, and,
+// with BaseRed, the whole protocol at the untouched base, which must be
+// red (green, or a plan over its budget, is a TrialConfigError; a red is
+// kept per repository, base and referee for the life of the worker). Any
+// other error is the bench's, a fault before the start.
+func (r *Runner) refereeStage_internal(ctx context.Context, jobDir string, rec *JobRecord) error {
+	ref, refDir, rw, tg, ok, err := r.refereeAt_internal(*rec)
+	if err != nil || !ok || !ref.BaseRed || rec.BaseSHA == "" {
+		return err
+	}
+	key := "referee\x00" + rec.Repo + "\x00" + rec.BaseSHA + "\x00" + ref.Command + "\x00" + refDir
+	r.mu.Lock()
+	_, red := r.trialBase[key]
+	r.mu.Unlock()
+	if red {
+		rec.RefereeBase = verdictWord_internal(false)
+		return nil
+	}
+	info, err := readReceipt_internal(jobDir)
+	if err != nil {
+		return err
+	}
+	budget := TrialRefereeBudget
+	if rec.DeadlineAt > 0 { // the base's run comes out of the attempt's time, never the head's reserve
+		budget = min(budget, time.Unix(rec.DeadlineAt, 0).Sub(r.Now())-time.Duration(rec.TrialReserve)*time.Second-r.Timeouts.Push)
+	}
+	b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget)
+	switch {
+	case b.config:
+		return &TrialConfigError{Why: "the referee at the base: " + b.fault}
+	case b.fault != "":
+		return fmt.Errorf("the referee at the base did not run: %s", b.fault)
+	case b.green:
+		return &TrialConfigError{Why: "the referee is green at the untouched base " + rec.BaseSHA + ", so it does not tell the work from none: fix the referee (" + r.refereeLogPath_internal(*rec) + " on " + r.Host + ")"}
+	}
+	rec.RefereeBase = verdictWord_internal(false)
+	r.mu.Lock()
+	r.trialBase[key] = true
+	r.mu.Unlock()
+	return nil
+}
+
+// refereeStep_internal runs rec's referee at its head after its DONE-WHENs
+// and stream gates (the protocol above); its configuration and the base's
+// red were checked at staging (refereeStage_internal). Whatever keeps it
+// from a verdict now is a fault the report scores a fail
+// (trialFinal_internal): never green without it. red: the attempt is not
+// green, and out is its outcome.
+func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *JobRecord) (out Outcome, red bool) {
+	fault := func(why string) (Outcome, bool) {
+		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: TailBytes([]byte("referee did not run: "+why), MaxReasonBytes)}, true
+	}
+	ref, refDir, rw, tg, ok, err := r.refereeAt_internal(*rec)
+	switch {
+	case err != nil:
+		return fault(err.Error())
+	case !ok:
+		return Outcome{}, false
 	}
 	info, err := readReceipt_internal(jobDir)
 	if err != nil {
@@ -427,28 +482,12 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 		return min(TrialRefereeBudget, left)
 	}
 	v := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.Outcome.Head, info.Brief, info.Paths, rw, tg, budget())
-	if v.config {
-		return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal(v.fault)}, true
-	}
 	if v.fault != "" {
 		return fault(v.fault)
 	}
 	rec.RefereeHead = verdictWord_internal(v.green)
 	if !v.green {
 		return Outcome{Result: "fail", Head: rec.PushedHead, Reason: "referee red; the DONE-WHENs were green; the referee's log is kept on " + r.Host + " at " + logPath}, true
-	}
-	if ref.BaseRed && rec.BaseSHA != "" {
-		b := r.refereeRun_internal(ctx, *rec, ref, refDir, rec.BaseSHA, info.Brief, info.Paths, rw, tg, budget())
-		if b.config {
-			return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal("at the base: " + b.fault)}, true
-		}
-		if b.fault != "" {
-			return fault("at the base: " + b.fault)
-		}
-		rec.RefereeBase = verdictWord_internal(b.green)
-		if b.green {
-			return Outcome{Result: "fault", Head: rec.PushedHead, Reason: trialConfigReason_internal("the referee is green at the untouched base " + rec.BaseSHA + " too, so it does not tell the work from none: fix the referee (" + logPath + " on " + r.Host + ")")}, true
-		}
 	}
 	return Outcome{}, false
 }
@@ -485,12 +524,9 @@ func (r *Runner) keepRefereeLog_internal(rec JobRecord, what, rev string, res Wa
 // refereeReserve_internal is the referee's time reserved out of a trial
 // card's deadline: its budget, twice with the base's run; none without a
 // referee.
-func refereeReserve_internal(referee, baseRed bool) time.Duration {
-	switch {
-	case !referee:
+func refereeReserve_internal(referee, _ bool) time.Duration {
+	if !referee {
 		return 0
-	case baseRed:
-		return 2 * TrialRefereeBudget
 	}
-	return TrialRefereeBudget
+	return TrialRefereeBudget // the base's run is at staging, out of the attempt's time
 }

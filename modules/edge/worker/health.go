@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,12 +10,14 @@ import (
 	"time"
 )
 
-// Provider health for trials (CARD-CONTRACT "Trial isolation"): the
-// worker's own probe of each provider, never a status an attempt's traffic
-// drew, records outage windows. While a provider is down the worker takes
-// no trial card of its models (it gives one back before the attempt
-// starts), and a trial attempt whose run overlapped a recorded window is
-// void (trialFinal_internal).
+// Provider health for trials (CARD-CONTRACT "Trial isolation") gates the
+// deal only: while a provider is down the worker takes no trial card of its
+// models (it gives one back before the attempt starts). It never touches a
+// started attempt, which is scored on its head whatever the provider did.
+// A provider is down when the worker's own probe with its health key (a
+// key apart from the attempts', ProbeRoute) found it so, or, without one,
+// when the worker's requests to it from every job failed observedFailures
+// times in a row, the last within observedFor.
 
 // HealthEvery is how often the worker probes its providers, and
 // ProbeTimeout how long one probe may take (a provider that does not answer
@@ -52,6 +55,40 @@ type ProviderHealth struct {
 	mu      sync.Mutex
 	last    time.Time
 	windows map[string][]healthWindow_internal
+	// seen is the failures the worker saw in a row by provider, and when
+	// the last was (Observe)
+	seen map[string]observed_internal
+}
+
+// observed_internal is a provider's failures in a row and the last one's
+// time.
+type observed_internal struct {
+	fails int
+	last  time.Time
+}
+
+// The failures the worker saw from every job that put a provider down
+// (when it has no health key): observedFailures in a row, the last within
+// observedFor.
+const (
+	observedFailures = 3
+	observedFor      = 5 * time.Minute
+)
+
+// Observe is the key proxy's OnUpstream: one upstream request to provider
+// answered (ok) or failed, at now.
+func (h *ProviderHealth) Observe(provider string, ok bool, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.seen == nil {
+		h.seen = map[string]observed_internal{}
+	}
+	if ok {
+		delete(h.seen, provider)
+		return
+	}
+	o := h.seen[provider]
+	h.seen[provider] = observed_internal{fails: o.fails + 1, last: now}
 }
 
 // probeHealth_internal probes every provider route with the worker's own
@@ -77,6 +114,9 @@ func (r *Runner) probeHealth_internal(ctx context.Context, row string) {
 		if ctx.Err() != nil {
 			return // the worker stopping is no outage
 		}
+		if errors.Is(err, ErrNoHealthKey) {
+			continue // no key apart from the attempts': the failures seen decide
+		}
 		h.mu.Lock()
 		if h.windows == nil {
 			h.windows = map[string][]healthWindow_internal{}
@@ -95,7 +135,8 @@ func (r *Runner) probeHealth_internal(ctx context.Context, row string) {
 	}
 }
 
-// providerDown_internal: the worker's own probe last found provider down.
+// providerDown_internal: the worker's gate has provider down: its own
+// probe's window open, or the failures it saw in a row (Observe).
 func (r *Runner) providerDown_internal(provider string) bool {
 	if r.Health == nil {
 		return false
@@ -103,27 +144,11 @@ func (r *Runner) providerDown_internal(provider string) bool {
 	r.Health.mu.Lock()
 	defer r.Health.mu.Unlock()
 	ws := r.Health.windows[provider]
-	return len(ws) > 0 && ws[len(ws)-1].to == 0
-}
-
-// outageDuring_internal is the first recorded outage of provider that
-// overlaps [from, to] (an open one runs to now), and whether there is one.
-func (r *Runner) outageDuring_internal(provider string, from, to int64) (int64, int64, bool) {
-	if r.Health == nil || provider == "" {
-		return 0, 0, false
+	if len(ws) > 0 && ws[len(ws)-1].to == 0 {
+		return true
 	}
-	r.Health.mu.Lock()
-	defer r.Health.mu.Unlock()
-	for _, w := range r.Health.windows[provider] {
-		end := w.to
-		if end == 0 {
-			end = to
-		}
-		if w.from <= to && end >= from {
-			return w.from, end, true
-		}
-	}
-	return 0, 0, false
+	o := r.Health.seen[provider]
+	return o.fails >= observedFailures && r.Now().Sub(o.last) < observedFor
 }
 
 // trialProvider_internal is the provider route of model (<route>/<model>),
@@ -136,4 +161,22 @@ func (r *Runner) trialProvider_internal(model string) (string, bool) {
 		return "", false
 	}
 	return provider, slices.Contains(r.Proxy.RouteNames(), provider)
+}
+
+// trialTakeGate_internal is why this worker gives back the trial card it
+// just took before its attempt starts ("" to go on): its provider down at
+// the worker's gate, or too little disk to stage it (TrialRoom).
+func (r *Runner) trialTakeGate_internal(info TakeInfo) string {
+	if info.Kind != "work" || info.Isolation != IsolationTrial {
+		return ""
+	}
+	if provider, _ := r.trialProvider_internal(info.Model); r.providerDown_internal(provider) {
+		return "trial not started: provider " + provider + " is down at this worker's gate"
+	}
+	if w, ok := r.Wall.(interface{ TrialRoom(string) error }); ok {
+		if err := w.TrialRoom(r.RootDir); err != nil {
+			return "trial not started: " + err.Error()
+		}
+	}
+	return ""
 }
