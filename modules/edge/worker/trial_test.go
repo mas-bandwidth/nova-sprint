@@ -701,13 +701,13 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 		case e.oldSandbox:
 			return edge.Result{ExitCode: 2, Stderr: "nova-sandbox: unknown verb roots"}, nil
 		case e.sharedShm:
-			return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=host\n"}, nil
+			return edge.Result{Stdout: "/usr ro\n/bin ro\n/opt ro\n/dev ro\n/dev/shm rw\nshm=host\n"}, nil
 		case e.privateShm:
-			return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=private\n"}, nil
+			return edge.Result{Stdout: "/usr ro\n/bin ro\nshm=private\n"}, nil
 		case e.noShmLine:
-			return edge.Result{Stdout: "/usr\n/bin\n/dev\n"}, nil
+			return edge.Result{Stdout: "/usr ro\n/bin ro\n"}, nil
 		}
-		return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=none\n"}, nil
+		return edge.Result{Stdout: minimalRootsOutput_internal}, nil
 	}
 	e.cmds = append(e.cmds, c)
 	return edge.Result{}, nil
@@ -1037,6 +1037,75 @@ func TestTrialGoEnvAndCaseIDs(t *testing.T) {
 	for _, id := range []string{".", "..", "build", "a/b"} {
 		if refereeCaseIDOK(id) {
 			t.Errorf("case id %q admitted", id)
+		}
+	}
+}
+
+// minimalRootsOutput_internal is `nova-sandbox roots --system-roots minimal`
+// on amd-2 (nova-tools #6527, 691cb7d49).
+const minimalRootsOutput_internal = `/usr ro
+/bin ro
+/sbin ro
+/lib ro
+/lib64 ro
+/etc ro
+/run/systemd/resolve ro
+/proc ro
+/dev/zero ro
+/dev/full ro
+/dev/random ro
+/dev/urandom ro
+/dev/null rw
+/dev/tty rw
+shm=none
+`
+
+// The roots answer is read strictly: amd-2's minimal answer passes, its
+// grants the roots; every malformed or unsafe answer is refused whole.
+// Reads only the files /dev/null and /dev/tty are (device files on every
+// bench); no time, socket or process.
+func TestParseSandboxRoots(t *testing.T) {
+	t.Parallel()
+	roots, err := parseSandboxRoots_internal(minimalRootsOutput_internal)
+	if err != nil || len(roots) != 14 || roots[0] != "/usr" || roots[13] != "/dev/tty" {
+		t.Fatalf("amd-2's minimal answer: %q %v", roots, err)
+	}
+	if _, err := parseSandboxRoots_internal("/System ro\n/usr ro\n/Library ro\n/dev/null rw\nshm=none"); err != nil {
+		t.Fatalf("no final newline: %v", err)
+	}
+	good := "/usr ro\n/dev/null rw\n"
+	for name, out := range map[string]string{
+		"empty":                    "",
+		"no shm line":              good,
+		"shm=host":                 good + "shm=host\n",
+		"shm=private":              good + "shm=private\n",
+		"shm=none not last":        good + "shm=none\n/bin ro\n",
+		"shm=none twice":           good + "shm=none\nshm=none\n",
+		"shm only":                 "shm=none\n",
+		"blank line":               "/usr ro\n\n/dev/null rw\nshm=none\n",
+		"two final newlines":       good + "shm=none\n\n",
+		"trailing space":           "/usr ro \nshm=none\n",
+		"shm trailing space":       good + "shm=none \n",
+		"two spaces":               "/usr  ro\nshm=none\n",
+		"a tab":                    "/usr\tro\nshm=none\n",
+		"no mode":                  "/usr\nshm=none\n",
+		"bad mode":                 "/usr rx\nshm=none\n",
+		"upper mode":               "/usr RO\nshm=none\n",
+		"relative path":            "usr ro\nshm=none\n",
+		"unclean path":             "/usr/ ro\nshm=none\n",
+		"dotted path":              "/usr/../opt ro\nshm=none\n",
+		"opt":                      "/usr ro\n/opt ro\nshm=none\n",
+		"under opt":                "/usr ro\n/opt/nova/sdk ro\nshm=none\n",
+		"dev itself":               "/usr ro\n/dev ro\nshm=none\n",
+		"dev shm rw":               "/usr ro\n/dev/shm rw\nshm=none\n",
+		"dev shm ro":               "/usr ro\n/dev/shm ro\nshm=none\n",
+		"under dev shm":            "/usr ro\n/dev/shm/x rw\nshm=none\n",
+		"rw outside dev":           "/usr ro\n/tmp rw\nshm=none\n",
+		"rw usr":                   "/usr rw\nshm=none\n",
+		"rw dev path not a device": "/usr ro\n/dev/no-such-device-xyz rw\nshm=none\n",
+	} {
+		if roots, err := parseSandboxRoots_internal(out); err == nil {
+			t.Errorf("%s: %q admitted as %q", name, out, roots)
 		}
 	}
 }

@@ -404,13 +404,49 @@ var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox doe
 // before the next trial wall asks again.
 const sandboxProbeRetry = 10 * time.Minute
 
+// parseSandboxRoots_internal reads `nova-sandbox roots --system-roots
+// minimal` (nova-tools #6527): one line per grant in the order applied,
+// `<absolute path> ro` or `<absolute path> rw`, one space between, then
+// last exactly `shm=none` (the output's one final newline allowed). It is
+// refused, whole, for any line that does not parse; a last line other than
+// shm=none (shm=host: the host's /dev/shm, shared by every wall); /opt or
+// anything under it (Linux's SDK, serialize in it), /dev itself, or
+// /dev/shm or anything under it among the grants; an rw grant that is not
+// a device file under /dev; or no grant at all. The grants' paths are the
+// roots.
+func parseSandboxRoots_internal(out string) ([]string, error) {
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) < 2 || lines[len(lines)-1] != "shm=none" {
+		return nil, fmt.Errorf("the last line is %q, not shm=none, or no grant precedes it", lines[len(lines)-1])
+	}
+	var roots []string
+	for i, line := range lines[:len(lines)-1] {
+		f := strings.Split(line, " ")
+		if len(f) != 2 || !filepath.IsAbs(f[0]) || filepath.Clean(f[0]) != f[0] || (f[1] != "ro" && f[1] != "rw") {
+			return nil, fmt.Errorf("line %d %q is not <absolute path> ro|rw", i+1, line)
+		}
+		p := f[0]
+		switch {
+		case pathUnder_internal(p, "/opt"):
+			return nil, fmt.Errorf("line %d grants %s, under /opt (the SDK and serialize on Linux)", i+1, p)
+		case p == "/dev" || pathUnder_internal(p, "/dev/shm"):
+			return nil, fmt.Errorf("line %d grants %s: /dev itself or /dev/shm is shared storage", i+1, p)
+		case f[1] == "rw":
+			fi, err := os.Stat(p)
+			if !pathUnder_internal(p, "/dev") || err != nil || fi.Mode()&os.ModeDevice == 0 {
+				return nil, fmt.Errorf("line %d grants %s rw, not a device file under /dev (%v)", i+1, p, err)
+			}
+		}
+		roots = append(roots, p)
+	}
+	return roots, nil
+}
+
 // trialSandbox_internal is the bench's nova-sandbox minimal system roots,
-// asked (`nova-sandbox roots --system-roots minimal`: one absolute root a
-// line, then a shm=<value> line) and kept. The value must be none (Linux:
-// /dev/shm closed, SysV IPC and mqueue refused by seccomp), the one value
-// nova-sandbox's minimal mode reports; any other (host, private), or no
-// line, refuses: a value no implementation produces is no promise. A failed answer is
-// ErrNoMinimalRoots, kept sandboxProbeRetry, then asked again.
+// asked (`nova-sandbox roots --system-roots minimal`, read by
+// parseSandboxRoots_internal: /dev/shm closed, SysV IPC and mqueue refused
+// by seccomp, shm=none) and kept. A failed answer is ErrNoMinimalRoots,
+// kept sandboxProbeRetry, then asked again.
 func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, error) {
 	w.probeMu.Lock()
 	defer w.probeMu.Unlock()
@@ -423,19 +459,13 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 	}
 	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "roots", "--system-roots", "minimal"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
-	var roots []string
-	shm := ""
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		switch line = strings.TrimSpace(line); {
-		case strings.HasPrefix(line, "shm="):
-			shm = strings.TrimPrefix(line, "shm=")
-		case filepath.IsAbs(line):
-			roots = append(roots, filepath.Clean(line))
-		}
-	}
+	roots, perr := parseSandboxRoots_internal(res.Stdout)
 	w.minimalRoots, w.minimalErr = roots, nil
-	if err != nil || res.ExitCode != 0 || shm != "none" || len(roots) == 0 {
-		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d, shm=%q, %d roots, %v)", ErrNoMinimalRoots, bin, res.ExitCode, shm, len(roots), err)
+	switch {
+	case err != nil || res.ExitCode != 0:
+		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d: %s %v)", ErrNoMinimalRoots, bin, res.ExitCode, strings.TrimSpace(res.Stderr), err)
+	case perr != nil:
+		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: %w)", ErrNoMinimalRoots, bin, perr)
 	}
 	if ctx.Err() == nil { // a stop mid-probe is no answer
 		w.probedAt = now
