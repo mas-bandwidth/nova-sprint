@@ -494,6 +494,45 @@ for base -> main); a base merge later reverted on base is still reachable
 and lands; a base that moves faster than its CI restarts the promotion's
 gate each time.
 
+## A stream that lands on its base (2026-11-30)
+
+Emma, 2026-11-30: a stream on a trial branch (`--base port/c2`, `port/go2`,
+...) that never merges into main had its cards merged onto `port/<lang>` and
+then held `merging`, on base, waiting for a promotion `port/<lang>` -> main
+that never comes, so no card finished; the workaround was `--mode hand
+--forge none` and `nova-sprint land` card by card. Landed means on main is
+the rule for a workstream base that main does take; for a base that main
+never takes there was no way to say so.
+
+- **`--land main|base`** (`stream add`, `stream set`; store
+  `Stream.Land`, `SetStreamLand`, column `sprint.streams.land`, round 34):
+  `main`, the default (stored as `''`), is the rule above, unchanged.
+  `base`: a card is **landed when its merge is on the stream's base**.
+- **On a stream that lands on its base** a land result that is not on main
+  is `Landed{Head, Merge, Base}`, never `OnBase`; the reason reads `landed on
+  base <base> at <merge>` (`store.LandedOnBaseReason`; Migrate leaves it
+  landed, and the base watch counts the merge as the sprint's own). No
+  promote request is ever asked for it.
+- **A hand landing** on such a stream merges onto the base as before and
+  records the card landed there at once, with no read of main; a card
+  already on base (recorded before the switch) is landed at its recorded
+  merge with no second merge.
+- **Switching an existing stream** to `--land base`: its cards already on
+  base no longer wait for a promotion. The next tick asks each a land
+  request as for any merging card; `LandPass` finds every head already on
+  the base and answers landed at the base's tip, so they land with no new
+  merge and no CI. `stream set --base` is not refused for them. Switching
+  back to `main` leaves landed cards landed.
+- **Modelled** in `tla/Steps.tla`: `BaseLands` (s2 in the `landbase`
+  scenario, `StepsLandBase.cfg`), `LandedOnMain` admitting a landed
+  producer of a stream that lands on its base, and `BaseLandsNeverWait` (no
+  producer of such a stream is ever recorded on base). Reversed witness
+  `StepsBaseLandWaitsForMain` (the code before this change: the stream's
+  land ignored) breaks it; reach check `StepsNeverLandedOnItsBase`; the
+  steps trace walk plays `landbase` (`steps-walk-landbase-<seed>`, group
+  steps-land). Not modelled: switching a stream's land (BaseLands is a
+  constant); `TestTickLandsOnItsBase` covers it in the code.
+
 ## Kept from the first design
 
 - **Conflicts are stitched, not prevented.** Every card declares its paths

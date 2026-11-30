@@ -798,6 +798,21 @@ model and harness wherever they are named).
   `TestFunctionalMigrateRound32`, `TestViewFoldEqualsBuild`,
   `TestStreamRemove`, `TestStreamRemoveRefusals`,
   `TestStreamRemoveCardAddedBetween`.
+- Where a stream lands (round 34, 2026-11-30; a trial `port/<lang>` base
+  never merges into main, so its cards waited on base for good): `Stream`
+  gains `Land`, a column of `sprint.streams` (`text NOT NULL DEFAULT ''`,
+  CHECK `''` or `'base'`): `''` (`StreamLandMain`) lands a stream's
+  producers on main, `base` (`StreamLandBase`) on its base (LANDING.md, "A
+  stream that lands on its base"). `SetStreamLand{Stream, Land}` sets it,
+  refused when unchanged; a value outside `StreamLands` is `ErrInvalid`;
+  `PutStream` keeps it (a removed stream comes back landing on main). A
+  round-33 store is upgraded in place (round33Hash,
+  testdata/schema-round33.sql); a stream image logged before round 34 reads
+  as main. Migrate's move of producers landed off main back to merging
+  leaves those whose reason starts `landed on base ` (`LandedOnBaseReason`).
+  The trace projection does not project SetStreamLand, as for
+  SetStreamForge. Tests: `TestRound33Hash`, the conformance case `stream
+  land`, `TestFunctionalMigrateRound33`.
 - A policy version read by its name (2026-11-11, no schema change):
   `Store.PoliciesNamed(kind, name, max)`, the newest max versions of a kind
   under a name, newest first, read from `sprint.policy`, which grows with
