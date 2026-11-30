@@ -91,6 +91,12 @@ More accepted cards per wall hour from the same machine: throughput across cards
 | Voting on decisions | ❌ |
 | Exploration with pruning | ❌ |
 | Inky first, escalating to a paid model | ❌ |
+| Ultracode's N attempts and M reviewers per card class from a table fitted to our card logs (SPLIT, arXiv:2610.23255), not one fixed N | ❌ |
+| Ultracode attempts that branch from a prior trajectory's key turn (conversation and workspace at turn k) instead of starting over (SWE-Replay, arXiv:2601.22129) | ❌ |
+| An early-abort policy for ultracode attempts on log-calibrated signals (turn count, the same gate failure repeated, edit churn), off by default (CER, arXiv:2609.31995) | ❌ |
+| Turn-level best-of-N: N candidate actions per turn sharing one prefill (arXiv:2611.06868); self-selection unproven | ❌ |
+| Ultracode attempts diversified by seed and temperature through the key proxy (today: inky's fresh seed per request and a prompt angle per attempt) | ❌ |
+| tla/AttemptGroup.tla trace-bound to the attempt group (its Trace seam) | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)

@@ -141,6 +141,12 @@
      ("width-voting" "Voting on decisions")
      ("width-explore-prune" "Exploration with pruning")
      ("width-inky-first" "Inky first, escalating to a paid model")
+     ("width-ultra-split-table" "Ultracode's N attempts and M reviewers per card class from a table fitted to our card logs (SPLIT, arXiv:2610.23255), not one fixed N")
+     ("width-ultra-branch-replay" "Ultracode attempts that branch from a prior trajectory's key turn (conversation and workspace at turn k) instead of starting over (SWE-Replay, arXiv:2601.22129)")
+     ("width-ultra-early-abort" "An early-abort policy for ultracode attempts on log-calibrated signals (turn count, the same gate failure repeated, edit churn), off by default (CER, arXiv:2609.31995)")
+     ("width-ultra-turn-best-of-n" "Turn-level best-of-N: N candidate actions per turn sharing one prefill (arXiv:2611.06868); self-selection unproven")
+     ("width-ultra-seed-temperature" "Ultracode attempts diversified by seed and temperature through the key proxy (today: inky's fresh seed per request and a prompt angle per attempt)")
+     ("width-ultra-trace-binding" "tla/AttemptGroup.tla trace-bound to the attempt group (its Trace seam)")
      )
    :columns (("done" "done"))
    :cells (
@@ -152,6 +158,12 @@
      ("width-voting" "done" "t-width-voting")
      ("width-explore-prune" "done" "t-width-explore-prune")
      ("width-inky-first" "done" "t-width-inky-first")
+     ("width-ultra-split-table" "done" "t-width-ultra-split-table")
+     ("width-ultra-branch-replay" "done" "t-width-ultra-branch-replay")
+     ("width-ultra-early-abort" "done" "t-width-ultra-early-abort")
+     ("width-ultra-turn-best-of-n" "done" "t-width-ultra-turn-best-of-n")
+     ("width-ultra-seed-temperature" "done" "t-width-ultra-seed-temperature")
+     ("width-ultra-trace-binding" "done" "t-width-ultra-trace-binding")
      ))
   (:id "width-measure" :type :roadmap :title "Width: the benchmark and the scorecard"
    :rows (
@@ -174,9 +186,9 @@
   (:id "t-width-tuning" :type :task :title "Width tuning against the whole machine (with inky counters)" :state :todo
    :note "Stella's six, 6. Why: the right number of lanes depends on the whole M5 Max (GPU, memory, CI, the harnesses), not on inky alone. Use inky's counters (prefill and decode share, memory per lane, queueing) to find the knee. Measure: the scorecard at each width, the chosen width at its peak.")
   (:id "t-width-best-of-n" :type :task :title "Best-of-N judged by tests" :state :todo
-   :note "Why: N cheap attempts with tests as the judge can beat one expensive attempt. Where the tests are thin a judge lane picks. Measure: accepted cards per wall hour and the difficulty ceiling against a single attempt, at equal cost.")
+   :note "Why: N cheap attempts with tests as the judge can beat one expensive attempt. Where the tests are thin a judge lane picks. Measure: accepted cards per wall hour and the difficulty ceiling against a single attempt, at equal cost. Built 2026-11-30 as ultracode mode behind nova-sprint worker --attempts (rowan/parallel-attempts, not merged, not measured).")
   (:id "t-width-writer-reviewer" :type :task :title "Writer plus reviewer lanes" :state :todo
-   :note "Why: a reviewer lane catches what the writer misses before CI and the coordinator do. Measure: reverts and bounced cards per merged card, and accepted cards per hour, against a writer alone.")
+   :note "Why: a reviewer lane catches what the writer misses before CI and the coordinator do. Measure: reverts and bounced cards per merged card, and accepted cards per hour, against a writer alone. Built 2026-11-30 as ultracode mode's pre-submit reviewers behind nova-sprint worker --reviews (rowan/parallel-attempts, not merged, not measured).")
   (:id "t-width-planner-critic" :type :task :title "Planner plus critic" :state :todo
    :note "Why: a bad plan wastes a whole card; a critic is cheap next to that. Measure: cards merged on the first plan, and the difficulty ceiling, against planning alone.")
   (:id "t-width-verification-lane" :type :task :title "Verification lane" :state :todo
@@ -189,6 +201,18 @@
    :note "Why: on hard cards several approaches in parallel, with the losers cut early, reach answers a single line misses. Measure: the difficulty ceiling, and cost per accepted card, against no exploration.")
   (:id "t-width-inky-first" :type :task :title "Inky-first escalation to a paid model" :state :todo
    :note "Why: local lanes are nearly free; a paid model only where inky fails keeps cost down without lowering the ceiling. Measure: cost per accepted card and the share escalated, with the difficulty ceiling held.")
+  (:id "t-width-ultra-split-table" :type :task :title "Ultracode's N attempts and M reviewers per card class from a table fitted to our card logs (SPLIT, arXiv:2610.23255), not one fixed N" :state :todo
+   :note "Ultra.Classes (modules/edge/worker/attempts.go) is the seam: per tier caps on N and M; v1 ships none (the flags' widths). Fit P(submit correct) per class from a labelled pilot of the card logs (the ultracode step log line names attempts, reviews, rounds, fixes and the winner).")
+  (:id "t-width-ultra-branch-replay" :type :task :title "Ultracode attempts that branch from a prior trajectory's key turn (conversation and workspace at turn k) instead of starting over (SWE-Replay, arXiv:2601.22129)" :state :todo
+   :note "v2 of ultracode. With inky's prefix retention a branched attempt's prefill is nearly free (real card turns are about 116:1 prefill to decode). Needs the harness's conversation at turn k and the attempt's tree at that turn.")
+  (:id "t-width-ultra-early-abort" :type :task :title "An early-abort policy for ultracode attempts on log-calibrated signals (turn count, the same gate failure repeated, edit churn), off by default (CER, arXiv:2609.31995)" :state :todo
+   :note "The seam exists: groupOptions.Aborts cancels an attempt as no outcome (never a fail). No policy ships. A false abort kills an attempt that would have passed, so measure the abort's precision on logs first.")
+  (:id "t-width-ultra-turn-best-of-n" :type :task :title "Turn-level best-of-N: N candidate actions per turn sharing one prefill (arXiv:2611.06868); self-selection unproven" :state :todo
+   :note "A later option, not v1; inky's n completions (rowan/n-completions) would serve it.")
+  (:id "t-width-ultra-seed-temperature" :type :task :title "Ultracode attempts diversified by seed and temperature through the key proxy (today: inky's fresh seed per request and a prompt angle per attempt)" :state :todo
+   :note "The wall admits only an OpenCodeConfig with empty model entries, so temperature needs that admission widened, or the key proxy setting seed and temperature per attempt key (<consumer>~a<k>).")
+  (:id "t-width-ultra-trace-binding" :type :task :title "tla/AttemptGroup.tla trace-bound to the attempt group (its Trace seam)" :state :todo
+   :note "Owed with the model: a walk of runAttemptGroup_internal on fake hooks, its groupOptions.Trace steps checked against AttemptGroup.tla's actions, as tla/check-trace.sh does for the others.")
   (:id "t-width-benchmark" :type :task :title "The benchmark: a repeated schema port to a new language" :state :todo
    :note "Why: one fixed, repeatable task makes contenders comparable: the schema ported to a language it is not yet in, run again from scratch with no cross-talk between runs (no shared memory, branches or notes). Contenders: DeepSeek, inky variants (modes, widths) and the strategies above. It is also the parity proof for running inside Nexus (Runs inside Nexus, below).")
   (:id "t-width-scorecard" :type :task :title "The scorecard" :state :todo
