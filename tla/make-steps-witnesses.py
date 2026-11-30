@@ -26,7 +26,7 @@ INVARIANTS = [
     "RefusedOnlyByRace", "BudgetKept", "BlockerPreemptsInOneTick", "PreemptYoungest",
     "PolicyFailsToDefault", "AfterKept", "AfterNeverHolds", "MergingCovered", "NoDealWithoutPolicy",
     "ResolveFromState", "DealIsTake", "DealtWithinKTicks", "VerdictHasItsRead",
-    "NeverDealtAbsent", "NeverDealtUnadmitted", "AdmissionShown", "LandedOnMain", "BaseLandsNeverWait", "OnePerLane", "ExpiryNeverSilent",
+    "NeverDealtAbsent", "NeverDealtUnadmitted", "AdmissionShown", "LandedOnMain", "BaseLandsNeverWait", "NeverPromotedOffItsLand", "OnePerLane", "ExpiryNeverSilent",
     "LapsedReleased", "HandEmptyWhenClosed", "OfferedIsAccepted",
 ]
 PROPERTIES = ["ReadyDealtWhenRoom", "FaultedReadReadAgain"]
@@ -38,9 +38,9 @@ SCENARIOS = {
     "pre":   {"K": 2, "MaxAtt": 2, "MaxBounce": 0, "MaxEnv": 2, "MaxArrive": 2, "Budget": 2, "Pack": 2},
     "deal":  {"K": 4, "MaxAtt": 2, "MaxBounce": 1, "MaxEnv": 1, "MaxArrive": 1, "Budget": 2, "Pack": 2},
     "land":  {"K": 2, "MaxAtt": 1, "MaxBounce": 0, "MaxEnv": 2, "MaxArrive": 3, "Budget": 2, "Pack": 2},
-    # land with s2 landing on its base (BaseLands): a trial branch never
-    # merged into main (Emma, 2026-11-30).
-    "landbase": {"K": 2, "MaxAtt": 1, "MaxBounce": 0, "MaxEnv": 0, "MaxArrive": 3, "Budget": 2, "Pack": 2},
+    # land with s2's land switched between main and its base (w.bl,
+    # SetLand): a trial branch never merged into main (Emma, 2026-11-30).
+    "landbase": {"K": 2, "MaxAtt": 1, "MaxBounce": 0, "MaxEnv": 2, "MaxArrive": 3, "Budget": 2, "Pack": 2},
     "burst": {"K": 2, "MaxAtt": 2, "MaxBounce": 0, "MaxEnv": 0, "MaxArrive": 4, "Budget": 1, "Pack": 1},
     # pre packed one group per op: a tick of several ops, so an op reads
     # cards an earlier op of the same tick wrote (the predicted fence).
@@ -86,6 +86,7 @@ REACH = {
     "StepsNeverPromoteRequested": ("land", "a promote request is dispatched for a producer on base"),
     "StepsNeverLandedOffMainBase": ("land", "a producer of a workstream base lands (on main)"),
     "StepsNeverLandedOnItsBase": ("landbase", "a producer of a stream that lands on its base lands there, off main"),
+    "StepsNeverLandSwitched": ("landbase", "a stream is set to land on its base with a judged card still on base"),
     "StepsNeverCarried": ("burst", "the budget carries inbox items to the next tick"),
     "StepsNeverUndealt": ("burst", "a producer left ready with room two ticks opens undealt"),
 }
@@ -211,14 +212,23 @@ WITNESSES = [
     ("StepsLandedBeforeMain", "LandedOnMain", "land",
      "A landed result is a Landed whatever the stream's base: a merge\n"
      "onto a workstream base records landed before it is on main.",
-     [("LandKind(k, p) == IF k = \"promote\" \\/ MainBase[Stream[p]] \\/ Stream[p] \\in BaseLands THEN \"landed\" ELSE \"onbase\"",
-       "LandKind(k, p) == \"landed\"   \\* FAULT: was onbase off a main base", 1)]),
+     [("LandKind(V, k, p) == IF k = \"promote\" \\/ MainBase[Stream[p]] THEN \"landed\"\n                     ELSE IF Stream[p] \\in V.bl THEN \"baselanded\" ELSE \"onbase\"",
+       "LandKind(V, k, p) == \"landed\"   \\* FAULT: was onbase off a main base", 1)]),
     ("StepsBaseLandWaitsForMain", "BaseLandsNeverWait", "landbase",
      "The landing ignores a stream that lands on its base (the 2026-11-30\n"
      "report): a merge onto a trial base is recorded on base and waits\n"
      "for a promotion to main that never comes.",
-     [("LandKind(k, p) == IF k = \"promote\" \\/ MainBase[Stream[p]] \\/ Stream[p] \\in BaseLands THEN \"landed\" ELSE \"onbase\"",
-       "LandKind(k, p) == IF k = \"promote\" \\/ MainBase[Stream[p]] THEN \"landed\" ELSE \"onbase\"   \\* FAULT: BaseLands ignored", 1)]),
+     [("                     ELSE IF Stream[p] \\in V.bl THEN \"baselanded\" ELSE \"onbase\"",
+       "                     ELSE \"onbase\"   \\* FAULT: the stream's land ignored", 1)]),
+    ("StepsPromoteAfterSetLand", "NeverPromotedOffItsLand", "landbase",
+     "The review of 2026-11-30: stream set --land base is taken while a\n"
+     "promotion is in flight, and the edge does not read the land again,\n"
+     "so the promotion merges the trial base into main.",
+     [("SetLandOK(s) == s \\in w.bl \\/ ~\\E p \\in w.ob : Stream[p] = s /\\ ~Judged(js, p)",
+       "SetLandOK(s) == TRUE   \\* FAULT 1: no refusal while a promotion is due", 1),
+      ("  /\\ out \\in (IF f.id[2] = \"promote\" /\\ f.stream \\in w.bl THEN {\"abandoned\"}\n"
+       "              ELSE IF f.id[2] \\in {\"land\", \"promote\"} THEN LandOutcomes ELSE {\"ack\"})",
+       "  /\\ out \\in (IF f.id[2] \\in {\"land\", \"promote\"} THEN LandOutcomes ELSE {\"ack\"})   \\* FAULT 2: the land not read again", 1)]),
     ("StepsTwoOnLane", "OnePerLane", "burst",
      "The old rule (v2.0.53): each stream dispatches its own land or promote\n"
      "request independently on a shared (repo, base) lane, racing two merges\n"

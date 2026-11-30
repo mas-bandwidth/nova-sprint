@@ -1189,6 +1189,7 @@ serving row with room is dealt, or has an open undealt judgement (`ju`).
 | `witnesses/StepsUndealtSilent` | burst | no undealt judgement | DealtWithinKTicks |
 | `witnesses/StepsLandAfterHoldsUntilLanded` | land | the after hold lasts until the earlier card lands | MergingCovered |
 | `witnesses/StepsBaseLandWaitsForMain` | landbase | a stream that lands on its base is ignored: its merge is recorded on base and waits for main (the 2026-11-30 report) | BaseLandsNeverWait |
+| `witnesses/StepsPromoteAfterSetLand` | landbase | stream set --land base taken while a promotion is in flight, and the edge not reading the land again (the 2026-11-30 review) | NeverPromotedOffItsLand |
 | `witnesses/StepsDealsWithoutPolicy` | pre | the policy gate ignored | NoDealWithoutPolicy |
 | `witnesses/StepsResolveOnEvent` | deal | resolve only on a landed result's event | ResolveFromState |
 | `witnesses/StepsYesOnFault` | deal | the verdict default is yes unless a read said fix | VerdictHasItsRead |
@@ -1196,6 +1197,7 @@ serving row with room is dealt, or has an open undealt judgement (`ju`).
 | `witnesses/StepsOfferedAbsent` | deal | layer 5 builds the candidates itself from the store's up, with no bus | OfferedIsAccepted |
 | `witnesses/StepsFaultCounted` | deal | a faulted read counts as a read | FaultedReadReadAgain (liveness, TLC exit 13) |
 | `reach/StepsNeverLandedOnItsBase` | landbase | none | violated: a card of a stream that lands on its base lands there, off main |
+| `reach/StepsNeverLandSwitched` | landbase | none | violated: a stream is set to land on its base with a judged card still on base |
 | `reach/StepsNeverPreempted` | pre | none | violated: a blocker preempts |
 | `reach/StepsNeverUnserved` | pre | none | violated: unserved is opened |
 | `reach/StepsNeverRefused` | pre | none | violated: an op is refused by a race |
