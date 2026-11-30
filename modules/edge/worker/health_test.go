@@ -163,15 +163,32 @@ func TestProviderHealthGate(t *testing.T) {
 	if r.providerDown_internal("zai") {
 		t.Fatal("an answer after the failures: still down")
 	}
-	// a run's proxy tells its parent's OnUpstream, so every job's requests count
+	// a trial run's proxy tells the gate nothing (the attempt's traffic
+	// never decides the provider's health); the worker's own proxy's
+	// requests (every other job's) do
 	var heard []string
 	parent := trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
 	parent.OnUpstream = func(route string, ok bool) { heard = append(heard, fmt.Sprintf("%s %v", route, ok)) }
 	run := &KeyProxy{Strict: true, Parent: parent}
 	run.Bind("p1.w1", "p1.w1.secret")
 	run.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
+	if len(heard) != 0 {
+		t.Fatalf("a trial run's request was heard: %q", heard)
+	}
+	parent.Strict = false
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/deepseek/v1/chat/completions", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+ProxyKey("p2.w1"))
+	parent.ServeHTTP(httptest.NewRecorder(), req)
 	if len(heard) != 1 || heard[0] != "deepseek false" {
-		t.Fatalf("the parent heard %q", heard)
+		t.Fatalf("an ordinary job's request heard as %q", heard)
+	}
+	// with a health key the failures seen decide nothing
+	keyed := &Runner{Now: r.Now, Health: &ProviderHealth{}, Proxy: &KeyProxy{Routes: map[string]ProxyRoute{"deepseek": {Name: "deepseek", HealthKey: func() (string, error) { return "h", nil }}}}}
+	for range 3 {
+		keyed.Health.Observe("deepseek", false, keyed.Now())
+	}
+	if keyed.providerDown_internal("deepseek") {
+		t.Fatal("a provider with a health key put down by the failures seen")
 	}
 	// the worker stopping mid-probe: no window, and the loop ends
 	r2 := &Runner{Now: func() time.Time { return time.Unix(5000, 0) }, Health: &ProviderHealth{}, Proxy: r.Proxy, RootDir: t.TempDir(), Warn: func(string) {}}

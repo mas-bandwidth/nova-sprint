@@ -92,6 +92,11 @@ type (
 		// head, when not empty, is the partial head the worker pushed.
 		Release(ctx context.Context, row, consumer string, gen int, head, reason string) error
 	}
+	// TrialStarter writes a trial work consumer's store-visible start
+	// (`nova-sprint trial start`), just before its harness launches.
+	TrialStarter interface {
+		TrialStart(ctx context.Context, row, consumer string, gen int) error
+	}
 	CLISprintClient struct {
 		Exec      edge.Exec
 		Timeout   time.Duration
@@ -286,6 +291,10 @@ func (c *CLISprintClient) Release(ctx context.Context, row, consumer string, gen
 		args = append(args, "--head", head)
 	}
 	out, code, err := c.run_internal(ctx, c.argv_internal(args...))
+	return c.classifyCLIError_internal(out, code, err)
+}
+func (c *CLISprintClient) TrialStart(ctx context.Context, row, consumer string, gen int) error {
+	out, code, err := c.run_internal(ctx, c.argv_internal("trial", "start", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row))
 	return c.classifyCLIError_internal(out, code, err)
 }
 func (c *CLISprintClient) Beat(ctx context.Context, row string, hb Heartbeat) error {

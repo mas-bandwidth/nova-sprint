@@ -1,9 +1,11 @@
 package worker
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
@@ -14,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -61,6 +64,17 @@ type (
 		// answered; else 402, 429, 5xx or no answer): the worker's provider
 		// health, which only gates the deal of a trial card.
 		OnUpstream func(route string, ok bool)
+		// A trial run's proxy is bound to its card: Route the only route it
+		// serves, Model the only model a request body may name (its
+		// "model", the card's model or its part after the route); at most
+		// MaxRequests requests and MaxTokens tokens (the usage its
+		// responses report) in the run, then every request is refused
+		// (0: no cap). runRequests and runTokens are the run's so far.
+		Route, Model string
+		MaxRequests  int
+		MaxTokens    int64
+		runRequests  int
+		runTokens    int64
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -69,12 +83,12 @@ type (
 // maxBody_internal is the most of one response body the proxy passes on.
 const maxBody_internal = 16 << 20
 
-// observe_internal tells the root proxy's OnUpstream (the worker's
-// provider health) what an upstream request to route came to: answered,
-// or failed (402, 429, 5xx, no answer). A run's proxy tells its parent's.
+// observe_internal tells the proxy's OnUpstream (the worker's provider
+// health) what an upstream request to route came to: answered, or failed
+// (402, 429, 5xx, no answer). A trial run's proxy tells nothing.
 func (p *KeyProxy) observe_internal(route string, ok bool) {
-	for p != nil && p.Parent != nil {
-		p = p.Parent
+	if p != nil && p.Parent != nil {
+		return // a trial run's traffic is the attempt's: it never decides the provider's health
 	}
 	if p != nil && p.OnUpstream != nil {
 		p.OnUpstream(route, ok)
@@ -185,6 +199,80 @@ func (p *KeyProxy) jobOf_internal(r *http.Request) (string, bool) {
 	return ident, false
 }
 
+// maxTrialBody_internal is the most of a trial request's body the run's
+// proxy reads to check its model.
+const maxTrialBody_internal = 32 << 20
+
+// runRefusal_internal is why a trial run's proxy refuses r to route ("" to
+// serve it): another route than the card's, a body naming another model
+// than the card's, or the run's request or token cap reached. The body is
+// read (within maxTrialBody_internal) and put back for the forward.
+func (p *KeyProxy) runRefusal_internal(r *http.Request, route string) string {
+	if p.Route != "" && route != p.Route {
+		return fmt.Sprintf("a trial run reaches only its card's route %s, not %s", p.Route, route)
+	}
+	if p.Model != "" {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxTrialBody_internal+1))
+		if err != nil || len(body) > maxTrialBody_internal {
+			return "a trial request's body could not be read within its cap"
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var head struct {
+			Model string `json:"model"`
+		}
+		_, short, _ := strings.Cut(p.Model, "/")
+		if json.Unmarshal(body, &head) != nil || (head.Model != p.Model && head.Model != short) {
+			return fmt.Sprintf("a trial run's requests name only its card's model %s, not %q", p.Model, head.Model)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.MaxRequests > 0 && p.runRequests >= p.MaxRequests:
+		return fmt.Sprintf("the trial run's %d requests are spent", p.MaxRequests)
+	case p.MaxTokens > 0 && p.runTokens >= p.MaxTokens:
+		return fmt.Sprintf("the trial run's %d tokens are spent", p.MaxTokens)
+	}
+	p.runRequests++
+	return ""
+}
+
+// usageTokens_internal finds a response's reported usage: the most each
+// count reached (a stream repeats them, cumulative).
+var usageTokens_internal = regexp.MustCompile(`"(input_tokens|output_tokens|prompt_tokens|completion_tokens|total_tokens|cache_creation_input_tokens|cache_read_input_tokens)"\s*:\s*([0-9]+)`)
+
+// usage_internal is one response's token count as its bytes pass: Add each
+// chunk, Total at the end (its total_tokens, else the sum of the others).
+type usage_internal struct {
+	tail []byte
+	max  map[string]int64
+}
+
+func (u *usage_internal) Add(b []byte) {
+	u.tail = append(u.tail[max(0, len(u.tail)-128):], b...)
+	if u.max == nil {
+		u.max = map[string]int64{}
+	}
+	for _, m := range usageTokens_internal.FindAllSubmatch(u.tail, -1) {
+		if n, err := strconv.ParseInt(string(m[2]), 10, 64); err == nil && n > u.max[string(m[1])] {
+			u.max[string(m[1])] = n
+		}
+	}
+}
+
+func (u *usage_internal) Total() int64 {
+	if t := u.max["total_tokens"]; t > 0 {
+		return t
+	}
+	var n int64
+	for k, v := range u.max {
+		if k != "total_tokens" {
+			n += v
+		}
+	}
+	return n
+}
+
 // trialEndpoints_internal are the provider endpoints a trial's harness
 // calls (opencode's openai-compatible chat, Anthropic's messages and their
 // token count): nothing else, no file, batch or other storage or management
@@ -208,6 +296,12 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// ident; the refusal records nothing
 		http.Error(w, "proxy refused: a trial's harness reaches only "+strings.Join(trialEndpoints_internal, ", ")+" by POST, with its own run's key", http.StatusForbidden)
 		return
+	}
+	if p.Strict {
+		if why := p.runRefusal_internal(r, route.Name); why != "" {
+			http.Error(w, "proxy refused: "+why, http.StatusForbidden)
+			return
+		}
 	}
 	u, targetHost, err := resolveTargetURL_internal(route, r)
 	if err != nil {
@@ -524,9 +618,20 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	sse := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	var tail []byte // the stream's last bytes, so an error event split across reads is seen
 	sseErr := false
+	var use usage_internal
+	if p.MaxTokens > 0 {
+		defer func() {
+			p.mu.Lock()
+			p.runTokens += use.Total()
+			p.mu.Unlock()
+		}()
+	}
 	buf, left := make([]byte, 32<<10), maxBody_internal
 	for {
 		n, readErr := resp.Body.Read(buf)
+		if p.MaxTokens > 0 && n > 0 {
+			use.Add(buf[:min(n, left)])
+		}
 		over := n > left
 		if over {
 			n = left
@@ -628,6 +733,13 @@ func sseErrorEvent_internal(b []byte) bool {
 	s := string(b)
 	return strings.Contains(s, "event: error") || strings.Contains(s, `"type":"error"`) || strings.Contains(s, `"type": "error"`)
 }
+
+// A trial run's caps at its proxy (KeyProxy.MaxRequests, MaxTokens): far
+// above an honest attempt's, a bound on one that spends.
+const (
+	TrialRunMaxRequests = 5000
+	TrialRunMaxTokens   = 200_000_000
+)
 
 // HealthKeySuffix names a provider's health key: its key's name with it.
 const HealthKeySuffix = "_HEALTH"

@@ -176,6 +176,9 @@ type Runner struct {
 	// Health is the worker's own record of its providers' outages, from
 	// ProbeProvider (the worker's own request to a provider: nil healthy).
 	Health         *ProviderHealth
+	// WriteRecord writes a job record (nil: WriteJobRecord), a test seam
+	// for the trial start's write failing.
+	WriteRecord func(jobDir string, rec JobRecord) error
 	ProbeProvider  func(ctx context.Context, provider string) error
 	Exec           edge.Exec
 	Harnesses      map[string]Harness
@@ -709,6 +712,39 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 	r.logStep_internal(job.Row, job.Consumer, "stage", "ok", r.Now().Sub(start))
 	return nil
 }
+// markTrialStart_internal marks trial job's attempt started: the record
+// written with TrialStarted (its run's start and provider), then the
+// store's trial-start cursor (TrialStarter). A failure of either is
+// ErrBeforeStart with the record put back: the harness is never launched
+// unmarked.
+func (r *Runner) markTrialStart_internal(ctx context.Context, job Job, rec *JobRecord) error {
+	provider, _ := r.trialProvider_internal(job.Model) // checked at staging
+	was := *rec
+	rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
+	if err := r.writeRecord_internal(job.JobDir, *rec); err != nil {
+		*rec = was
+		return fmt.Errorf("%w: the job record's start could not be written: %w", ErrBeforeStart, err)
+	}
+	ts, ok := r.Sprint.(TrialStarter)
+	if !ok {
+		return nil
+	}
+	if err := ts.TrialStart(ctx, job.Row, job.Consumer, job.Gen); err != nil {
+		*rec = was
+		r.report("job record "+filepath.Base(job.JobDir), r.writeRecord_internal(job.JobDir, *rec))
+		return fmt.Errorf("%w: the store's start (nova-sprint trial start) could not be written: %w", ErrBeforeStart, err)
+	}
+	return nil
+}
+
+// writeRecord_internal is WriteJobRecord, or the test seam WriteRecord.
+func (r *Runner) writeRecord_internal(jobDir string, rec JobRecord) error {
+	if r.WriteRecord != nil {
+		return r.WriteRecord(jobDir, rec)
+	}
+	return WriteJobRecord(jobDir, rec)
+}
+
 func (r *Runner) launchBackoff_internal(attempt int) time.Duration {
 	lo, hi := r.Timeouts.LaunchBackoff1Min, r.Timeouts.LaunchBackoff1Max
 	if attempt >= 2 {
@@ -753,7 +789,8 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		if err != nil {
 			return WallRunResult{}, err
 		}
-		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy}
+		route, _ := r.trialProvider_internal(job.Model) // checked at staging
+		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy, Route: route, Model: job.Model, MaxRequests: TrialRunMaxRequests, MaxTokens: TrialRunMaxTokens}
 		addr, closeProxy, err := r.trialListen_internal(runProxy)
 		if err != nil {
 			return WallRunResult{}, fmt.Errorf("%w: the run's key proxy: %w", ErrBeforeStart, err)
@@ -780,15 +817,21 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 	}
 	argv, env := h.Command(job)
 	rec.State = JobRunning
-	if job.Trial {
-		provider, _ := r.trialProvider_internal(job.Model) // checked at staging
-		rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
-	}
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
 		rec.PID = nextWallPID_internal()
 		rec.Nonce = fmt.Sprintf("n-%d-%d", rec.PID, r.Now().UnixNano())
 	}
-	r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+	if job.Trial {
+		// the start marks, before the launch and after every pre-start
+		// check: the record's (a restart scores a started attempt), then
+		// the store's (nova-sprint trial start: a withdraw from then scores
+		// it). Either one failing is no start: nothing is launched.
+		if err := r.markTrialStart_internal(ctx, job, rec); err != nil {
+			return WallRunResult{}, err
+		}
+	} else {
+		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+	}
 	var last WallRunResult
 	var runErr error
 	r.Proxy.ConsumeStatus(job.Consumer) // a provider status from before this run is not this run's
@@ -796,9 +839,6 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		// a verdict is this run's: an earlier run's is never read as it
 		if err := os.Remove(filepath.Join(job.JobDir, "result.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return WallRunResult{}, fmt.Errorf("worker refused: an earlier run's result.json could not be removed: %w", err)
-		}
-		if job.Trial { // kept before the launch: a worker that dies mid-run leaves a started attempt, scored on its collected head or failed
-			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 		}
 		last, runErr = r.Wall.RunHarness(ctx, job, argv, env, job.Deadline)
 		if job.Trial && trialBeforeStart_internal(runErr) { // the harness never ran: no attempt started

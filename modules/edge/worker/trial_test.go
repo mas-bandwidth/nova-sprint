@@ -1686,6 +1686,8 @@ func TestTrialFinalScoresEveryStartedAttempt(t *testing.T) {
 		r.probeHealth_internal(context.Background(), "vision.ds")
 	}
 	reprobe()
+	// the attempt's own 503s through its run's proxy: the gate never hears
+	// them (fifth review, 9a)
 	run := &KeyProxy{Strict: true, Parent: r.Proxy}
 	run.Bind("p1.w1", "p1.w1.secret")
 	for range 3 {
@@ -1695,11 +1697,16 @@ func TestTrialFinalScoresEveryStartedAttempt(t *testing.T) {
 			t.Fatalf("the attempt's request: %d, want the provider's 503 through the run's proxy", w.Code)
 		}
 	}
-	if !r.providerDown_internal("deepseek") {
-		t.Fatal("three failures seen: the gate does not have the provider down for the next deal")
+	if r.providerDown_internal("deepseek") {
+		t.Fatal("the attempt's own 503s put the provider down at the gate")
 	}
+	// the gate does go down (the worker's own probe), live: a take now
+	// is given back; and the started attempt's result still stands
 	down = true
 	reprobe()
+	if why := r.trialTakeGate_internal(TakeInfo{Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}); !strings.Contains(why, "provider deepseek is down") {
+		t.Fatalf("the gate during the outage: %q, want a take given back", why)
+	}
 	for _, res := range []Outcome{{Result: "fail", Reason: "tests red"}, {Result: "ok", Head: testCommitSHA}} {
 		rec.Outcome = res
 		if got := r.trialFinal_internal(rec).Outcome; got != res {
@@ -2031,5 +2038,118 @@ func TestTrialRefereeConfigAtStaging(t *testing.T) {
 		if (name == "ok") != (err == nil) || name != "ok" && !errors.As(err, &ce) {
 			t.Errorf("%s: %v, want a configuration's refusal (none for ok)", name, err)
 		}
+	}
+}
+
+// startSprint_internal is cr2Sprint with nova-sprint trial start, failing
+// with err.
+type startSprint_internal struct {
+	cr2Sprint
+	err     error
+	started []string
+}
+
+func (s *startSprint_internal) TrialStart(_ context.Context, _, consumer string, gen int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, fmt.Sprintf("%s@%d", consumer, gen))
+	return s.err
+}
+
+// Fifth review, finding 3 and 6: the start marks come before the launch,
+// after every pre-start check: the record's TrialStarted, then the store's
+// trial-start cursor. Either one failing is no start: ErrBeforeStart, the
+// harness never launched, the record put back. Reversed: both written,
+// the harness runs with the attempt marked started.
+func TestTrialStartMarkedBeforeTheLaunch(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		write, start error
+		launched     bool
+	}{
+		"record write fails": {write: errors.New("disk full"), launched: false},
+		"store start fails":  {start: errors.New("SPRINT REFUSED trial start"), launched: false},
+		"both written":       {launched: true},
+	} {
+		w := &boundWall_internal{}
+		r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: t.TempDir()})
+		sp := &startSprint_internal{err: tc.start}
+		r.Sprint = sp
+		if tc.write != nil {
+			r.WriteRecord = func(string, JobRecord) error { return tc.write }
+		}
+		info := TakeInfo{Consumer: id, Kind: "work", Isolation: IsolationTrial, Referee: "./dispatch", Deadline: 7200, BaseSHA: testPriorSHA, Gen: 3}
+		job, rec := buildJob_internal(NextResponse{}, info, filepath.Join(r.RootDir, "jobs", id), "", time.Unix(1000, 0))
+		_, err := r.runStep_internal(context.Background(), job, &rec)
+		if launched := w.timeout != 0; launched != tc.launched {
+			t.Errorf("%s: launched %v, want %v", name, launched, tc.launched)
+		}
+		if !tc.launched && (!errors.Is(err, ErrBeforeStart) || rec.TrialStarted) {
+			t.Errorf("%s: %v, started %v: want ErrBeforeStart and the record not started", name, err, rec.TrialStarted)
+		}
+		if tc.launched && (err != nil || !rec.TrialStarted || len(sp.started) != 1 || sp.started[0] != id+"@3") {
+			t.Errorf("%s: %v, started %v, store starts %v", name, err, rec.TrialStarted, sp.started)
+		}
+		if tc.write != nil && len(sp.started) != 0 {
+			t.Errorf("%s: the store's start written after the record's failed", name)
+		}
+	}
+}
+
+// Fifth review, finding 1: a trial run's proxy serves only its card's
+// route and model, and caps the run's requests and tokens: another route,
+// a body naming another model (or none), and a request past either cap are
+// refused, 403, nothing sent upstream. Reversed: the card's model by its
+// full name or its part after the route is served, and the tokens counted
+// from the responses' usage.
+func TestTrialRunProxyBoundToItsCard(t *testing.T) {
+	t.Parallel()
+	var sent int
+	parent := &KeyProxy{
+		Routes: map[string]ProxyRoute{
+			"deepseek": {Name: "deepseek", UpstreamURL: "https://api.deepseek.com", AllowedHosts: []string{"api.deepseek.com"}, Key: func() (string, error) { return "sk-1", nil }},
+			"zai":      {Name: "zai", UpstreamURL: "https://api.z.ai", AllowedHosts: []string{"api.z.ai"}, Key: func() (string, error) { return "sk-2", nil }},
+		},
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			sent++
+			h := make(http.Header)
+			h.Set("Content-Type", "application/json")
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":40,"completion_tokens":20,"total_tokens":60}}`)), Header: h}, nil
+		}),
+	}
+	run := &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 4, MaxTokens: 100}
+	run.Bind("p1.w1", "p1.w1.secret")
+	do := func(route, body string) int {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/"+route+"/v1/chat/completions", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1.secret"))
+		w := httptest.NewRecorder()
+		run.ServeHTTP(w, r)
+		return w.Code
+	}
+	for name, c := range map[string]struct {
+		route, body string
+	}{"another route": {"zai", `{"model":"deepseek-v4"}`}, "another model": {"deepseek", `{"model":"deepseek-r2"}`}, "the route's other model": {"deepseek", `{"model":"deepseek/deepseek-r2"}`}, "no model": {"deepseek", `{}`}, "no JSON": {"deepseek", `model=x`}} {
+		if got := do(c.route, c.body); got != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", name, got)
+		}
+	}
+	if sent != 0 {
+		t.Fatalf("%d refused requests reached the provider", sent)
+	}
+	if got := do("deepseek", `{"model":"deepseek-v4","messages":[]}`); got != http.StatusOK {
+		t.Fatalf("the card's model: %d", got)
+	}
+	if got := do("deepseek", `{"model":"deepseek/deepseek-v4"}`); got != http.StatusOK {
+		t.Fatalf("the card's model by its full name: %d", got)
+	}
+	// 120 tokens spent: the token cap refuses the next
+	if got := do("deepseek", `{"model":"deepseek-v4"}`); got != http.StatusForbidden || sent != 2 {
+		t.Fatalf("past the token cap: %d, %d sent", got, sent)
+	}
+	capped := &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 1}
+	capped.Bind("p1.w1", "p1.w1.secret")
+	run = capped
+	if a, b := do("deepseek", `{"model":"deepseek-v4"}`), do("deepseek", `{"model":"deepseek-v4"}`); a != http.StatusOK || b != http.StatusForbidden {
+		t.Fatalf("the request cap: %d then %d, want 200 then 403", a, b)
 	}
 }

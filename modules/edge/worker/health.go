@@ -147,6 +147,14 @@ func (r *Runner) providerDown_internal(provider string) bool {
 	if len(ws) > 0 && ws[len(ws)-1].to == 0 {
 		return true
 	}
+	if r.Proxy != nil {
+		r.Proxy.rmu.RLock()
+		hk := r.Proxy.Routes[provider].HealthKey
+		r.Proxy.rmu.RUnlock()
+		if hk != nil {
+			return false // a health key's probe decides alone
+		}
+	}
 	o := r.Health.seen[provider]
 	return o.fails >= observedFailures && r.Now().Sub(o.last) < observedFor
 }
