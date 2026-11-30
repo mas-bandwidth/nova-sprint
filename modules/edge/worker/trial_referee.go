@@ -208,7 +208,9 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 			return refereeVerdict{fault: err.Error()}
 		}
 	}
-	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
+	built := filepath.Join(candDir, "built")
+	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir,
+		TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(build, "repo")}, TrialOutputs: []string{"repo"}, TrialOutDir: built}
 	res, err := rw.RunWalled(ctx, cand, p.Build.Argv, nil, nil, buildTimeout, 0)
 	r.keepRefereeLog_internal(rec, "candidate build", rev, res)
 	if verdict, done := candidateFault_internal(err); done {
@@ -235,8 +237,9 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if err := copyRegular_internal(filepath.Join(plan, c.Request), req, int64(maxReq)); err != nil {
 			return refereeVerdict{fault: fmt.Sprintf("the referee's request %s: %v", c.ID, err)}
 		}
-		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
-		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(build, "repo")}, caseTimeout, maxResp)
+		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir,
+			TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(built, "repo"), "request.json": req}}
+		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(run, "repo")}, caseTimeout, maxResp)
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
 		}

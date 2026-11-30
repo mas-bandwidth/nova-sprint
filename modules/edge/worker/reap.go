@@ -50,6 +50,10 @@ func ReapMain(ctx context.Context, args []string) int {
 		}
 		bound, args = d, args[2:]
 	}
+	var reset []string // a trial user's wall: its processes are not the login's to kill, so the reset kills them
+	if len(args) >= 3 && args[0] == "--reset" {
+		reset, args = []string{"sudo", "-n", args[1], args[2]}, args[3:]
+	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -62,6 +66,14 @@ func ReapMain(ctx context.Context, args []string) int {
 		return 125
 	}
 	cmd := exec.Command(args[0], args[1:]...)
+	end := func() {
+		if len(reset) > 0 {
+			if err := exec.Command(reset[0], reset[1:]...).Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "nova-sprint %s: %s: %v\n", ReapArg, strings.Join(reset[2:], " "), err)
+			}
+		}
+		killDescendants_internal(cmd.Process)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, "nova-sprint "+ReapArg+": "+err.Error())
@@ -79,19 +91,20 @@ func ReapMain(ctx context.Context, args []string) int {
 		select {
 		case <-expire:
 			boundRan.Store(true)
-			killDescendants_internal(cmd.Process)
+			end()
 		case <-ctx.Done():
 			// the worker's timeout or stop (SIGTERM to the group, the
 			// reaper's own caught by its context): every descendant is
 			// killed now, adopted or not, ignoring SIGTERM or not, before
 			// the group's SIGKILL could end the reaper first
-			killDescendants_internal(cmd.Process)
+			end()
 		case <-done:
 		}
 	}()
 	err := cmd.Wait()
 	close(done)
 	reapOrphans_internal()
+
 	var xe *exec.ExitError
 	switch {
 	case boundRan.Load():

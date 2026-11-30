@@ -168,9 +168,18 @@ type Runner struct {
 	Wall                               ReserveWall
 	Procs                              ProcessTable
 	Proxy                              *KeyProxy
-	Exec                               edge.Exec
-	Harnesses                          map[string]Harness
-	DefaultHarness                     Harness
+	// TrialListen opens a trial run's own key proxy (KeyProxy.Strict, its
+	// routes the worker's) on a random loopback port, the one address its
+	// wall may reach, and is its address and its close; nil: ListenLoopback
+	// (a unit test's own, with no socket).
+	TrialListen func(p *KeyProxy) (addr string, closeFn func(), err error)
+	// Health is the worker's own record of its providers' outages, from
+	// ProbeProvider (the worker's own request to a provider: nil healthy).
+	Health         *ProviderHealth
+	ProbeProvider  func(ctx context.Context, provider string) error
+	Exec           edge.Exec
+	Harnesses      map[string]Harness
+	DefaultHarness Harness
 	// Records re-reads nova-config's provider and model records (nil: the
 	// worker runs without nova-config, on --providers and --harness alone);
 	// ModelHarnesses is each model record's harness as last read (records.go),
@@ -349,7 +358,7 @@ func (r *Runner) withdrawRunningJob_internal(rec JobRecord) {
 // once, while its job still holds the consumer (a release with no blame);
 // the head pushed, or "" when nothing was (a failed push is said).
 func (r *Runner) harvestPartialPush_internal(ctx context.Context, jobDir string, rec JobRecord) string {
-	if rec.Kind != "work" || r.Git == nil {
+	if rec.Kind != "work" || r.Git == nil || trialJob_internal(rec) { // a trial pushes nothing, ever
 		return ""
 	}
 	job := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: filepath.Join(jobDir, "repo"), ProxyAddr: r.ProxyAddr}
@@ -725,17 +734,36 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		if err != nil {
 			return WallRunResult{}, err
 		}
-		job.ProxyToken = job.Consumer + "." + nonce
-		r.Proxy.Bind(job.Consumer, job.ProxyToken)
+		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy}
+		addr, closeProxy, err := r.trialListen_internal(runProxy)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: the run's key proxy: %w", ErrBeforeStart, err)
+		}
+		defer closeProxy()
+		job.ProxyToken, job.ProxyAddr = job.Consumer+"."+nonce, addr
+		runProxy.Bind(job.Consumer, job.ProxyToken)
+		// the agent runs as a trial user: its tree and JOB.md copied in, its
+		// tree (and its data, for its usage) copied out, worker-only
+		outDir, err := r.trialDir_internal(job.Consumer, TrialOut)
+		if err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+		job.TrialUser, job.TrialCwd, job.TrialOutputs, job.TrialOutDir = true, "repo", []string{"repo", "data"}, outDir
+		job.TrialInputs = map[string]string{"repo": job.WorktreeDir, JobMDName: filepath.Join(job.JobDir, JobMDName)}
+		rec.TrialOutDir = outDir
 		if rec.DeadlineAt > 0 {
 			job.Deadline = min(job.Deadline, time.Unix(rec.DeadlineAt, 0).Sub(r.Now())-time.Duration(rec.TrialReserve)*time.Second-r.Timeouts.Push)
 		}
 		if job.Deadline <= 0 {
-			return WallRunResult{}, fmt.Errorf("no time is left of the attempt's bound (the card's deadline less the referee's reserve) at %s: the bench's delay", r.Now().UTC().Format(time.RFC3339))
+			return WallRunResult{}, fmt.Errorf("%w: no time is left of the attempt's bound (the card's deadline less the referee's reserve) at %s: the bench's delay", ErrBeforeStart, r.Now().UTC().Format(time.RFC3339))
 		}
 	}
 	argv, env := h.Command(job)
 	rec.State = JobRunning
+	if job.Trial {
+		provider, _, _ := strings.Cut(job.Model, "/")
+		rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
+	}
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
 		rec.PID = nextWallPID_internal()
 		rec.Nonce = fmt.Sprintf("n-%d-%d", rec.PID, r.Now().UnixNano())
@@ -749,7 +777,14 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		if err := os.Remove(filepath.Join(job.JobDir, "result.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return WallRunResult{}, fmt.Errorf("worker refused: an earlier run's result.json could not be removed: %w", err)
 		}
+		if job.Trial { // kept before the launch: a worker that dies mid-run leaves a started, void attempt
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		}
 		last, runErr = r.Wall.RunHarness(ctx, job, argv, env, job.Deadline)
+		if job.Trial && trialBeforeStart_internal(runErr) { // the harness never ran: no attempt started
+			rec.TrialStarted = false
+			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		}
 		if errors.Is(runErr, ErrNoSlot) && !job.Trial { // a trial's no slot is the bench's fault, counted (trialHarnessOutcome_internal)
 			rec.State, rec.PID, rec.Nonce = JobStaged, 0, ""
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
@@ -1172,6 +1207,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 		tJob.JobDir, tJob.WorktreeDir, tJob.ProxyAddr = gate, filepath.Join(gate, "repo"), ""
+		tJob.TrialUser, tJob.TrialCwd, tJob.TrialInputs = true, "repo", map[string]string{"repo": filepath.Join(gate, "repo")}
 		if ref, _, err := r.refereeOf_internal(rec.Consumer); err == nil {
 			tJob.RefereeDir = ref.Dir // closed to the gates' walls too
 		}
@@ -1579,6 +1615,7 @@ func (r *Runner) applyRebased_internal(ctx context.Context, j Job, rec JobRecord
 	return nil
 }
 func (r *Runner) sendReportAndClean_internal(ctx context.Context, jobDir string, rec JobRecord) error {
+	rec = r.trialFinal_internal(rec)
 	rec.State = JobReporting
 	rec.ResultID = cmp.Or(rec.ResultID, resultID_internal(rec.Epoch, rec.Consumer, rec.Gen))
 	if err := WriteJobRecord(jobDir, rec); err != nil {
@@ -2418,6 +2455,9 @@ type OSReserveWall struct {
 	IsDevice    func(string) bool
 	LandlockABI func() (int, error)
 	PtraceScope func() (int, error)
+	// TrialUsers are the bench's trial users (trial_users.go): every trial
+	// wall but the referee's driver runs as one. nil: trials refused.
+	TrialUsers *TrialUsers
 	// Reaper is put before every trial wall command (Linux: nova-sprint
 	// --internal-reap --, ReapMain), so whatever of it outlives it is
 	// killed with it. nil: none.
@@ -2468,10 +2508,10 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		if j.Trial {
 			tc, err := w.trialConfig_internal(ctx)
 			if err != nil {
-				return WallRunResult{}, err
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 			}
 			if err := trialHarnessDirsRefusal_internal(tc, j, dirs); err != nil {
-				return WallRunResult{}, err
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 			}
 		}
 		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), dirs...)
@@ -2479,15 +2519,15 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 	if j.Trial {
 		tc, err := w.trialConfig_internal(ctx)
 		if err != nil {
-			return WallRunResult{}, err
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 		reads, err := trialReads_internal(tc, j)
 		if err != nil {
-			return WallRunResult{}, err
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 		cfg.ReadPaths = append(cfg.ReadPaths, reads...)
 		if err := trialWallRefusal_internal(cfg, j); err != nil {
-			return WallRunResult{}, err
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 	}
 	return w.runWallCmd_internal(ctx, j, cfg, argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr), timeout)
@@ -2779,23 +2819,29 @@ func (w *OSReserveWall) sdkWallEnv_internal(ctx context.Context, env []string, t
 func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg WallConfig, cmdArgv, env []string, timeout time.Duration) (WallRunResult, error) {
 	if j.Trial {
 		if _, err := w.trialSandbox_internal(ctx); err != nil {
-			return WallRunResult{}, err
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 	}
 	fallbackPID := nextWallPID_internal()
 	nonce := fmt.Sprintf("n-%d", fallbackPID)
 	env, err := w.sdkWallEnv_internal(ctx, slices.Clone(env), timeout)
 	if err != nil {
-		return WallRunResult{}, err
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	env, err = CargoWallEnv(GoWallEnv(env, w.Config), w.Config, j.JobDir)
 	if err == nil && j.Trial {
 		env, err = trialToolEnv_internal(env, j.JobDir, j.WorktreeDir, cfg.ReadPaths)
 	}
 	if err != nil {
-		return WallRunResult{}, err
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	env = append(env, "NOVA_WORKER_NONCE="+nonce)
+	if j.Trial && j.TrialUser {
+		if w.TrialUsers == nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, &TrialConfigError{Why: "trial refused: this bench has no trial users (nova-fleet trial-users)"})
+		}
+		return w.trialUserRun_internal(ctx, j, cfg, cmdArgv, env, timeout)
+	}
 	edgeBound := timeout
 	if j.Trial && len(w.Reaper) >= 2 {
 		// the reaper inside the slot: the command's bound from its own
@@ -2878,3 +2924,16 @@ type WallTimeoutError struct{ Err error }
 
 func (e *WallTimeoutError) Error() string { return e.Err.Error() }
 func (e *WallTimeoutError) Unwrap() error { return e.Err }
+
+// trialListen_internal is TrialListen, or the run proxy on a random
+// loopback port.
+func (r *Runner) trialListen_internal(p *KeyProxy) (string, func(), error) {
+	if r.TrialListen != nil {
+		return r.TrialListen(p)
+	}
+	srv, addr, err := p.ListenLoopback("127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	return addr, func() { reportTo(r.Warn, "closing a trial run's key proxy", srv.Close()) }, nil
+}

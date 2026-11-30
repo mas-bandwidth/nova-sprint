@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mas-bandwidth/nova-sprint/modules/card"
 )
 
 // Trial isolation (CARD-CONTRACT "Trial isolation"; Glenn, 2026-11-30: "I
@@ -93,6 +95,7 @@ const (
 	TrialGate      = "gate"
 	TrialDriver    = "driver"
 	TrialCandidate = "cand"
+	TrialOut       = "out" // the agent's outputs, copied out of its trial user's
 )
 
 // RefereeLogsDir keeps each referee run's output, outside every job
@@ -202,7 +205,6 @@ func (r *Runner) refereeOf_internal(consumer string) (Referee, bool, error) {
 // outside its job directory but the referee's logs, the collected tree and
 // the worker's clone (kept for audit), and ends its proxy binding.
 func (r *Runner) dropTrial_internal(consumer string) {
-	r.Proxy.Unbind(consumer)
 	// the collected tree (<root>/trial/<consumer>/collected) and the
 	// worker's clone stay for audit: a trial's head is never pushed
 	paths := []string{filepath.Join(r.RootDir, RefereesDir, consumer)}
@@ -406,7 +408,17 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 		return "", errors.New("this worker's git cannot collect a trial attempt")
 	}
 	start := r.Now()
-	tree, err := r.moveTrialTree_internal(job.JobDir, rec.Consumer)
+	var tree string
+	var err error
+	if rec.TrialOutDir != "" {
+		// a trial user's tree, copied out under the contract's checks
+		tree = filepath.Join(rec.TrialOutDir, "repo")
+		if fi, lerr := os.Lstat(tree); lerr != nil || !fi.IsDir() {
+			err = fmt.Errorf("%w: the attempt left no tree in its output (it ended past its bound, or removed it): %v", ErrTrialTree, lerr)
+		}
+	} else {
+		tree, err = r.moveTrialTree_internal(job.JobDir, rec.Consumer)
+	}
 	if err != nil {
 		r.logStep_internal(rec.Row, rec.Consumer, "collect", err.Error(), r.Now().Sub(start))
 		return "", err
@@ -440,28 +452,21 @@ func trialTreeOutcome_internal(err error) Outcome {
 	return Outcome{Result: "fail", Reason: TailBytes([]byte(err.Error()), MaxReasonBytes)}
 }
 
-// trialHarnessOutcome_internal is a trial attempt's harvest outcome. Only
-// the worker's own evidence is a fault: the wall could not start the
-// harness (a refusal, an exec failure: runErr other than the wall's
-// timeout), or the worker's key proxy saw the provider refuse (402, 429,
-// 5xx: ProxyStatus, never the attempt's text). Everything the attempt can
-// write or cause (a result.json fault or fail, a refutation, a reason's
-// words, a rate limit in its output, an exit above 128, 125 to 127, the
-// wall's timeout) decides nothing: the head it left is judged
-// (harvestWorkHead_internal, the DONE-WHENs, the referee), a head that adds
-// nothing failing there. A fault would deal it again with no attempt spent.
-func trialHarnessOutcome_internal(j Job, out Outcome, runErr error) Outcome {
-	var own *WallTimeoutError
+// trialHarnessOutcome_internal is a trial attempt's harvest outcome. A
+// fault exists only before the harness started (trialBeforeStart_internal:
+// a refusal, the probe, no slot, an exec that never ran), the bench's
+// setup, counted: a configuration's is a route fault. Once it started,
+// nothing decides but the head it left (harvestWorkHead_internal, the
+// DONE-WHENs, the referee): no provider status, no word, exit or timeout of
+// the attempt's; what the worker cannot judge after the start is void
+// (trialFinal_internal).
+func trialHarnessOutcome_internal(_ Job, out Outcome, runErr error) Outcome {
 	var conf *TrialConfigError
 	switch {
 	case errors.As(runErr, &conf):
 		return Outcome{Result: "fault", Reason: trialConfigReason_internal(conf.Why)}
-	case runErr != nil && !errors.As(runErr, &own):
-		return Outcome{Result: "fault", Reason: "wall execution fault: " + runErr.Error()}
-	case j.ProxyStatus == 429:
-		return Outcome{Result: "fault", Reason: "rate limited on " + cmp.Or(j.Model, "the model") + ": provider HTTP 429 at the worker's key proxy"}
-	case j.ProxyStatus == 402 || j.ProxyStatus >= 500:
-		return Outcome{Result: "fault", Reason: fmt.Sprintf("provider HTTP %d at the worker's key proxy", j.ProxyStatus)}
+	case trialBeforeStart_internal(runErr):
+		return Outcome{Result: "fault", Reason: "the harness did not start: " + runErr.Error()}
 	}
 	return Outcome{Result: "ok", Reason: TailBytes([]byte("the attempt's own word, which decides nothing on a trial: "+cmp.Or(out.Result, "none")+" "+out.Reason), MaxReasonBytes)}
 }
@@ -560,7 +565,8 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 		if err != nil {
 			return nil, err
 		}
-		bj := Job{Consumer: j.Consumer, Row: j.Row, Repo: j.Repo, Forge: j.Forge, JobDir: dir, WorktreeDir: filepath.Join(dir, "repo"), Trial: true, TrialRead: j.TrialRead, RefereeDir: j.RefereeDir}
+		bj := Job{Consumer: j.Consumer, Row: j.Row, Repo: j.Repo, Forge: j.Forge, JobDir: dir, WorktreeDir: filepath.Join(dir, "repo"), Trial: true, TrialRead: j.TrialRead, RefereeDir: j.RefereeDir,
+			TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(dir, "repo")}}
 		res, err := r.Wall.RunTest(ctx, bj, g, trialBaseGateBound)
 		r.report("removing the base gate's tree", removeTree_internal(dir))
 		if err != nil {
@@ -572,4 +578,45 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 		r.mu.Unlock()
 	}
 	return out, nil
+}
+
+// trialVoid_internal is a void trial attempt's outcome: a fail whose reason
+// starts card.VoidPrefix, final, counted as an attempt (its bounce), never
+// scored, never dealt again free.
+func trialVoid_internal(why string) Outcome {
+	return Outcome{Result: "fail", Reason: TailBytes([]byte(card.VoidPrefix+" "+why), MaxReasonBytes)}
+}
+
+// trialFinal_internal is a trial record as it is reported. Before its
+// harness started a fault stands (the bench's setup, counted toward the
+// card's cap). Once started no fault exists: a fault (the worker could not
+// judge it: an export, a gate or the referee that did not run) is void,
+// unless it is a route fault (a configuration's, which holds the card); and
+// an ok or fail whose run overlapped a provider outage the worker's own
+// probe recorded is void.
+func (r *Runner) trialFinal_internal(rec JobRecord) JobRecord {
+	if !trialJob_internal(rec) || !rec.TrialStarted || card.Void(rec.Outcome.Reason) {
+		return rec
+	}
+	if _, route := card.RouteFault(rec.Outcome.Reason); rec.Outcome.Result == "fault" && !route {
+		rec.Outcome = trialVoid_internal("the worker could not judge the attempt: " + rec.Outcome.Reason)
+		return rec
+	}
+	if from, to, ok := r.outageDuring_internal(rec.TrialProvider, rec.RunStartedAt, r.Now().Unix()); ok && (rec.Outcome.Result == "ok" || rec.Outcome.Result == "fail") {
+		rec.Outcome = trialVoid_internal(fmt.Sprintf("the run overlapped a %s outage the worker's own probe recorded (%s to %s); the result stood as %s: %s",
+			rec.TrialProvider, time.Unix(from, 0).UTC().Format(time.RFC3339), time.Unix(to, 0).UTC().Format(time.RFC3339), rec.Outcome.Result, rec.Outcome.Reason))
+	}
+	return rec
+}
+
+// ErrBeforeStart marks a wall's refusal or failure before its command ran
+// (a refused grant, the probe, the environment, an exec that never
+// started): on a trial the only kind of fault there is, the bench's setup,
+// counted toward the card's cap.
+var ErrBeforeStart = errors.New("before the command started")
+
+// trialBeforeStart_internal: err stopped a trial's harness before it ran
+// (ErrBeforeStart, no slot).
+func trialBeforeStart_internal(err error) bool {
+	return errors.Is(err, ErrBeforeStart) || errors.Is(err, ErrNoSlot)
 }

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"cmp"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -42,10 +43,15 @@ type (
 		mu         sync.Mutex
 		tick       int                        // numbers each request sent and each status recorded, in the order they happen
 		lastStatus map[string]status_internal // per job (ProxyKey's consumer)
-		// bound are the trial consumers' idents (Bind): a request for one
-		// that does not carry its ident records nothing, and is held to
-		// the inference endpoints (trialPathAllowed_internal).
+		// bound are the trial runs' idents (Bind), each to its consumer.
 		bound map[string]string
+		// Strict: a trial's proxy. It serves only a request carrying a
+		// bound ident, a POST to an inference endpoint
+		// (trialPathAllowed_internal); anything else is refused, 403, with
+		// no status recorded. Parent: the proxy whose routes and transport
+		// it uses (nil: its own).
+		Strict bool
+		Parent *KeyProxy
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -113,9 +119,8 @@ func identOf_internal(r *http.Request) string {
 	return id
 }
 
-// Bind ties trial consumer job to ident (its run's ProxyToken): from now
-// only a request carrying ident records a status for job, and requests for
-// job are held to the inference endpoints. Unbind ends it.
+// Bind ties ident (a trial run's whole ProxyToken) to consumer job: a
+// Strict proxy serves only bound idents. Unbind ends every ident of job.
 func (p *KeyProxy) Bind(job, ident string) {
 	if p == nil {
 		return
@@ -125,37 +130,36 @@ func (p *KeyProxy) Bind(job, ident string) {
 	if p.bound == nil {
 		p.bound = map[string]string{}
 	}
-	p.bound[job] = ident
+	p.bound[ident] = job
 }
 
-// Unbind ends job's binding (Bind).
+// Unbind ends every binding of consumer job (Bind).
 func (p *KeyProxy) Unbind(job string) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.bound, job)
+	for ident, j := range p.bound {
+		if j == job {
+			delete(p.bound, ident)
+		}
+	}
 }
 
 // jobOf_internal is the job a request records its status for, and whether
-// that job is a bound trial's: the ident's consumer (before a "."), "" for
-// one that names a bound consumer without its ident (a request naming
-// another job records nothing for it).
+// it carries a bound ident: the bound consumer of its whole ident (a
+// consumer id may hold dots, p.w1: an ident is never split), else the
+// ident itself, unbound.
 func (p *KeyProxy) jobOf_internal(r *http.Request) (string, bool) {
 	ident := identOf_internal(r)
-	job, _, _ := strings.Cut(ident, ".")
 	if p == nil {
-		return job, false
+		return ident, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	want, bound := p.bound[job]
-	switch {
-	case bound && want == ident:
+	if job, ok := p.bound[ident]; ok {
 		return job, true
-	case bound:
-		return "", true // a forged or stale ident: nothing recorded, the trial's limits held
 	}
 	return ident, false
 }
@@ -177,11 +181,11 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proxy refused: no route for this request: the harness's base URL is /<provider>/v1 for a --providers route", http.StatusBadGateway)
 		return
 	}
-	job, trial := p.jobOf_internal(r)
-	if trial && (job == "" || !trialPathAllowed_internal(r)) {
-		// a trial reaches only the inference endpoints, with its own ident;
-		// the refusal records no status, so no request can make a fault
-		http.Error(w, "proxy refused: a trial's harness reaches only "+strings.Join(trialEndpoints_internal, ", ")+" by POST, with its own key", http.StatusForbidden)
+	job, bound := p.jobOf_internal(r)
+	if p.Strict && (!bound || !trialPathAllowed_internal(r)) {
+		// a trial reaches only the inference endpoints, with its own run's
+		// ident; the refusal records nothing
+		http.Error(w, "proxy refused: a trial's harness reaches only "+strings.Join(trialEndpoints_internal, ", ")+" by POST, with its own run's key", http.StatusForbidden)
 		return
 	}
 	u, targetHost, err := resolveTargetURL_internal(route, r)
@@ -220,6 +224,9 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *KeyProxy) resolveRoute_internal(r *http.Request) (ProxyRoute, bool) {
 	if p == nil {
 		return ProxyRoute{}, false
+	}
+	if p.Parent != nil {
+		return p.Parent.resolveRoute_internal(r)
 	}
 	p.rmu.RLock()
 	defer p.rmu.RUnlock()
@@ -466,7 +473,11 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	}
 	outReq.Host = target.Host
 	sent := p.sent_internal()
-	resp, err := cmp.Or(p.Transport, upstream_internal).RoundTrip(outReq)
+	transport := p.Transport
+	if transport == nil && p.Parent != nil {
+		transport = p.Parent.Transport
+	}
+	resp, err := cmp.Or(transport, upstream_internal).RoundTrip(outReq)
 	if err != nil {
 		// a harness that hung up before the answer is no provider failure
 		if r.Context().Err() == nil {
@@ -589,4 +600,50 @@ func (p *KeyProxy) ListenLoopback(addr string) (*http.Server, string, error) {
 func sseErrorEvent_internal(b []byte) bool {
 	s := string(b)
 	return strings.Contains(s, "event: error") || strings.Contains(s, `"type":"error"`) || strings.Contains(s, `"type": "error"`)
+}
+
+// ProbeRoute is the worker's own health probe of provider (health.go): a GET
+// of its models list through its route, with its key; nil when it answers
+// below 500 and not 429.
+func (p *KeyProxy) ProbeRoute(ctx context.Context, provider string) error {
+	r := httptest_internal(ctx, provider)
+	route, ok := p.resolveRoute_internal(r)
+	if !ok {
+		return fmt.Errorf("no route %s", provider)
+	}
+	u, _, err := resolveTargetURL_internal(route, r)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	if route.Key != nil {
+		key, err := route.Key()
+		if err != nil || strings.TrimSpace(key) == "" {
+			return fmt.Errorf("the worker's key for %s is missing (%v)", provider, err)
+		}
+		if route.API == "anthropic" {
+			req.Header.Set("X-Api-Key", strings.TrimSpace(key))
+		} else {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
+		}
+	}
+	resp, err := cmp.Or(p.Transport, upstream_internal).RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }() // read nothing
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// httptest_internal is a probe's request through provider's route: its
+// models list.
+func httptest_internal(ctx context.Context, provider string) *http.Request {
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://probe/"+provider+"/v1/models", nil) // a fixed, valid URL
+	return r
 }

@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,6 +115,10 @@ func Serve(ctx context.Context, c Config, out func(string)) error {
 		return err
 	}
 	r.Records, r.ModelHarnesses, r.RecordRoutes = c.Records, recs.Harnesses, c.Providers == ""
+	// the worker's own health probe of each provider records outages
+	// (health.go); each trial run gets a key proxy of its own (runStep)
+	r.Health = &ProviderHealth{}
+	r.ProbeProvider = proxy.ProbeRoute
 	out(fmt.Sprintf("worker: key-proxy routes %s (%s); %d model records name a harness, %s for a model without one",
 		cmp.Or(strings.Join(proxy.RouteNames(), ","), "none"), recs.from, len(recs.Harnesses), cmp.Or(c.Harness, DefaultHarnessName)))
 	return r.ServeRow(ctx, c.Row, cmp.Or(c.Harness, DefaultHarnessName))
@@ -211,7 +217,7 @@ func newOSRunner_internal(ctx context.Context, c Config, home string, providers 
 			Token: c.lookupEnv_internal(forge.TokenEnv), GitHubCredential: "gh"},
 		Now: time.Now, Sleep: time.Sleep, After: time.After, WakeEvery: WakeEvery,
 		BusHook: OSBusHook{Env: BusEnv(os.Environ()), ClaimWait: timeouts.BusClaim}.Start,
-		Wall:    &OSReserveWall{UseSandbox: true, Exec: ex, KillGroup: OSKillGroup, KillJob: killJob, Config: wall, Reaper: reaper_internal()},
+		Wall:    &OSReserveWall{UseSandbox: true, Exec: ex, KillGroup: OSKillGroup, KillJob: killJob, Config: wall, Reaper: reaper_internal(), TrialUsers: trialUsers_internal(home)},
 		KillJob: killJob,
 		Procs:   OSProcessTable{}, Proxy: proxy, Exec: ex, ProxyAddr: proxyAddr, DefaultHarness: h, Timeouts: timeouts,
 		Warn: out, Meter: OSMeter{Exec: ex, ReserveBin: "nova-reserve", CPU: NewOSCPUSampler(ex)},
@@ -341,4 +347,37 @@ func reaper_internal() []string {
 		return nil
 	}
 	return []string{exe, ReapArg, "--"}
+}
+
+// trialUsers_internal is the bench's trial users (nova-fleet trial-users):
+// root's tools in TrialUsersBin and trial1..trialN as os/user finds them;
+// nil off Linux or with none (a trial is then refused).
+func trialUsers_internal(home string) *TrialUsers {
+	if runtime.GOOS != "linux" || !fileExists_internal(filepath.Join(TrialUsersBin, "nova-sandbox")) {
+		return nil
+	}
+	n := 0
+	for ; ; n++ {
+		if _, err := user.Lookup("trial" + strconv.Itoa(n+1)); err != nil {
+			break
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return &TrialUsers{Root: TrialUsersRoot, Bin: TrialUsersBin, LockDir: filepath.Join(home, ".local", "state", "nova-trial-slots"), Home: home, Slots: n,
+		LookupUser: func(name string) (int, error) {
+			u, err := user.Lookup(name)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.Atoi(u.Uid)
+		},
+		LookupGroup: func(name string) (int, error) {
+			g, err := user.LookupGroup(name)
+			if err != nil {
+				return 0, err
+			}
+			return strconv.Atoi(g.Gid)
+		}}
 }

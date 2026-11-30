@@ -185,6 +185,11 @@ type (
 		Reason, Head string
 		Stream       Stream
 		Preempt      bool
+		// Void: a trial's taken work consumer, its attempt started: it is
+		// not dealt again free, it ends done, result fail, its reason
+		// VoidPrefix (scored as neither pass nor fail), one bounce spent
+		// (CARD-CONTRACT "Trial isolation").
+		Void bool
 	}
 )
 
@@ -405,3 +410,12 @@ func Returned(row, why string) string {
 // The levels a producer's priority may take, lowest first; read consumers
 // occupy a rung between high and critical in the deal order (policy's).
 var Levels = []string{"low", "normal", "high", "critical", "blocker"}
+
+// VoidPrefix starts the reason of a void trial attempt: final and counted
+// as an attempt (a fail's bounce), excluded from scoring, never dealt again
+// free. A worker's restart, a deadline withdraw, a lost report and a
+// provider outage the worker's own probe recorded void an attempt.
+const VoidPrefix = "void:"
+
+// Void: reason is a void trial attempt's.
+func Void(reason string) bool { return strings.HasPrefix(strings.TrimSpace(reason), VoidPrefix) }

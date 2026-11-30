@@ -486,11 +486,18 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: Landlock ABI %d (%v), and a trial needs 6 or later, whose scoping keeps one wall's signals and abstract sockets from another's", ErrNoMinimalRoots, abi, err), now
 		return nil, w.minimalErr
 	}
+	if err := w.probeTrialUsers_internal(ctx); err != nil {
+		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: %w", ErrNoMinimalRoots, err), now
+		return nil, w.minimalErr
+	}
 	if scope, err := scopeOf(); err != nil || scope < 1 {
 		w.minimalRoots, w.minimalErr, w.probedAt = nil, fmt.Errorf("%w: kernel.yama.ptrace_scope is %d (%v), and a trial needs 1 or more, so no wall can trace another's processes", ErrNoMinimalRoots, scope, err), now
 		return nil, w.minimalErr
 	}
 	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
+	if w.TrialUsers != nil { // a trial user's walls run root's nova-sandbox: its roots are the ones that hold
+		bin = filepath.Join(w.TrialUsers.Bin, "nova-sandbox")
+	}
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "roots", "--system-roots", "minimal"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
 	roots, perr := parseSandboxRoots_internal(res.Stdout, isDev)
 	w.minimalRoots, w.minimalErr = roots, nil
@@ -541,8 +548,20 @@ func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
-	_, err = trialPath_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), reads)
-	return err
+	if _, err := trialPath_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), reads); err != nil {
+		return err
+	}
+	// no quota holds a trial: the space it may fill is checked before it starts
+	free := freeBytes_internal
+	if w.TrialUsers.FreeBytes != nil {
+		free = w.TrialUsers.FreeBytes
+	}
+	for _, p := range []string{j.JobDir, w.TrialUsers.Root} {
+		if n, err := free(p); err != nil || n < trialMinFreeBytes {
+			return fmt.Errorf("trial refused: %d bytes free on %s's file system (%v), under the %d a trial is staged with", n, p, err, trialMinFreeBytes)
+		}
+	}
+	return nil
 }
 
 // goModFlag_internal is a trial's GOFLAGS: -mod=vendor when the tree

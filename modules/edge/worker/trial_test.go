@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,8 @@ func trialRunner_internal(t *testing.T, wall ReserveWall, ref Referee) (*Runner,
 	clock := &gateClock_internal{sec: 1600}
 	g := &trialGit_internal{fakeGit: newFakeGit_internal()}
 	g.streamTip = testPriorSHA
-	r, err := NewRunner(Runner{Now: clock.now, Sleep: noSleep_internal, Host: "vision", RootDir: t.TempDir(), Sprint: &cr2Sprint{}, Wall: wall, Git: g, DefaultHarness: &ScriptHarness{}, Warn: func(string) {}})
+	r, err := NewRunner(Runner{Now: clock.now, Sleep: noSleep_internal, Host: "vision", RootDir: t.TempDir(), Sprint: &cr2Sprint{}, Wall: wall, Git: g, DefaultHarness: &ScriptHarness{}, Warn: func(string) {},
+		TrialListen: func(*KeyProxy) (string, func(), error) { return "127.0.0.1:7778", func() {}, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +548,7 @@ func TestTrialWallRunsUnderTheReaper(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	fx := &trialExec_internal{}
-	w := linuxHost_internal(&OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
 	j := Job{Consumer: "c1", Row: "r1", JobDir: dir, WorktreeDir: dir}
 	if _, err := w.RunWalled(context.Background(), j, []string{"go", "build"}, nil, nil, time.Minute, 4096); err != nil {
 		t.Fatal(err)
@@ -629,7 +631,7 @@ func TestTrialWallMinimalSystemRoots(t *testing.T) {
 	for _, kase := range []*trialExec_internal{{oldSandbox: true}, {sharedShm: true}, {noShmLine: true}, {privateShm: true}} {
 		dir := t.TempDir()
 		clock := time.Unix(1000, 0)
-		w := linuxHost_internal(&OSReserveWall{Exec: kase, Env: noPathEnv_internal, ProbeNow: func() time.Time { return clock }, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
+		w := linuxHost_internal(t, &OSReserveWall{Exec: kase, Env: noPathEnv_internal, ProbeNow: func() time.Time { return clock }, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
 		for range 2 {
 			if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); !errors.Is(err, ErrNoMinimalRoots) {
 				t.Fatalf("old %v host %v no line %v private %v: want ErrNoMinimalRoots, got %v", kase.oldSandbox, kase.sharedShm, kase.noShmLine, kase.privateShm, err)
@@ -729,6 +731,7 @@ type trialExec_internal struct {
 	mu         sync.Mutex
 	cmds       []edge.Cmd
 	res        edge.Result // every wall command's answer
+	sudo       []string    // the sudo commands run: the trial users' probe and resets
 	oldSandbox bool        // its nova-sandbox has no roots verb
 	sharedShm  bool        // it reports shm=host
 	noShmLine  bool        // it reports no shm= line
@@ -739,6 +742,10 @@ type trialExec_internal struct {
 func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(c.Argv) > 0 && c.Argv[0] == "sudo" && !slices.Contains(c.Argv, "-u") || len(c.Argv) > 0 && c.Argv[0] == "sudo" && slices.Contains(c.Argv, "-l") { // the trial users' probe (sudo -l) and resets
+		e.sudo = append(e.sudo, strings.Join(c.Argv, " "))
+		return edge.Result{}, nil
+	}
 	if n := len(c.Argv); n >= 4 && c.Argv[n-3] == "roots" { // the probe of the minimal roots
 		e.probes++
 		switch {
@@ -754,6 +761,9 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 		return edge.Result{Stdout: minimalRootsOutput_internal}, nil
 	}
 	e.cmds = append(e.cmds, c)
+	if slices.Contains(c.Argv, "sudo") {
+		e.sudo = append(e.sudo, "the wall")
+	}
 	return e.res, nil
 }
 
@@ -776,7 +786,7 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	j := Job{Consumer: "c1", Row: "r1", Repo: "o/schema", Forge: "github", JobDir: jobDir, WorktreeDir: filepath.Join(jobDir, "repo"),
 		Trial: true, RefereeDir: refDir, ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}, TrialRead: zig}
 	fx := &trialExec_internal{}
-	w := linuxHost_internal(&OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, SDKRoots: []string{sdk}, WorkRoot: "/w/clones", MirrorRoot: "/w/mirror", GOOS: "linux"}})
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, SDKRoots: []string{sdk}, WorkRoot: "/w/clones", MirrorRoot: "/w/mirror", GOOS: "linux"}})
 	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -799,13 +809,13 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 		fx := &trialExec_internal{}
 		g := j
 		g.TrialRead = grant
-		w := linuxHost_internal(&OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
+		w := linuxHost_internal(t, &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", GOOS: "linux"}})
 		if _, err := w.RunHarness(context.Background(), g, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err == nil || !strings.Contains(err.Error(), "never reads") || len(fx.cmds) != 0 {
 			t.Errorf("a --trial-read of %s reaches the referee's directory: want a refusal before the wall, got %v and %d commands", grant, err, len(fx.cmds))
 		}
 	}
 	rx := &trialExec_internal{}
-	rw := linuxHost_internal(&OSReserveWall{Exec: rx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, NetDeny: true, GOOS: "linux"}})
+	rw := linuxHost_internal(t, &OSReserveWall{Exec: rx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, NetDeny: true, GOOS: "linux"}})
 	scratch := filepath.Join(home, "referee", "c1")
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		t.Fatal(err)
@@ -1171,8 +1181,10 @@ func fakeDevices_internal(p string) bool { return p == "/dev/null" || p == "/dev
 
 // linuxHost_internal is w on a Linux bench with Landlock ABI 6, yama
 // ptrace_scope 1 and the fake device check: no host read decides a test.
-func linuxHost_internal(w *OSReserveWall) *OSReserveWall {
+func linuxHost_internal(t *testing.T, w *OSReserveWall) *OSReserveWall {
+	t.Helper()
 	w.Config.GOOS, w.IsDevice = "linux", fakeDevices_internal
+	w.TrialUsers = fakeTrialUsers_internal(t)
 	w.LandlockABI = func() (int, error) { return 6, nil }
 	w.PtraceScope = func() (int, error) { return 1, nil }
 	return w
@@ -1219,16 +1231,21 @@ func TestTrialHarnessOutcomeIsTheHeads(t *testing.T) {
 	if got := trialHarnessOutcome_internal(j, Outcome{Result: "fault"}, &WallTimeoutError{Err: errors.New("timed out")}); got.Result != "ok" {
 		t.Errorf("the wall's timeout: %+v, want the head to decide", got)
 	}
-	if got := trialHarnessOutcome_internal(j, Outcome{}, errors.New("nova-reserve failed before holding a slot")); got.Result != "fault" {
-		t.Errorf("a wall that could not start: %+v, want a fault", got)
+	for name, err := range map[string]error{"a refusal": fmt.Errorf("%w: refused", ErrBeforeStart), "no slot": ErrNoSlot} {
+		if got := trialHarnessOutcome_internal(j, Outcome{}, err); got.Result != "fault" {
+			t.Errorf("%s before the harness started: %+v, want the bench's fault", name, got)
+		}
 	}
-	j.ProxyStatus = 429
-	if got := trialHarnessOutcome_internal(j, Outcome{Result: "ok"}, nil); got.Result != "fault" || !strings.HasPrefix(got.Reason, "rate limited on m/x") {
-		t.Errorf("the proxy's 429: %+v", got)
+	// once it started nothing of the provider decides: no proxy status
+	// reaches the outcome, and an error after the start is the head's to judge
+	for _, status := range []int{429, 502, 503} {
+		j.ProxyStatus = status
+		if got := trialHarnessOutcome_internal(j, Outcome{Result: "fault", Reason: "provider HTTP 503"}, nil); got.Result != "ok" {
+			t.Errorf("proxy status %d: %+v, want the head to decide", status, got)
+		}
 	}
-	j.ProxyStatus = 503
-	if got := trialHarnessOutcome_internal(j, Outcome{Result: "ok"}, nil); got.Result != "fault" {
-		t.Errorf("the proxy's 503: %+v", got)
+	if got := trialHarnessOutcome_internal(j, Outcome{}, errors.New("the exec failed after the start")); got.Result != "ok" {
+		t.Errorf("an error after the start: %+v, want the head to decide", got)
 	}
 }
 
@@ -1326,17 +1343,27 @@ func TestTrialProbeBeforeTheAttempt(t *testing.T) {
 		"no yama":    func(w *OSReserveWall) { w.PtraceScope = func() (int, error) { return 0, nil } },
 	} {
 		fx := &trialExec_internal{}
-		w := linuxHost_internal(&OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+		w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
 		set(w)
 		if err := w.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true}); !errors.Is(err, ErrNoMinimalRoots) {
 			t.Errorf("%s: %v, want every trial wall refused", name, err)
 		}
 	}
 	fx := &trialExec_internal{}
-	w := linuxHost_internal(&OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
 	var missing *TrialToolMissing
 	if err := w.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true, TrialRead: filepath.Join(dir, "zig-0.17.1")}); !errors.As(err, &missing) {
 		t.Fatalf("a toolchain the bench lacks: %v", err)
+	}
+	// the disk: a bench short of space refuses before staging; reversed, room enough passes
+	full := linuxHost_internal(t, &OSReserveWall{Exec: &trialExec_internal{}, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	full.TrialUsers.FreeBytes = func(string) (uint64, error) { return trialMinFreeBytes - 1, nil }
+	if err := full.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true}); err == nil || !strings.Contains(err.Error(), "bytes free") {
+		t.Fatalf("a full disk: %v, want a refusal before staging", err)
+	}
+	full.TrialUsers.FreeBytes = func(string) (uint64, error) { return trialMinFreeBytes, nil }
+	if err := full.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true}); err != nil {
+		t.Fatalf("room enough: %v", err)
 	}
 	r, id := trialRunner_internal(t, w, Referee{})
 	job := Job{Consumer: id, Kind: "work", Repo: "o/r", Forge: "github", BaseSHA: testPriorSHA, JobDir: filepath.Join(r.RootDir, "jobs", id), WorktreeDir: filepath.Join(r.RootDir, "jobs", id, "repo"),
@@ -1351,6 +1378,7 @@ func TestTrialProbeBeforeTheAttempt(t *testing.T) {
 // body, of content type ctype.
 func trialProxy_internal(status int, ctype, body string) *KeyProxy {
 	return &KeyProxy{
+		Strict: true,
 		Routes: map[string]ProxyRoute{"deepseek": {Name: "deepseek", UpstreamURL: "https://api.deepseek.com", AllowedHosts: []string{"api.deepseek.com"}, Key: func() (string, error) { return "sk-1", nil }}},
 		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			h := make(http.Header)
@@ -1377,49 +1405,45 @@ func trialRequest_internal(method, path, ident string) *http.Request {
 func TestTrialProxyBindsStatusToTheWall(t *testing.T) {
 	t.Parallel()
 	p := trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
-	p.Bind("c1", "c1.secret")
+	p.Bind("p1.w1", "p1.w1.secret") // a consumer id holds a dot: the ident is never split
 	for name, req := range map[string]*http.Request{
-		"typed consumer": trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1"),
-		"forged token":   trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1.guess"),
-		"files api":      trialRequest_internal(http.MethodPost, "/v1/files", "c1.secret"),
-		"batches":        trialRequest_internal(http.MethodPost, "/v1/messages/batches", "c1.secret"),
-		"models by GET":  trialRequest_internal(http.MethodGet, "/v1/models", "c1.secret"),
-		"chat by GET":    trialRequest_internal(http.MethodGet, "/v1/chat/completions", "c1.secret"),
-		"traversal":      trialRequest_internal(http.MethodPost, "/v1/messages/../files", "c1.secret"),
-		"target host hint": func() *http.Request {
-			r := trialRequest_internal(http.MethodPost, "/v1/files", "c1.secret")
-			r.Header.Set("X-Target-Host", "api.deepseek.com:1")
-			return r
-		}(),
+		"typed consumer":   trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1"),
+		"bare placeholder": trialRequest_internal(http.MethodPost, "/v1/chat/completions", ""),
+		"forged token":     trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.guess"),
+		"prefix of it":     trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1"),
+		"files api":        trialRequest_internal(http.MethodPost, "/v1/files", "p1.w1.secret"),
+		"batches":          trialRequest_internal(http.MethodPost, "/v1/messages/batches", "p1.w1.secret"),
+		"models by GET":    trialRequest_internal(http.MethodGet, "/v1/models", "p1.w1.secret"),
+		"chat by GET":      trialRequest_internal(http.MethodGet, "/v1/chat/completions", "p1.w1.secret"),
+		"traversal":        trialRequest_internal(http.MethodPost, "/v1/messages/../files", "p1.w1.secret"),
 	} {
 		rec := httptest.NewRecorder()
 		p.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%s: code %d, want 403", name, rec.Code)
 		}
-		if got := p.ConsumeStatus("c1"); got != 0 {
-			t.Errorf("%s recorded %d for c1", name, got)
+		for _, job := range []string{"p1.w1", "p1", ""} {
+			if got := p.ConsumeStatus(job); got != 0 {
+				t.Errorf("%s recorded %d for %q", name, got, job)
+			}
 		}
 	}
 	rec := httptest.NewRecorder()
-	p.ServeHTTP(rec, trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c1.secret"))
-	if got := p.ConsumeStatus("c1"); got != http.StatusServiceUnavailable {
-		t.Fatalf("reversed: the bound token's own 503 recorded %d", got)
+	p.ServeHTTP(rec, trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reversed: the bound token's own request: code %d", rec.Code)
+	}
+	p.Unbind("p1.w1")
+	rec = httptest.NewRecorder()
+	p.ServeHTTP(rec, trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("a run's token after its end: code %d, want 403", rec.Code)
 	}
 	sse := trialProxy_internal(http.StatusOK, "text/event-stream", "event: message_start\ndata: {}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n")
-	sse.Bind("c2", "c2.secret")
-	sse.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/messages", "c2.secret"))
-	if got := sse.ConsumeStatus("c2"); got != http.StatusServiceUnavailable {
-		t.Fatalf("an overloaded_error mid-stream recorded %d, want 503", got)
-	}
-	nokey := trialProxy_internal(http.StatusOK, "application/json", `{}`)
-	route := nokey.Routes["deepseek"]
-	route.Key = func() (string, error) { return "", nil }
-	nokey.Routes["deepseek"] = route
-	nokey.Bind("c3", "c3.secret")
-	nokey.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/chat/completions", "c3.secret"))
-	if got := nokey.ConsumeStatus("c3"); got != http.StatusServiceUnavailable {
-		t.Fatalf("a missing key recorded %d, want 503 (the worker's evidence)", got)
+	sse.Bind("p2.w1", "p2.w1.secret")
+	sse.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/messages", "p2.w1.secret"))
+	if got := sse.ConsumeStatus("p2.w1"); got != http.StatusServiceUnavailable {
+		t.Fatalf("an overloaded_error mid-stream recorded %d, want 503 (logged health; it decides no trial)", got)
 	}
 }
 
@@ -1464,7 +1488,7 @@ func TestTrialCaseKilledAtItsBound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	fx := &trialExec_internal{}
-	w := linuxHost_internal(&OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReserveWait: 5 * time.Second}})
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReserveWait: 5 * time.Second}})
 	if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"./cand"}, nil, nil, 60*time.Second, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -1533,5 +1557,226 @@ func TestTrialBaseGatesAtStaging(t *testing.T) {
 	base, out, why := r.baseGateRed_internal(context.Background(), Job{Trial: true}, rec, []string{"make lint"})
 	if base != testPriorSHA || !out["make lint"] || why != "" || len(w.ran()) != runs {
 		t.Fatalf("the test step's base verdict: %s %v %q, %d runs (want %d)", base, out, why, len(w.ran()), runs)
+	}
+}
+
+// fakeTrialUsers_internal is a bench's trial users under a temporary root:
+// its tools and directories exist, trialK is this process's own uid and gid
+// (so a unit test's chgrp and owner checks hold), two slots.
+func fakeTrialUsers_internal(t *testing.T) *TrialUsers {
+	t.Helper()
+	root := t.TempDir()
+	tu := &TrialUsers{Root: filepath.Join(root, "var"), Bin: filepath.Join(root, "bin"), LockDir: filepath.Join(root, "locks"), Home: filepath.Join(root, "home"), Slots: 2,
+		LookupUser: func(string) (int, error) { return os.Getuid(), nil }, LookupGroup: func(string) (int, error) { return os.Getgid(), nil },
+		FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }}
+	for _, d := range []string{tu.Bin, filepath.Join(tu.Root, "in"), filepath.Join(tu.Root, "out")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"nova-sandbox", "nova-trial-reset"} {
+		if err := os.WriteFile(filepath.Join(tu.Bin, f), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tu
+}
+
+// Redesign 1 and 3: once a trial's harness started no fault exists. A fault
+// after the start (the worker could not judge it) is void; a route fault (a
+// configuration's) still holds the card; before the start a fault stands.
+// A result whose run overlapped an outage the worker's own probe recorded is
+// void; an outage only the attempt's traffic showed (proxy statuses) is
+// none.
+func TestTrialFinalVoids(t *testing.T) {
+	t.Parallel()
+	r, _ := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	rec := JobRecord{Kind: "work", Isolation: IsolationTrial, TrialStarted: true, RunStartedAt: 1500, TrialProvider: "deepseek"}
+	rec.Outcome = Outcome{Result: "fault", Reason: "referee did not run: the judge exited 137"}
+	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fail" || !card.Void(got.Reason) {
+		t.Fatalf("a fault after the start: %+v, want void", got)
+	}
+	rec.Outcome = Outcome{Result: "fault", Reason: trialConfigReason_internal("the referee is green at the base")}
+	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fault" {
+		t.Fatalf("a configuration's route fault: %+v, want it to hold the card", got)
+	}
+	pre := rec
+	pre.TrialStarted, pre.Outcome = false, Outcome{Result: "fault", Reason: "the harness did not start: no slot"}
+	if got := r.trialFinal_internal(pre).Outcome; got.Result != "fault" {
+		t.Fatalf("a fault before the start: %+v, want it to stand", got)
+	}
+	// the attempt's traffic draws 503s at its proxy: no window
+	p := trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
+	p.Bind("p1.w1", "p1.w1.secret")
+	p.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
+	rec.Outcome = Outcome{Result: "fail", Reason: "tests red"}
+	if got := r.trialFinal_internal(rec).Outcome; card.Void(got.Reason) {
+		t.Fatalf("an outage the attempt drew: %+v, want no void", got)
+	}
+	// the worker's own probe finds the provider down during the run
+	r.Health, r.Proxy = &ProviderHealth{}, NewKeyProxy([]Provider{{Name: "deepseek", Upstream: "https://api.deepseek.com", Host: "api.deepseek.com"}}, func(string) (string, bool) { return "", false })
+	down := true
+	r.ProbeProvider = func(context.Context, string) error {
+		if down {
+			return errors.New("HTTP 503")
+		}
+		return nil
+	}
+	r.probeHealth_internal(context.Background(), "vision.ds")
+	if !r.providerDown_internal("deepseek") {
+		t.Fatal("the probe's outage is not recorded")
+	}
+	if got := r.trialFinal_internal(rec).Outcome; got.Result != "fail" || !card.Void(got.Reason) || !strings.Contains(got.Reason, "own probe") {
+		t.Fatalf("a run during the probe's outage: %+v, want void", got)
+	}
+}
+
+// Redesign 4: a worker that restarts mid-trial voids the attempt: reported,
+// counted, never released free, never pushed.
+func TestTrialRestartVoids(t *testing.T) {
+	t.Parallel()
+	sp := &cr2Sprint{}
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	r.Sprint = sp
+	jobDir := filepath.Join(r.RootDir, "jobs", id)
+	rec := JobRecord{Consumer: id, Kind: "work", Row: "vision.ds", Repo: "o/r", Forge: "github", Gen: 1, Epoch: 1, BaseSHA: testPriorSHA, Isolation: IsolationTrial, TrialStarted: true, State: JobRunning}
+	if err := WriteJobRecord(jobDir, rec); err != nil {
+		t.Fatal(err)
+	}
+	r.releaseNoBlame_internal(context.Background(), rec, "its worker restarted")
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(sp.releases) != 0 || len(sp.reports) != 1 || sp.reports[0].Result != "fail" || !card.Void(sp.reports[0].Reason) {
+		t.Fatalf("releases %v reports %+v: want one void report and no release", sp.releases, sp.reports)
+	}
+	if g := r.Git.(*trialGit_internal); len(g.pushLog) != 0 {
+		t.Fatalf("a void attempt pushed: %v", g.pushLog)
+	}
+	if got := r.harvestPartialPush_internal(context.Background(), jobDir, rec); got != "" {
+		t.Fatalf("a trial's partial push: %q", got)
+	}
+	if err := r.pushBranch_internal(context.Background(), &rec, testCommitSHA); err == nil {
+		t.Fatal("a trial's push was not refused")
+	}
+}
+
+// Trial users (nova-tools #6530): a trial wall runs as trialK by sudo, the
+// sandbox's first flags --system-roots minimal --net-deny, exactly one
+// --net-allow (the run's own proxy port), its inputs copied in under the
+// contract's modes, its env as a file; the kill-only reset runs after the
+// wall and before any output is read, the full reset before and after.
+func TestTrialUserWall(t *testing.T) {
+	t.Parallel()
+	fx := &trialExec_internal{}
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	hbin := t.TempDir() // outside the home, as a bench's /opt/nova harness
+	if err := os.WriteFile(filepath.Join(hbin, "opencode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.LookPath = func(string) (string, error) { return filepath.Join(hbin, "opencode"), nil }
+	tu := w.TrialUsers
+	var order []string
+	tu.CopyOut = func(out, dst string, uid int, names []string) error {
+		order = append(order, fmt.Sprintf("copy after %d sudo", len(fx.sudo)))
+		return nil
+	}
+	jobDir := t.TempDir()
+	repo := filepath.Join(jobDir, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go", "slot3.go"), []byte("package slot\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, JobMDName), []byte("tree: "+repo+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := Job{Consumer: "p1.w1", Row: "r1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
+		TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: filepath.Join(t.TempDir(), "out"), TrialInputs: map[string]string{"repo": repo, JobMDName: filepath.Join(jobDir, JobMDName)}}
+	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run", "read " + filepath.Join(jobDir, JobMDName)}, []string{"PATH=/nonexistent", "OPENCODE_CONFIG_CONTENT={}"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if len(fx.cmds) != 1 {
+		t.Fatalf("wall commands %d", len(fx.cmds))
+	}
+	argv := fx.cmds[0].Argv
+	at := slices.Index(argv, "-u")
+	slot := filepath.Join(tu.Root, "slot1")
+	in := filepath.Join(tu.Root, "in", "slot1")
+	if at < 2 || argv[at-2] != "sudo" || argv[at+1] != "trial1" || argv[at+2] != filepath.Join(tu.Bin, "nova-sandbox") || argv[at+3] != "--system-roots" || argv[at+4] != "minimal" || argv[at+5] != "--net-deny" {
+		t.Fatalf("argv %q: want sudo -n -u trial1 <bin>/nova-sandbox --system-roots minimal --net-deny first", argv)
+	}
+	joined := strings.Join(argv, " ")
+	if strings.Count(joined, "--net-allow") != 1 || !strings.Contains(joined, "--net-allow 127.0.0.1:41234 --read "+in+" --write "+slot+" --write "+filepath.Join(tu.Root, "out", "slot1")) {
+		t.Fatalf("argv %s: want exactly one --net-allow, the run's proxy, then the slot's grants", joined)
+	}
+	if !strings.Contains(joined, "--reset "+filepath.Join(tu.Bin, "nova-trial-reset")+" trial1") || strings.Contains(joined, "--env") || strings.Contains(joined, jobDir) {
+		t.Fatalf("argv %s: want the reaper's reset, no --env, no path of the login's job directory", joined)
+	}
+	n := len(fx.sudo)
+	if n < 4 || !strings.HasSuffix(fx.sudo[n-4], "nova-trial-reset trial1") || fx.sudo[n-3] != "the wall" || !strings.HasSuffix(fx.sudo[n-2], "nova-trial-reset --kill-only trial1") || !strings.HasSuffix(fx.sudo[n-1], "nova-trial-reset trial1") {
+		t.Fatalf("sudo %q: want reset, the wall, kill-only, reset", fx.sudo)
+	}
+	if len(order) != 1 || order[0] != fmt.Sprintf("copy after %d sudo", len(fx.sudo)-1) {
+		t.Fatalf("the outputs were read %v, want after the kill-only and before the last reset (%d sudo)", order, len(fx.sudo))
+	}
+	for p, want := range map[string]os.FileMode{in: 0o750, filepath.Join(in, "repo", "go"): 0o750, filepath.Join(in, "repo", "go", "slot3.go"): 0o640, filepath.Join(in, "env"): 0o640} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", p, fi.Mode().Perm(), err, want)
+		}
+	}
+	env, _ := os.ReadFile(filepath.Join(in, "env"))
+	md, _ := os.ReadFile(filepath.Join(in, JobMDName))
+	// reversed: a harness under the login's home is refused before the start
+	{
+		hb := filepath.Join(tu.Home, ".local", "bin")
+		if err := os.MkdirAll(hb, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hb, "opencode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		w.LookPath = func(string) (string, error) { return filepath.Join(hb, "opencode"), nil }
+		_, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
+		var ce *TrialConfigError
+		if !errors.Is(err, ErrBeforeStart) || !errors.As(err, &ce) {
+			t.Fatalf("a harness under the home: %v, want a configuration's refusal before the start", err)
+		}
+	}
+	if !strings.Contains(string(env), "export HOME='"+filepath.Join(slot, "home")+"'") || !strings.Contains(string(env), "export NOVA_WORKER_NONCE=") || strings.Contains(string(md), jobDir) || !strings.Contains(string(md), slot) {
+		t.Fatalf("env %s / JOB.md %s: want the slot's paths", env, md)
+	}
+}
+
+// trialTakeSprint is cr2Sprint dealing a trial work card on deepseek.
+type trialTakeSprint struct{ cr2Sprint }
+
+func (s *trialTakeSprint) Take(ctx context.Context, row, id string, gen int) (TakeInfo, error) {
+	info, err := s.cr2Sprint.Take(ctx, row, id, gen)
+	info.Kind, info.Isolation, info.Model = "work", IsolationTrial, "deepseek/deepseek-v4"
+	return info, err
+}
+
+// Redesign 3: while the worker's own probe has a provider down, a trial
+// card on it is given back at the take, before any attempt starts: no
+// report, nothing launched. Reversed: another provider's outage leaves it
+// alone.
+func TestTrialTakeGivesBackWhileTheProviderIsDown(t *testing.T) {
+	t.Parallel()
+	for _, down := range []string{"deepseek", "zai"} {
+		sp := &trialTakeSprint{cr2Sprint{kind: "work", next: NextResponse{Row: "vision.ds", State: card.Up, Width: 1, Working: []ConsumerSummary{{ID: "p1.w1", Kind: "work", Gen: 2}}}}}
+		r := cr2Runner_internal(t, sp, &cr2Wall{}, &cr2Procs{}, time.Unix(1000, 0))
+		r.Health = &ProviderHealth{windows: map[string][]healthWindow_internal{down: {{from: 900}}}}
+		_ = r.RunConsumer(context.Background(), sp.next, sp.next.Working[0])
+		sp.mu.Lock()
+		released := len(sp.releases) == 1 && strings.Contains(sp.releases[0], "provider deepseek is down")
+		reports := len(sp.reports)
+		sp.mu.Unlock()
+		if down == "deepseek" && (!released || reports != 0) {
+			t.Fatalf("deepseek down: releases %v reports %d, want it given back unstarted", sp.releases, reports)
+		}
+		if down == "zai" && released {
+			t.Fatalf("zai down: the deepseek card was given back: %v", sp.releases)
+		}
 	}
 }

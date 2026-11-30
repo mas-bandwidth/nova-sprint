@@ -88,6 +88,15 @@ type (
 		// <consumer>.<random>, bound to the consumer there (KeyProxy.Bind):
 		// only a request carrying it records a provider status for it.
 		ProxyToken string
+		// TrialUser: the wall runs as a trial user (trial_users.go), its
+		// inputs (a name under the slot to its source) copied in, run in
+		// TrialCwd under the slot, its TrialOutputs copied out into
+		// TrialOutDir under the trial's checks.
+		TrialUser    bool
+		TrialInputs  map[string]string
+		TrialCwd     string
+		TrialOutputs []string
+		TrialOutDir  string
 		// TrialRead is the stream's toolchain allow-list, the only reads
 		// a trial's walls get beside the harness binary and the siblings.
 		TrialRead string
@@ -178,9 +187,16 @@ type (
 		// BaseGates are a trial's stream gates' verdicts at its pinned base
 		// (true: red there), run at staging before the harness, so the
 		// candidate cannot starve them.
-		BaseGates   map[string]bool `json:",omitempty"`
-		RefereeHead string          `json:",omitempty"`
-		RefereeBase string          `json:",omitempty"`
+		BaseGates map[string]bool `json:",omitempty"`
+		// TrialStarted: the harness was launched (RunStartedAt, unix
+		// seconds, on TrialProvider's model). From then no fault exists: an
+		// outcome the worker cannot judge is void (trialFinal_internal).
+		TrialStarted  bool   `json:",omitempty"`
+		RunStartedAt  int64  `json:",omitempty"`
+		TrialProvider string `json:",omitempty"`
+		TrialOutDir   string `json:",omitempty"` // the agent's outputs, copied out of its trial user's (collectTrial_internal)
+		RefereeHead   string `json:",omitempty"`
+		RefereeBase   string `json:",omitempty"`
 	}
 	StepLogger struct {
 		mu       sync.Mutex
