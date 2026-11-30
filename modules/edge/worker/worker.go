@@ -192,7 +192,7 @@ type (
 		BaseGates map[string]bool `json:",omitempty"`
 		// TrialStarted: the harness was launched (RunStartedAt, unix
 		// seconds, on TrialProvider's model). From then no fault exists: an
-		// outcome the worker cannot judge is void (trialFinal_internal).
+		// outcome the worker cannot judge is a fail (trialFinal_internal).
 		TrialStarted  bool   `json:",omitempty"`
 		RunStartedAt  int64  `json:",omitempty"`
 		TrialProvider string `json:",omitempty"`

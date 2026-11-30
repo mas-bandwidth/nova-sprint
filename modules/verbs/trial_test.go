@@ -197,3 +197,79 @@ func TestTrialOkEndsDoneWithoutOrigin(t *testing.T) {
 	takeW1(t, plain)
 	want(t, plain.do("alice", "finish", "p1.w1@1", "--head", head), 1, "is not the tip of")
 }
+
+// The operator's invalidation (Glenn's final design): the coordinator
+// excludes the attempts of a trial stream scored in a window from scoring,
+// with who, when and why recorded; trial show lists it and marks the
+// attempts it covers. It changes no card and deals nothing again. A worker
+// cannot run it; a stream that is no trial and an empty window are refused.
+func TestTrialInvalidate(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	trialStream(&s)
+	w := worldFrom(t, s)
+	w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+	want(t, w.do("alice", "report", "p1.w1@1", "--result", "fail", "--reason", "tests red"), 0, "")
+	want(t, w.do("alice", "trial", "show", "--stream", "s"), 0, "ATTEMPT p1.w1 fail at", "TRIAL s: 1 scored (0 ok, 1 fail), 0 excluded by 0 invalidations")
+	before := w.snap(t).Cards
+	want(t, w.do("alice", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--reason", "the provider was down"), 1, "coordinator")
+	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--until", "2000-01-02", "--reason", "a window before"), 0, "TRIAL INVALIDATED s", "by carol")
+	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--until", "2999-01-01", "--reason", "the provider was down all day"), 0, "TRIAL INVALIDATED s", "nothing is dealt again")
+	out := w.ok(t, "alice", "trial", "show", "--stream", "s")
+	for _, line := range []string{"INVALIDATION v", "by carol at", ": the provider was down all day", "ATTEMPT p1.w1 fail at", "EXCLUDED (invalidation v", "TRIAL s: 0 scored (0 ok, 0 fail), 1 excluded by 2 invalidations"} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("trial show %s: want %q", out, line)
+		}
+	}
+	after := w.snap(t).Cards
+	for id, c := range before {
+		if after[id].State != c.State || after[id].Result != c.Result || after[id].Gen != c.Gen || after[id].Bounces != c.Bounces {
+			t.Fatalf("the invalidation moved %s: %+v, was %+v", id, after[id], c)
+		}
+	}
+	plain := newWorld(t)
+	want(t, plain.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--reason", "r"), 1, "no trial stream")
+	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2999-01-01", "--until", "2000-01-01", "--reason", "r"), 1, "is empty")
+	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "yesterday", "--reason", "r"), 2, "RFC 3339")
+}
+
+// A taken trial attempt is never dealt again free: the coordinator's
+// release of it scores it a fail with the note, one bounce spent, the
+// producer back for its next attempt; its worker's own unhook keeps it in
+// hand for the worker to score. Reversed: the worker's own release (before
+// its attempt starts) gives it back as ever, and an ordinary card released
+// by the coordinator is released.
+func TestTrialReleaseScoresATakenAttempt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		trial  bool
+		by     string
+		scored bool
+	}{{"coordinator", true, "carol", true}, {"own worker", true, "alice", false}, {"ordinary", false, "carol", false}} {
+		s := sprint()
+		if tc.trial {
+			trialStream(&s)
+		}
+		w := worldFrom(t, s)
+		args := []string{"take", "p1.w1@1"}
+		if tc.trial {
+			args = append(args, "--isolation", "trial")
+		}
+		w.ok(t, "alice", args...)
+		want(t, w.do(tc.by, "release", "p1.w1@1", "--reason", "the bench is going away"), 0, "")
+		c, p := w.snap(t).Cards["p1.w1"], w.snap(t).Cards["p1"]
+		scored := c.Result == "fail" && strings.HasPrefix(c.Reason, card.TrialWithdrawnPrefix) && p.Bounces == s.Cards["p1"].Bounces+1
+		if scored != tc.scored {
+			t.Errorf("%s: consumer %s %q %q, producer bounces %d: want scored %v", tc.name, c.State, c.Result, c.Reason, p.Bounces, tc.scored)
+		}
+	}
+	s := sprint()
+	trialStream(&s)
+	w := worldFrom(t, s)
+	w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+	want(t, w.do("alice", "unhook"), 0, "trial attempts kept for their worker to score")
+	if c := w.snap(t).Cards["p1.w1"]; c.State != "working" || c.Holder != "alice" {
+		t.Fatalf("the unhook gave the trial attempt back: %+v", c)
+	}
+}

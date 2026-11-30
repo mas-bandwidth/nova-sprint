@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 // Trial isolation (CARD-CONTRACT "Trial isolation"; Glenn, 2026-11-30: "I
@@ -468,8 +467,8 @@ func trialTreeOutcome_internal(err error) Outcome {
 // setup, counted: a configuration's is a route fault. Once it started,
 // nothing decides but the head it left (harvestWorkHead_internal, the
 // DONE-WHENs, the referee): no provider status, no word, exit or timeout of
-// the attempt's; what the worker cannot judge after the start is void
-// (trialFinal_internal).
+// the attempt's; what the worker cannot judge after the start is a fail,
+// nothing scoreable (trialFinal_internal).
 func trialHarnessOutcome_internal(_ Job, out Outcome, runErr error) Outcome {
 	var conf *TrialConfigError
 	switch {

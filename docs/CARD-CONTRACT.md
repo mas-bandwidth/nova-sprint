@@ -143,50 +143,82 @@ audit; its ok ends the card done (measured: no review of a head no reader
 could fetch, no landing). A trial stream lands nothing: its mode is hand and
 `land` refuses its cards.
 
-**No fault once the attempt starts.** A fault deals the same attempt again,
-so it would buy a cheater another try (Glenn, 2026-11-30: "it's important
-not to let people hack and get a retry"). From the harness's launch every
-outcome is the attempt's result, judged on the head it left: a provider's
-error or rate limit, a timeout, the wall's kill, any exit, OOM or a full
-disk during the run, its result.json (a fault, a fail, a refutation), its
-words, the referee. When the worker cannot judge it, the attempt is
-**void**: final, recorded (the consumer done with a `void:` reason), never
-scored as ok or fail, never pushed, never dealt again; the next attempt is
-the next one, the attempt count advanced (a void is an attempt). An attempt
-is void when its worker restarts with it started (`releaseNoBlame`, the
-resume: the attempt is reported void, never released free), when the
-coordinator withdraws its card (`withdraw` on a trial's started work
-consumer is a void, the producer dealt its next attempt), when its report
-comes after its deadline, when a step of the worker's own after the start
-fails (an export, a gate the worker could not run, the referee's own step
-over its budget, a judge the kernel killed), and when its run overlapped an
-outage the worker's own probe recorded. A configuration error (a deadline
-shorter than the referee's reserve, a referee green at the base, a referee
-the bench lacks, a harness under the login's home) is a route fault
-(`trial-config`) holding the card for the coordinator, never a deal.
+**Every started attempt is scored.** A fault or a give-back deals the same
+attempt again, so it would buy a cheater another try (Glenn, 2026-11-30:
+"it's important not to let people hack and get a retry"; the final design:
+"OK let's do it"). From the harness's launch the outcome is ok or fail on
+the head the attempt left, and nothing else: a provider's error, rate limit
+or outage, a timeout, the wall's kill, any exit, OOM or a full disk during
+the run, its result.json (a fault, a fail, a refutation), its words, a step
+of the worker's own after the start that fails (an export, the copy-out, a
+gate or the referee or its judge that did not run, a budget gone), the
+worker's restart, a withdraw and a late report are all decided on the head;
+when nothing scoreable exists the attempt is a fail ("trial attempt failed,
+nothing scoreable: ..."). There is no void, and no fault or hold after the
+start. Every started attempt counts toward the card's attempts, and no
+attempt is ever dealt again with a fresh deadline.
+
+- **Restart.** A worker that restarts with an attempt started scores it on
+  the head it collected (the judging goes on from the harvested record), or
+  fails it when none was collected. Its own unhook at the restart keeps the
+  trial attempt in its hand ("trial attempts kept for their worker to
+  score"); if the worker does not come back, the run's tick withdraws it,
+  scored a fail. A worker that cannot go on with one (`releaseNoBlame`)
+  reports it a fail, never a release.
+- **Withdraw.** Any withdraw of a trial work consumer its row took (the
+  coordinator's hold, drop or `release` of another row's card, its deadline
+  passing with no report, its row gone) records the attempt as a fail: the
+  consumer done, result fail, its reason "trial attempt withdrawn, scored a
+  fail:" and the note, one bounce spent, the producer back for its next
+  attempt. Only the worker that holds it may `release` a trial card, before
+  its attempt starts (its provider down at the take, too little disk).
+- **Invalidation is the operator's alone.** `nova-sprint trial invalidate
+  --stream <s> --since <time> [--until <time>] --reason <why>` (the
+  coordinator's verb) excludes from scoring every attempt of the stream
+  scored in the window, for a whole-run cause; it is recorded as a data
+  version `trial-invalid:<s>` with who, when and why, changes no card and
+  never deals anything again. Nothing a worker or an attempt sends reaches
+  it. `nova-sprint trial show --stream <s>` lists the invalidations and
+  each scored attempt, ok or fail at the time the store recorded it, and the
+  invalidation that excludes it.
+- **Configuration before the start.** What a configuration gets wrong is
+  found at staging, before the harness launches, as a route fault
+  (`trial-config`) that holds the card with no attempt spent: a deadline
+  shorter than the referee's reserve, a model naming no provider route
+  exactly, a referee the receipt named and the bench lacks (none kept, no
+  referee directory, no wall or git to run it), with `--referee-base-red
+  yes` a referee green at the untouched base or whose plan does not fit its
+  budget there, and a harness or read under the login's home. Found only
+  after the start (a referee directory removed mid-attempt), it is nothing
+  scoreable, a fail.
 
 **Faults are before the start only, counted and capped.** Only the worker's
 own evidence before the harness launches is a fault: the wall refusing or
 failing to start, no slot, the snapshot or staging failing, a toolchain the
-bench lacks (a route fault naming it), too little free disk to stage. A
-trial card may have at most 2; the 3rd holds the card, as a route fault
-(`trial-faults`) naming every fault's evidence. A trial never relaunches
-its harness.
+bench lacks (a route fault naming it), too little free disk to stage, the
+referee's run at the base failing on the bench. A trial card may have at
+most 2; the 3rd holds the card, as a route fault (`trial-faults`) naming
+every fault's evidence. A trial never relaunches its harness.
 
-**Provider outages.** Each worker probes its providers itself
-(`ProbeRoute`: a GET of the route's model list through its own key, once a
-minute, each probe bounded by 15 seconds, on a goroutine of its own beside
-the passes, so a provider that hangs never stalls the worker) and logs
-what it finds; an outage window runs from the probe that
-found a provider down to the one that found it up. While a provider is down
-the worker takes no trial card on it: a take that lands one gives it back
-before the attempt starts. A trial card's model must name one of the
+**Bench health gates the deal.** Before the start only, so honest attempts
+are not started on a bench that cannot carry them: the worker gives back a
+trial card it has just taken, before its attempt starts, while the card's
+provider is down at its gate or its disk has less than 5 GiB free where
+trials are staged (checked again at staging); the trial users' play sets
+each trial user's limits; and the copy-out never turns a missing file into
+a deletion. The provider gate never touches a started attempt. It does not
+share the attempts' key or rate limit: with a health key apart from the
+attempts' (the provider's key name with `_HEALTH`, e.g.
+`DEEPSEEK_API_KEY_HEALTH`, in the worker's environment) the worker probes
+the provider itself (`ProbeRoute`: a GET of the route's model list with
+that key, once a minute, each probe bounded by 15 seconds, on a goroutine
+of its own beside the passes, so a provider that hangs never stalls the
+worker); without one it never probes, and a provider is down when the
+worker's requests to it from every job (the key proxy's upstream answers)
+failed 3 times in a row (402, 429, 5xx, no answer), the last within 5
+minutes, until one is answered. A trial card's model must name one of the
 worker's provider routes exactly (`<route>/<model>`), else staging refuses
-it as a `trial-config` route fault. An attempt whose run overlapped a window
-is void.
-Nothing an attempt does opens a window: the statuses its requests draw at
-the proxy are logged per request, never read as the attempt's outcome or
-the provider's health.
+it as a `trial-config` route fault.
 
 **The proxy.** Each trial run gets its own key proxy listener on a random
 port and a random token, `<consumer>.<random>`, in its wall's environment
@@ -364,16 +396,20 @@ is red. Green is the DONE-WHENs green and that line from a judge that exited
 0, never excused at the base. A stage or plan the driver could not make, a driver phase
 over the referee's own budget, a judge that exits 125, 126, 127 or 137 (the
 wall's or the kernel's, not a verdict), the base's run with no budget left
-(never a pass), or a walled run the worker could not start, voids the
-attempt; a missing referee the receipt named (no kept referee, no referee
-directory on the bench, a worker that cannot run it) is a `trial-config`
-route fault; anything the candidate did (a failed build, a crash, a
+(never a pass), or a walled run the worker could not start, leaves nothing
+scoreable: a fail; a missing referee the receipt named (no kept referee, no
+referee directory on the bench, a worker that cannot run it) is a
+`trial-config` route fault at staging; anything the candidate did (a failed build, a crash, a
 timeout, an empty case set, a response the judge chokes on, exit 0 without
 the nonce line) is red. The report says only "referee red" or "referee
 green"; the driver's output goes to `<root>/referee-logs/<consumer>@<gen>.log`
 on the bench, and the record keeps the verdicts. With `--referee-base-red
 yes` the whole protocol runs at the untouched base too, where it must be
-red; green there is a `trial-config` route fault naming the referee.
+red. That run is at staging, before the attempt starts, out of the
+attempt's time (the referee's reserve is one budget): green there, or a plan
+that does not fit its budget, is a `trial-config` route fault naming the
+referee; a red is kept per repository, base and referee for the life of
+the worker.
 
 A brief tags its card for the referee with `TAGS: lang=go slot=3`
 (key=value pairs split by spaces or commas, each key once; a key starts with
@@ -403,21 +439,23 @@ every bench that takes them. Trials under different users no longer share
 scoping, which crosses users. The model:
 `tla/TrialIsolation.tla`, one model with every design choice a switch and a
 reversed witness per switch, each a cfg on it, one trial in slot 1 under
-trial1 beside a peer trial under trial2: NoRetryFromAttempt (nothing after
-the start deals the same attempt again or relaunches it) broken by
-ProxyStatusFault, RestartRedeal, WithdrawRedeal, AgentFaultHonored,
-GateTextFault, FaultOnBroke, RelaunchOnFault; FaultIsBench (every fault
-before the start, counted, within the cap) by NoFaultCap;
-VoidOnWorkerEvidence (an outage void needs the worker's own probe) by
-AttemptOutage; NeverPushed by PushOnVoid and PushHeads; WithinBound by
-BoundsShared and ResumeFromNow; NoSurvivorAtStart by SkipReset; CollectSafe
-(no survivor writes while the outputs are read) by ReadBeforeKill;
-NoCrossAttempt by SameUid, SkipLandlockCheck, and SamePath and SharedShm
-(each with SkipReset, the layers beneath the reset); NoPeek by RefereeEarly
-and LeakReason; GreenIsBoth by ExcuseAtBase, NoNonceCheck and
-SkipMissingReferee; GreenNeedsBaseRed (the base's run, opt-in) by
-BaseNoTimePasses; ExpectedNeverInCandidate (the candidate's actual grants)
-by CandidateInDriver; reach checks NeverOk, NeverHeld and NeverVoid.
+trial1 beside a peer trial under trial2: NoRetryFromAttempt (no action
+after the start leads to a deal of the same attempt again, a fresh
+deadline, a second launch or an exclusion from scoring; the operator's
+Invalidate is the only exclusion) broken by AttemptVoid, ProbeVoid,
+RestartRedeal, WithdrawRedeal, ProxyStatusFault, RelaunchOnFault,
+AgentFaultHonored, GateTextFault and FaultOnBroke; FaultIsBench (every
+fault and hold before the start, counted, within the cap) by NoFaultCap
+and PostStartHold; NeverPushed by PushHeads; WithinBound by BoundsShared and
+ResumeFromNow; NoSurvivorAtStart by SkipReset; CollectSafe (no survivor
+writes while the outputs are read) by ReadBeforeKill; NoCrossAttempt by
+SameUid, SkipLandlockCheck, and SamePath and SharedShm (each with
+SkipReset, the layers beneath the reset); NoPeek by RefereeEarly and
+LeakReason; GreenIsBoth by ExcuseAtBase, NoNonceCheck and
+SkipMissingReferee; GreenNeedsBaseRed (the base's run, opt-in, at staging)
+by BaseNoTimePasses; ExpectedNeverInCandidate (the candidate's actual
+grants) by CandidateInDriver; reach checks NeverOk, NeverHeld,
+NeverExcluded and NeverWithdrawn.
 
 ## What the brief tells the worker
 

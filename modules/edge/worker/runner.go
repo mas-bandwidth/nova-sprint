@@ -797,7 +797,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		if err := os.Remove(filepath.Join(job.JobDir, "result.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return WallRunResult{}, fmt.Errorf("worker refused: an earlier run's result.json could not be removed: %w", err)
 		}
-		if job.Trial { // kept before the launch: a worker that dies mid-run leaves a started, void attempt
+		if job.Trial { // kept before the launch: a worker that dies mid-run leaves a started attempt, scored on its collected head or failed
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 		}
 		last, runErr = r.Wall.RunHarness(ctx, job, argv, env, job.Deadline)
