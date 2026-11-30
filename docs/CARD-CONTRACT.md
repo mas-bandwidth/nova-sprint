@@ -110,7 +110,7 @@ coordinator declares it on the stream, round 34:
 
     nova-sprint stream set <s> --isolation trial \
         --referee "<one command>" --referee-dir <dir>[:<dir>...] \
-        [--referee-base-red yes]
+        [--referee-base-red yes] --trial-read <dir>[:<dir>...]
 
 (`stream add` takes the same flags; `--isolation none` clears the trial and
 its referee, `--referee none` the referee alone.) The referee is one command
@@ -120,6 +120,20 @@ directory is ':'-separated candidates, each absolute or `~/` (the bench
 worker's home), and a bench uses the first that is a directory there:
 `/opt/nova/schema-referee:~/sdk-referee` serves Linux benches and macOS
 ones. The attempt's wall reaches none of the candidates.
+
+`--trial-read` is the trial's toolchain allow-list (`none` clears it): a
+trial's walls (the attempt's, its gates' and the referee's) read only these
+directories, the harness binary's and the repository's siblings, never the
+bench's `--wall-read` grants (`~/sdk` holds serialize-v2.1.1, a reference
+implementation of the wire format, and `~/go` may hold checkouts). Each entry
+is absolute or `~/` and names one toolchain's own directory, e.g.
+`~/sdk/bin:~/sdk/zig-0.17.1`; an entry absent on a bench is left out there.
+The worker refuses the attempt, before its wall starts, for an entry that is
+an SDK root or holds one (or the home), one that is, holds or lies in a
+`serialize*` tree of an SDK root, a referee directory, the work clones or the
+mirror, and one holding a link into any of those. Any other link in a listed
+directory (`~/sdk/bin`'s into toolchains not listed) leads where the wall
+cannot read.
 
 What a bench worker does with a work card of a trial stream
 (`modules/edge/worker/trial.go`):
@@ -134,7 +148,8 @@ What a bench worker does with a work card of a trial stream
    the job directory as a plain directory: no `.git`, no history, no remote,
    no other branch. JOB.md and the prompt say so: edit files, run no git.
 3. The attempt's wall reads no work clone and no mirror (the trees of every
-   card the bench fetched), denies the network but the key proxy, whatever
+   card the bench fetched), and of the bench's toolchains only the trial
+   read list, denies the network but the key proxy, whatever
    the wall's config, and writes only the job directory. It refuses to start
    a harness that reaches its provider with its own login or not through the
    proxy, a write outside the job directory, and any read or write grant

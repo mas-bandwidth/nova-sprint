@@ -18,7 +18,7 @@ const refDir = "/opt/nova/schema-referee"
 
 func trialStream(s *store.Snapshot) {
 	st := s.Streams["s"]
-	st.Isolation, st.Referee, st.RefereeDir = store.StreamTrial, "./dispatch", refDir
+	st.Isolation, st.Referee, st.RefereeDir, st.TrialRead = store.StreamTrial, "./dispatch", refDir, "~/sdk/bin"
 	s.Streams["s"] = st
 }
 
@@ -35,6 +35,7 @@ func TestStreamIsolationSetAndCleared(t *testing.T) {
 	want(t, w.do("carol", "stream", "set", "t", "--referee-base-red", "no"), 0, "unchanged", "ISOLATION trial")
 	want(t, w.do("carol", "show", "t"), 0, `"isolation": "trial"`, `"referee_dir": "`+refDir+`"`)
 	want(t, w.do("carol", "stream", "set", "t", "--referee-dir", refDir+":~/sdk-referee"), 0, "applied at seq", "referee_dir="+refDir+":~/sdk-referee")
+	want(t, w.do("carol", "stream", "set", "t", "--trial-read", "~/sdk/bin:~/sdk/zig-0.17.1"), 0, "applied at seq", "trial_read=~/sdk/bin:~/sdk/zig-0.17.1")
 	want(t, w.do("carol", "stream", "set", "t", "--isolation", "none"), 0, "applied at seq", "ISOLATION none")
 	if got := w.snap(t).Streams["t"]; got.Isolation != "" || got.Referee != "" || got.RefereeDir != "" {
 		t.Fatalf("--isolation none left %+v", got)
@@ -50,6 +51,8 @@ func TestStreamIsolationRefusals(t *testing.T) {
 		{name: "relative dir", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "referee"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
 		{name: "referee a pipe", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./a | tee b", "--referee-dir", refDir}, exit: 1, want: []string{"referee ./a | tee b is not one command"}},
 		{name: "home-relative escape", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/r:~/../x"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
+		{name: "trial read off trial", as: "carol", args: []string{"stream", "set", "s", "--trial-read", "~/sdk/bin"}, exit: 2, want: []string{"--trial-read is a trial stream's"}},
+		{name: "trial read the home", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--trial-read", "~/sdk/bin:~/"}, exit: 2, want: []string{"--trial-read is the toolchain directories"}},
 		{name: "base red no referee", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee-base-red", "yes"}, exit: 2, want: []string{"go with a referee"}},
 	})
 }
@@ -71,7 +74,7 @@ func TestTakeOfATrialCard(t *testing.T) {
 	if err := json.Unmarshal([]byte(w.ok(t, "alice", "take", "p1.w1@1", "--json", "--isolation", "trial")), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Isolation != store.StreamTrial || got.Referee != "./dispatch" || got.RefereeDir != refDir {
+	if got.Isolation != store.StreamTrial || got.Referee != "./dispatch" || got.RefereeDir != refDir || got.TrialRead != "~/sdk/bin" {
 		t.Fatalf("receipt %+v, want the trial and its referee", got)
 	}
 	if out := w.ok(t, "bob", "take", "p2.r1@1", "--json"); strings.Contains(out, "referee") || strings.Contains(out, "isolation") {

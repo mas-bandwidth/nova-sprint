@@ -69,6 +69,7 @@ type takeReceipt struct {
 	Referee        string `json:"referee,omitempty"`
 	RefereeDir     string `json:"referee_dir,omitempty"`
 	RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
+	TrialRead      string `json:"trial_read,omitempty"`
 }
 
 // runTake is `take`: the row's acknowledgement of a card dealt to it. The
@@ -207,7 +208,7 @@ func (e *Engine) takenOutput(ctx context.Context, in *input, snap store.Snapshot
 		Review: c.Review, Model: c.Model, Deadline: a.Timeouts.Consumer[c.Tier], Forge: s.Forge,
 		CommitName: snap.Identity.Name, CommitEmail: snap.Identity.Email}
 	if c.Kind == "work" && s.Isolation == store.StreamTrial {
-		t.Isolation, t.Referee, t.RefereeDir, t.RefereeBaseRed = s.Isolation, s.Referee, s.RefereeDir, s.RefereeBaseRed
+		t.Isolation, t.Referee, t.RefereeDir, t.RefereeBaseRed, t.TrialRead = s.Isolation, s.Referee, s.RefereeDir, s.RefereeBaseRed, s.TrialRead
 	}
 	if in.has("json") {
 		b, err := json.Marshal(t)

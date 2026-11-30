@@ -646,6 +646,10 @@ type WallConfig struct {
 	// SDKEnv is the bench's ~/sdk/env.sh, found at start: every wall
 	// command gets what it exports (sdkWallEnv_internal).
 	SDKEnv string
+	// SDKRoots are the bench's SDK roots (~/sdk, as it resolves): a
+	// trial's read list may name the toolchains under one, never a root
+	// itself or what holds it, nor its serialize* trees (trialReads_internal).
+	SDKRoots []string
 }
 
 // stepReserveWait_internal is how long a step after the harness (the seal,

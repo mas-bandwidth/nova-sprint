@@ -155,8 +155,8 @@ type SetStreamGates struct {
 // store keeps the text; that the referee is one command and the directory
 // absolute is the verb's to check.
 type SetStreamIsolation struct {
-	Stream, Isolation, Referee, RefereeDir string
-	RefereeBaseRed                         bool
+	Stream, Isolation, Referee, RefereeDir, TrialRead string
+	RefereeBaseRed                                    bool
 }
 
 // RemoveStream removes a stream no card of the epoch names (round 33;
@@ -537,8 +537,8 @@ func specOf(w Write) spec {
 		return put("stream", v.Stream, func(c *checker) { c.text(v.Gates...) }, "gates").then(func(w *work) (string, error) { return w.setStreamGates(v) })
 	case SetStreamIsolation:
 		return put("stream", v.Stream, func(c *checker) {
-			c.text(v.Referee, v.RefereeDir).oneOf("stream isolation", cmp.Or(v.Isolation, "none"), []string{"none", StreamTrial})
-		}, "isolation", "referee", "referee_dir", "referee_base_red").then(func(w *work) (string, error) { return w.setStreamIsolation(v) })
+			c.text(v.Referee, v.RefereeDir, v.TrialRead).oneOf("stream isolation", cmp.Or(v.Isolation, "none"), []string{"none", StreamTrial})
+		}, "isolation", "referee", "referee_dir", "referee_base_red", "trial_read").then(func(w *work) (string, error) { return w.setStreamIsolation(v) })
 	case RemoveStream:
 		return put("stream", v.Stream, nil, "removed").then(func(w *work) (string, error) { return w.removeStream(v) })
 	case PutCard:

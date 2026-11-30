@@ -589,6 +589,9 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		CommitEmail: info.CommitEmail, Forge: info.Forge, Deadline: deadline,
 		Trial: info.Kind == "work" && info.Isolation == IsolationTrial,
 	}
+	if job.Trial {
+		job.TrialRead = info.TrialRead
+	}
 	rec := JobRecord{
 		Epoch: epoch, Consumer: info.Consumer, Producer: info.Producer, Kind: info.Kind,
 		Row: rowInfo.Row, Stream: info.Stream, Repo: info.Repo, Base: info.Base,
@@ -599,7 +602,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		PriorFinished: info.PriorFinished, Harness: rowInfo.Harness,
 	}
 	if job.Trial {
-		rec.Isolation = IsolationTrial
+		rec.Isolation, rec.TrialRead = IsolationTrial, info.TrialRead
 	}
 	return job, rec
 }
@@ -1082,7 +1085,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 	}
-	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec)}
+	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec), TrialRead: rec.TrialRead}
 	if err := r.applyRebased_internal(ctx, tJob, *rec); err != nil {
 		rec.Outcome = Outcome{Result: "fault", Head: rec.PushedHead, Reason: "the rebased head could not be checked out for the done-when tests: " + err.Error()}
 		r.report("job record "+filepath.Base(jobDir), WriteJobRecord(jobDir, *rec))
@@ -2334,6 +2337,11 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), HarnessDirs(argv[0], lookPath)...)
 	}
 	if j.Trial {
+		reads, err := trialReads_internal(w.Config, j)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		cfg.ReadPaths = append(cfg.ReadPaths, reads...)
 		if err := trialWallRefusal_internal(cfg, j); err != nil {
 			return WallRunResult{}, err
 		}
@@ -2372,6 +2380,13 @@ func (w *OSReserveWall) runGate_internal(ctx context.Context, j Job, cmdStr stri
 	}
 	cfg := w.effectiveConfig_internal(j)
 	cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), reads...)
+	if j.Trial {
+		more, err := trialReads_internal(w.Config, j)
+		if err != nil {
+			return WallRunResult{}, err
+		}
+		cfg.ReadPaths = append(cfg.ReadPaths, more...)
+	}
 	cfg.ReserveWait = stepReserveWait_internal(cfg.ReserveWait, timeout)
 	return w.runWallCmd_internal(ctx, j, cfg, fields, env, timeout)
 }
@@ -2503,6 +2518,9 @@ func (w *OSReserveWall) effectiveConfig_internal(j Job) WallConfig {
 	cfg := w.Config
 	cfg.ReserveBin = resolveToolBin_internal(cmp.Or(cfg.ReserveBin, "nova-reserve"))
 	cfg.SandboxBin = resolveToolBin_internal(cmp.Or(cfg.SandboxBin, "nova-sandbox"))
+	if j.Trial { // a trial's walls read its toolchain allow-list (trialReads_internal), never the bench's --wall-read grants
+		cfg.ReadPaths = nil
+	}
 	if _, name, err := cloneURL_internal(j); err == nil && !j.Trial { // a trial's wall reads no clone: it holds every branch the bench fetched
 		if cfg.WorkRoot != "" {
 			cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), filepath.Join(cfg.WorkRoot, name, ".git"))

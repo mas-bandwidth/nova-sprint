@@ -11,7 +11,7 @@ import (
 )
 
 // schemaRound is the review round whose schema.sql this binary carries: round
-// 34 added streams.isolation, referee, referee_dir and referee_base_red (a trial stream); 33 added streams.removed (a stream no card names, removed); 32 added rows.retired (a row nova-config no longer names); 31 added streams.gates (a stream's gates); 30 added cards.bounce_base (an unhold's fresh bounce budget); 29 dropped the card state blocked (a held card is waiting with its reason);
+// 34 added streams.isolation, referee, referee_dir, referee_base_red and trial_read (a trial stream); 33 added streams.removed (a stream no card names, removed); 32 added rows.retired (a row nova-config no longer names); 31 added streams.gates (a stream's gates); 30 added cards.bounce_base (an unhold's fresh bounce budget); 29 dropped the card state blocked (a held card is waiting with its reason);
 // 28 added the row heartbeat's version; 27 added the row heartbeat's cpu_peak_deci; 26 added the epoch row's commit_name and commit_email (the sprint's commit
 // identity; v2-stitch's round 24, renumbered past the deployed line's 25 at
 // the merge of 2026-11-07); 25 added cards.usage and sprint.balances; 23

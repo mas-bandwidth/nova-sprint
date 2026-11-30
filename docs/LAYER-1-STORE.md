@@ -800,11 +800,12 @@ model and harness wherever they are named).
   `TestStreamRemoveCardAddedBetween`.
 - A trial stream (round 34, 2026-11-30; Glenn: "I don't want to reward a
   cheater"): `Stream` gains `Isolation` ('' or 'trial', with a CHECK),
-  `Referee`, `RefereeDir` (text) and `RefereeBaseRed` (boolean), columns
+  `Referee`, `RefereeDir`, `TrialRead` (text) and `RefereeBaseRed` (boolean), columns
   of `sprint.streams`. `SetStreamIsolation{Stream, Isolation, Referee,
-  RefereeDir, RefereeBaseRed}` writes all four, refused when unchanged, for
+  RefereeDir, RefereeBaseRed, TrialRead}` writes them all, refused when unchanged, for
   a referee off a trial stream, a referee with no directory, and a
-  directory or base-red check with no referee; `PutStream` keeps them. A
+  directory or base-red check with no referee, and a trial read list off a
+  trial stream; `PutStream` keeps them. A
   round-33 store is upgraded in place (round33Hash,
   testdata/schema-round33.sql). The trace projection does not project it
   (Store.tla has no streams). The verbs are `stream add|set --isolation

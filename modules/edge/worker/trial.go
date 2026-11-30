@@ -179,6 +179,79 @@ func trialWallRefusal_internal(cfg WallConfig, j Job) error {
 	return nil
 }
 
+// trialReads_internal are the directories j's walls read for its
+// toolchains, from the stream's allow-list (j.TrialRead, entries absolute or
+// ~/), each resolved through its links; an entry absent on this bench is
+// left out. Refused: an entry that is an SDK root or holds one (the root
+// holds serialize-* and other trees that are not toolchains) or holds the
+// home; one that is, holds or lies in a serialize* tree of an SDK root, a
+// referee's directory, the work clones or the mirror; and one holding a
+// link that leads into any of those (a link elsewhere outside the list is
+// left unreadable by the wall).
+func trialReads_internal(cfg WallConfig, j Job) ([]string, error) {
+	if j.TrialRead == "" {
+		return nil, nil
+	}
+	var roots, closed []string
+	for _, root := range cfg.SDKRoots {
+		r := resolvePath_internal(root)
+		roots = append(roots, filepath.Clean(root), r)
+		entries, _ := os.ReadDir(r) // an SDK root that cannot be read holds nothing to close
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "serialize") {
+				closed = append(closed, filepath.Join(r, e.Name()))
+			}
+		}
+	}
+	closed = append(closed, RefereeDirs(j.RefereeDir)...)
+	for _, d := range []string{cfg.WorkRoot, cfg.MirrorRoot} {
+		if d != "" {
+			closed = append(closed, d)
+		}
+	}
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, d := range RefereeDirs(j.TrialRead) {
+		fi, err := os.Stat(d)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		r := resolvePath_internal(d)
+		for _, root := range roots {
+			if pathUnder_internal(resolvePath_internal(root), r) || pathUnder_internal(root, d) {
+				return nil, fmt.Errorf("trial refused: --trial-read %s is the SDK root %s or holds it, and the root holds trees that are no toolchain (serialize-*): name each toolchain's own directory", d, root)
+			}
+		}
+		if home != "" && (pathUnder_internal(resolvePath_internal(home), r) || pathUnder_internal(home, d)) {
+			return nil, fmt.Errorf("trial refused: --trial-read %s holds the home: name each toolchain's own directory", d)
+		}
+		for _, c := range closed {
+			if overlaps_internal(d, c) || overlaps_internal(r, c) {
+				return nil, fmt.Errorf("trial refused: --trial-read %s reaches %s, which a trial attempt never reads", d, c)
+			}
+		}
+		entries, err := os.ReadDir(r)
+		if err != nil {
+			return nil, fmt.Errorf("trial refused: --trial-read %s cannot be read: %w", d, err)
+		}
+		for _, e := range entries {
+			if e.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			target := resolvePath_internal(filepath.Join(r, e.Name()))
+			for _, c := range closed {
+				if overlaps_internal(target, c) {
+					return nil, fmt.Errorf("trial refused: %s in --trial-read %s links into %s, which a trial attempt never reads", e.Name(), d, c)
+				}
+			}
+		}
+		if !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // RefereeDirs are the candidate directories a stream's referee_dir names
 // on this bench: its ':'-separated entries, each absolute or ~/ (this
 // worker's home), in order; the referee runs from the first that is a
@@ -451,7 +524,7 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 				return 0, false, o, true
 			}
 		}
-		j := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: scratch, WorktreeDir: tree, Trial: true}
+		j := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: scratch, WorktreeDir: tree, Trial: true, TrialRead: rec.TrialRead}
 		res, err := rw.RunReferee(ctx, j, ref.Command, []string{ref.Dir}, refereeEnv_internal(*rec, info.Brief, info.Paths, ref.Dir, rev, tree), bound)
 		r.keepRefereeLog_internal(*rec, what, rev, res)
 		var own *WallTimeoutError

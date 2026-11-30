@@ -94,7 +94,7 @@ func (w *work) writePutStream(v PutStream) (string, error) {
 	next := Stream{Name: v.Name, Repo: v.Repo, Base: v.Base, Pos: v.Pos, Mode: cmp.Or(v.Mode, StreamAuto), Forge: v.Forge}
 	if ok && !old.Removed { // a removed stream comes back as a new one: not held, no gates
 		next.Held, next.Gates = old.Held, normList(old.Gates)
-		next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed = old.Isolation, old.Referee, old.RefereeDir, old.RefereeBaseRed
+		next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed, next.TrialRead = old.Isolation, old.Referee, old.RefereeDir, old.RefereeBaseRed, old.TrialRead
 	}
 	return "", w.putStream(old, ok, next)
 }
@@ -155,11 +155,13 @@ func (w *work) setStreamIsolation(v SetStreamIsolation) (string, error) {
 		return fmt.Sprintf("stream %s: a referee needs its directory (referee_dir)", v.Stream), nil
 	case v.Referee == "" && (v.RefereeDir != "" || v.RefereeBaseRed):
 		return fmt.Sprintf("stream %s: a referee directory or base-red check needs a referee", v.Stream), nil
-	case s.Isolation == v.Isolation && s.Referee == v.Referee && s.RefereeDir == v.RefereeDir && s.RefereeBaseRed == v.RefereeBaseRed:
-		return fmt.Sprintf("stream %s's isolation is already %q (referee %q in %q, base red %t)", v.Stream, v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed), nil
+	case v.TrialRead != "" && v.Isolation != StreamTrial:
+		return fmt.Sprintf("stream %s: a trial read list is a trial stream's (isolation trial)", v.Stream), nil
+	case s.Isolation == v.Isolation && s.Referee == v.Referee && s.RefereeDir == v.RefereeDir && s.RefereeBaseRed == v.RefereeBaseRed && s.TrialRead == v.TrialRead:
+		return fmt.Sprintf("stream %s's isolation is already %q (referee %q in %q, base red %t, trial read %q)", v.Stream, v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed, v.TrialRead), nil
 	}
 	next := s
-	next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed = v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed
+	next.Isolation, next.Referee, next.RefereeDir, next.RefereeBaseRed, next.TrialRead = v.Isolation, v.Referee, v.RefereeDir, v.RefereeBaseRed, v.TrialRead
 	return "", w.putStream(s, true, next)
 }
 

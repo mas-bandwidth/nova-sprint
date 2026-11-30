@@ -720,15 +720,17 @@ func streamIsolation(h *harness) {
 	h.refused(h.op("referee off trial", nil, SetStreamIsolation{Stream: "s1", Referee: "./run", RefereeDir: "/opt/r"}), "stream s1: a referee runs only on a trial stream (isolation trial)")
 	h.refused(h.op("referee no dir", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./run"}), "stream s1: a referee needs its directory (referee_dir)")
 	h.refused(h.op("dir no referee", nil, SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, RefereeDir: "/opt/r"}), "stream s1: a referee directory or base-red check needs a referee")
-	h.refused(h.op("unchanged", nil, SetStreamIsolation{Stream: "s1"}), `stream s1's isolation is already "" (referee "" in "", base red false)`)
-	want := SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./dispatch", RefereeDir: "/opt/nova/schema-referee", RefereeBaseRed: true}
+	h.refused(h.op("unchanged", nil, SetStreamIsolation{Stream: "s1"}), `stream s1's isolation is already "" (referee "" in "", base red false, trial read "")`)
+	h.refused(h.op("trial read off trial", nil, SetStreamIsolation{Stream: "s1", TrialRead: "~/sdk/zig-0.17.1"}), "stream s1: a trial read list is a trial stream's (isolation trial)")
+	want := SetStreamIsolation{Stream: "s1", Isolation: StreamTrial, Referee: "./dispatch", RefereeDir: "/opt/nova/schema-referee", RefereeBaseRed: true, TrialRead: "~/sdk/bin:~/sdk/zig-0.17.1"}
 	r := h.ok(h.op("trial", nil, want))
 	got := r.After.Streams["s1"]
 	assert.Equal(h.t, []string{StreamTrial, "./dispatch", "/opt/nova/schema-referee"}, []string{got.Isolation, got.Referee, got.RefereeDir})
 	assert.True(h.t, got.RefereeBaseRed)
-	h.refused(h.op("again", nil, want), `stream s1's isolation is already "trial" (referee "./dispatch" in "/opt/nova/schema-referee", base red true)`)
+	h.refused(h.op("again", nil, want), `stream s1's isolation is already "trial" (referee "./dispatch" in "/opt/nova/schema-referee", base red true, trial read "~/sdk/bin:~/sdk/zig-0.17.1")`)
 	h.ok(h.op("put keeps it", nil, PutStream{Name: "s1", Repo: s1.Repo, Base: "dev", Pos: 1}))
 	assert.Equal(h.t, "./dispatch", h.snap().Streams["s1"].Referee, "a put stream keeps the trial setting")
+	assert.Equal(h.t, "~/sdk/bin:~/sdk/zig-0.17.1", h.snap().Streams["s1"].TrialRead)
 	assert.Equal(h.t, h.snap(), Rebuild(h.events()), "the images carry the trial setting")
 	h.ok(h.op("none", nil, SetStreamIsolation{Stream: "s1"}))
 	assert.Equal(h.t, Stream{}.Isolation, h.snap().Streams["s1"].Isolation)

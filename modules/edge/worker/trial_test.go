@@ -334,16 +334,17 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	sdk, refDir, jobDir := filepath.Join(home, "sdk"), filepath.Join(home, "sdk-referee"), filepath.Join(home, "jobs", "c1")
-	for _, d := range []string{sdk, refDir, jobDir} {
+	zig := filepath.Join(sdk, "zig-0.17.1")
+	for _, d := range []string{zig, refDir, jobDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	look := func(string) (string, error) { return "/usr/local/bin/opencode", nil }
 	j := Job{Consumer: "c1", Row: "r1", Repo: "o/schema", Forge: "github", JobDir: jobDir, WorktreeDir: filepath.Join(jobDir, "repo"),
-		Trial: true, RefereeDir: refDir, ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}}
+		Trial: true, RefereeDir: refDir, ProxyAddr: "127.0.0.1:7777", Needs: Needs{Proxy: true}, TrialRead: zig}
 	fx := &trialExec_internal{}
-	w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, WorkRoot: "/w/clones", MirrorRoot: "/w/mirror"}}
+	w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{sdk}, SDKRoots: []string{sdk}, WorkRoot: "/w/clones", MirrorRoot: "/w/mirror"}}
 	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, nil, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -354,16 +355,21 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	if strings.Contains(argv, refDir) || strings.Contains(argv, "/w/clones") || strings.Contains(argv, "/w/mirror") {
 		t.Fatalf("the agent's wall argv names the referee's directory or a clone: %s", argv)
 	}
-	if !strings.Contains(argv, "--read "+sdk) || !strings.Contains(argv, "--net-deny --net-allow 127.0.0.1:7777") {
-		t.Fatalf("the agent's wall argv %s: want the toolchain read and only the proxy open", argv)
+	if !strings.Contains(argv, "--read "+resolvePath_internal(zig)) || strings.Contains(argv, "--read "+sdk+" ") || !strings.Contains(argv, "--net-deny --net-allow 127.0.0.1:7777") {
+		t.Fatalf("the agent's wall argv %s: want the listed toolchain read, not the bench's --wall-read of the SDK, and only the proxy open", argv)
 	}
 	// every candidate directory of the stream's referee_dir is out of reach
+	if err := os.MkdirAll(filepath.Join(refDir, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	j.RefereeDir = "/opt/nova/schema-referee:" + refDir
-	for _, grant := range []string{home, refDir, filepath.Join(refDir, "go"), "/opt/nova"} {
+	for _, grant := range []string{home, refDir, filepath.Join(refDir, "go")} {
 		fx := &trialExec_internal{}
-		w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{grant}}}
-		if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "referee") || len(fx.cmds) != 0 {
-			t.Errorf("a --wall-read of %s reaches the referee's directory: want a refusal before the wall, got %v and %d commands", grant, err, len(fx.cmds))
+		g := j
+		g.TrialRead = grant
+		w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
+		if _, err := w.RunHarness(context.Background(), g, []string{"opencode", "run"}, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "never reads") || len(fx.cmds) != 0 {
+			t.Errorf("a --trial-read of %s reaches the referee's directory: want a refusal before the wall, got %v and %d commands", grant, err, len(fx.cmds))
 		}
 	}
 	rx := &trialExec_internal{}
@@ -379,5 +385,65 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	rargv := strings.Join(rx.cmds[0].Argv, " ")
 	if !strings.Contains(rargv, "--read "+refDir) || !strings.Contains(rargv, "--net-deny") || strings.Contains(rargv, "--net-allow") || !strings.Contains(rargv, "--env NOVA_SPRINT_TAG_lang") {
 		t.Fatalf("the referee's wall argv %s: want the referee's directory read, its env passed and the network denied outright", rargv)
+	}
+}
+
+// sdkTree_internal is a bench's SDK root under a temporary home: zig and a
+// bin of links (one into zig), and serialize-v2.1.1, a reference
+// implementation of the wire format the trial cards implement.
+func sdkTree_internal(t *testing.T) (sdk, zig, bin, serialize string) {
+	t.Helper()
+	sdk = filepath.Join(t.TempDir(), "sdk")
+	zig, bin, serialize = filepath.Join(sdk, "zig-0.17.1"), filepath.Join(sdk, "bin"), filepath.Join(sdk, "serialize-v2.1.1")
+	for _, d := range []string{zig, bin, filepath.Join(serialize, "src")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(zig, "zig"), filepath.Join(bin, "zig")); err != nil {
+		t.Fatal(err)
+	}
+	return sdk, zig, bin, serialize
+}
+
+// A trial's walls read only the stream's toolchain allow-list: a listed
+// toolchain directory is granted, the SDK root holding serialize-* is
+// refused (and so is what holds it), serialize itself and anything in it
+// are refused, an entry absent on this bench is left out, and a link in a
+// listed directory that leads into serialize is refused. Reversed: off a
+// trial the bench's --wall-read of the SDK root is granted whole.
+func TestTrialReadAllowList(t *testing.T) {
+	t.Parallel()
+	sdk, zig, bin, serialize := sdkTree_internal(t)
+	cfg := WallConfig{ReadPaths: []string{sdk}, SDKRoots: []string{sdk}}
+	j := Job{JobDir: "/w/jobs/c1", Trial: true, TrialRead: bin + ":" + zig + ":" + filepath.Join(sdk, "odin-absent")}
+	got, err := trialReads_internal(cfg, j)
+	if err != nil || !slices.Equal(got, []string{resolvePath_internal(bin), resolvePath_internal(zig)}) {
+		t.Fatalf("allow-list reads %q %v: want bin and zig only", got, err)
+	}
+	for _, d := range got {
+		if overlaps_internal(d, serialize) {
+			t.Fatalf("serialize is readable through %s", d)
+		}
+	}
+	for _, bad := range []string{sdk, filepath.Dir(sdk), serialize, filepath.Join(serialize, "src")} {
+		j.TrialRead = bad
+		if _, err := trialReads_internal(cfg, j); err == nil {
+			t.Errorf("--trial-read %s was granted", bad)
+		}
+	}
+	if err := os.Symlink(filepath.Join(serialize, "src"), filepath.Join(bin, "wire")); err != nil {
+		t.Fatal(err)
+	}
+	j.TrialRead = bin
+	if _, err := trialReads_internal(cfg, j); err == nil || !strings.Contains(err.Error(), "wire") {
+		t.Fatalf("a link in a listed directory into serialize: want a refusal naming it, got %v", err)
+	}
+	w := &OSReserveWall{Config: cfg}
+	if got := w.effectiveConfig_internal(Job{JobDir: "/w/jobs/c1", Trial: true}).ReadPaths; len(got) != 0 {
+		t.Fatalf("a trial's wall keeps the bench's --wall-read grants %q", got)
+	}
+	if got := w.effectiveConfig_internal(Job{JobDir: "/w/jobs/c1"}).ReadPaths; !slices.Contains(got, sdk) {
+		t.Fatalf("reversed: an ordinary job's wall reads %q, want the whole SDK root", got)
 	}
 }

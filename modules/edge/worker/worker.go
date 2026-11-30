@@ -84,6 +84,9 @@ type (
 		// directory.
 		Trial      bool
 		RefereeDir string
+		// TrialRead is the stream's toolchain allow-list, the only reads
+		// a trial's walls get beside the harness binary and the siblings.
+		TrialRead string
 	}
 	// PreMerge is the merge staging made of the stream's tip into the prior
 	// head a retry starts from (checkoutJob_internal), so the harness starts
@@ -159,6 +162,7 @@ type (
 		// RefereeBaseExit are the referee's exits at the head and at the
 		// untouched base (nil: not run; -1: timed out).
 		Isolation       string `json:",omitempty"`
+		TrialRead       string `json:",omitempty"`
 		RefereeExit     *int   `json:",omitempty"`
 		RefereeBaseExit *int   `json:",omitempty"`
 	}

@@ -180,6 +180,11 @@ type Stream struct {
 	Referee        string `json:"referee,omitempty"`
 	RefereeDir     string `json:"referee_dir,omitempty"`
 	RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
+	// TrialRead is a trial's toolchain allow-list: the ':'-separated
+	// directories (absolute or ~/, per bench) a trial attempt's wall, its
+	// gates' and its referee's read in place of the bench's --wall-read
+	// grants; "" grants none.
+	TrialRead string `json:"trial_read,omitempty"`
 }
 
 // StreamTrial is Stream.Isolation's one value besides "" (the default).

@@ -72,6 +72,7 @@ type (
 		Referee        string `json:"referee,omitempty"`
 		RefereeDir     string `json:"referee_dir,omitempty"`
 		RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
+		TrialRead      string `json:"trial_read,omitempty"` // the trial's toolchain allow-list (trialReads_internal)
 	}
 	ReportRequest struct {
 		Epoch, Gen                                             int

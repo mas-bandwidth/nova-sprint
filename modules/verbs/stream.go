@@ -390,12 +390,12 @@ func streamSettings(in *input, mode, forge string) (string, string, error) {
 
 // isolationGiven: the verb names any of the trial setting's flags.
 func isolationGiven(in *input) bool {
-	return in.has("isolation") || in.has("referee") || in.has("referee-dir") || in.has("referee-base-red")
+	return in.has("isolation") || in.has("referee") || in.has("referee-dir") || in.has("referee-base-red") || in.has("trial-read")
 }
 
 // isolationOf is stream s's trial setting as its one write.
 func isolationOf(s store.Stream) store.SetStreamIsolation {
-	return store.SetStreamIsolation{Stream: s.Name, Isolation: s.Isolation, Referee: s.Referee, RefereeDir: s.RefereeDir, RefereeBaseRed: s.RefereeBaseRed}
+	return store.SetStreamIsolation{Stream: s.Name, Isolation: s.Isolation, Referee: s.Referee, RefereeDir: s.RefereeDir, RefereeBaseRed: s.RefereeBaseRed, TrialRead: s.TrialRead}
 }
 
 // streamIsolation is --isolation, --referee, --referee-dir and
@@ -412,7 +412,7 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 		case store.StreamTrial:
 			t.Isolation = v
 		case "none":
-			t = store.SetStreamIsolation{Stream: s.Name}
+			t = store.SetStreamIsolation{Stream: s.Name} // the referee and the trial read list go with it
 		default:
 			return t, misuse(in.verb, "--isolation is trial, or none for the default (the attempt's wall reads the work clone)")
 		}
@@ -427,13 +427,19 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 	}
 	if in.has("referee-dir") {
 		d := in.str("referee-dir")
-		for _, e := range strings.Split(d, ":") {
-			p := strings.TrimPrefix(e, "~/")
-			if bad := p == "" || filepath.Clean(p) != p || p == "/" || p == "."; bad || (p == e && !filepath.IsAbs(e)) || (p != e && (filepath.IsAbs(p) || strings.HasPrefix(p, ".."))) {
-				return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. /opt/nova/schema-referee:~/sdk-referee")
-			}
+		if !benchPaths(d) {
+			return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. /opt/nova/schema-referee:~/sdk-referee")
 		}
 		t.RefereeDir = d
+	}
+	if in.has("trial-read") {
+		d := in.str("trial-read")
+		if d == "none" {
+			d = ""
+		} else if !benchPaths(d) {
+			return t, misuse(in.verb, "--trial-read is the toolchain directories a trial's walls read: absolute, clean paths or ~/ paths, ':'-separated, each a toolchain's own directory (e.g. ~/sdk/bin:~/sdk/zig-0.17.1), or none")
+		}
+		t.TrialRead = d
 	}
 	if in.has("referee-base-red") {
 		switch in.str("referee-base-red") {
@@ -452,6 +458,8 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 		return t, misuse(in.verb, "a referee needs its directory on every bench: add --referee-dir <absolute path>")
 	case t.Referee == "" && (t.RefereeDir != "" || t.RefereeBaseRed):
 		return t, misuse(in.verb, "--referee-dir and --referee-base-red go with a referee: add --referee <command>")
+	case t.TrialRead != "" && t.Isolation != store.StreamTrial:
+		return t, misuse(in.verb, "--trial-read is a trial stream's: add --isolation trial")
 	}
 	return t, nil
 }
@@ -466,5 +474,22 @@ func isolationLine(t store.SetStreamIsolation) string {
 	if t.Referee != "" {
 		line += fmt.Sprintf(" referee=%q referee_dir=%s referee_base_red=%t", t.Referee, t.RefereeDir, t.RefereeBaseRed)
 	}
-	return line
+	return line + " trial_read=" + orWord(t.TrialRead, "none")
+}
+
+// benchPaths: d is ':'-separated paths on a bench, each absolute or ~/
+// (the bench worker's home), clean, none the root or the home itself.
+func benchPaths(d string) bool {
+	for _, e := range strings.Split(d, ":") {
+		p, home := strings.CutPrefix(e, "~/")
+		switch {
+		case p == "" || p == "." || p == "/" || filepath.Clean(p) != p:
+			return false
+		case home && (filepath.IsAbs(p) || p == ".." || strings.HasPrefix(p, "../")):
+			return false
+		case !home && !filepath.IsAbs(e):
+			return false
+		}
+	}
+	return true
 }

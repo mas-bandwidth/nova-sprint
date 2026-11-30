@@ -193,6 +193,7 @@ func newOSRunner_internal(ctx context.Context, c Config, home string, providers 
 		return nil, err
 	}
 	wall.ReserveBin, wall.SandboxBin, wall.ReserveWait, wall.NetDeny, wall.WorkRoot, wall.MirrorRoot = "nova-reserve", "nova-sandbox", timeouts.ReserveWait, true, workRoot, mirrorRoot
+	wall.SDKRoots = []string{filepath.Join(home, "sdk")}
 	if envSh := filepath.Join(home, "sdk", "env.sh"); slices.Contains(c.WallReads, filepath.Join(home, "sdk")) {
 		if st, err := os.Stat(envSh); err == nil && st.Mode().IsRegular() {
 			wall.SDKEnv = envSh
