@@ -434,7 +434,9 @@ name. A real name holds no `/`: any other name with one is refused.
 While row `rowan`'s hook shows as `nexus/rowan`, the run sends it only what
 Nexus acts on (`DEAL`, `WITHDRAWN`, `STOP` and the one-shot results and
 judgements); it skips the repeated reminders, the ready `NUDGE` and the
-merge-queue `MERGING` nag. Nexus takes a `DEAL` at delivery.
+merge-queue `MERGING` nag. Nexus takes a `DEAL` at delivery. With both
+`rowan` and `nexus/rowan` hooked, the `nexus/` hook holds the seat, so the
+reminders are skipped for both.
 
 ### Work a dealt card
 

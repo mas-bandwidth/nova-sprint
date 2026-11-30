@@ -10,12 +10,17 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
+// onBus is nova-bus who with row bench's hook shown as hook (keyed by
+// seat, as bus.ParseWho keys it).
+func onBus(hook string) map[string]bus.Presence {
+	return map[string]bus.Presence{"bench": {Name: hook}}
+}
+
 // nexusNagTicks runs the loop's tick (who, tick, push) every second for
-// ticks seconds, with row bench on the bus under hook, and returns what
-// was sent. bench is dealt p1 and never takes it, so its NUDGE is due from
-// testReadyNag after the deal. failWho fails that many who reads after the
-// first ticks seconds and ticks through them too.
-func nexusNagTicks(t *testing.T, hook string, ticks, failWho int) []sent {
+// ticks seconds and returns what was sent. Before tick n, bus(n, b) sets
+// what the fake bus shows (b.who, b.whoFails). bench is dealt p1 and never
+// takes it, so its NUDGE is due from testReadyNag after the deal.
+func nexusNagTicks(t *testing.T, ticks int, bus func(n int, b *fakeBus)) []sent {
 	t.Helper()
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
@@ -27,7 +32,7 @@ func nexusNagTicks(t *testing.T, hook string, ticks, failWho int) []sent {
 		t.Fatal(err)
 	}
 	clock := &beats{now: t0, tick: make(chan time.Time)}
-	b := &fakeBus{who: map[string]bus.Presence{"bench": {Name: hook}}} // who keyed by seat, as bus.ParseWho keys it
+	b := &fakeBus{}
 	var log strings.Builder
 	ctx := context.Background()
 	l, err := coldStart(ctx, Config{Store: f, Roster: ro, Bus: b, Policy: &answering{}, Git: stillGit{}, ReposDir: t.TempDir(), Clock: clock, Log: &log}, &healthy{})
@@ -35,10 +40,8 @@ func nexusNagTicks(t *testing.T, hook string, ticks, failWho int) []sent {
 		t.Fatal(err)
 	}
 	l.edges.heads = map[string]string{"s": strings.Repeat("a", 40)}
-	for n := 1; n <= ticks+failWho; n++ {
-		if n == ticks+1 {
-			b.whoFails = failWho
-		}
+	for n := 1; n <= ticks; n++ {
+		bus(n, b)
 		clock.now = t0.Add(time.Duration(n) * time.Second)
 		if err := l.tick(ctx, n); err != nil {
 			t.Fatalf("tick %d: %v\n%s", n, err, log.String())
@@ -75,24 +78,51 @@ func kinds(t *testing.T, ss []sent) map[string]int {
 func TestNexusRowGetsTheDealAndNoNags(t *testing.T) {
 	t.Parallel()
 	const ticks = 3 * testReadyNag
-	plain := kinds(t, nexusNagTicks(t, "bench", ticks, 0))
+	plain := kinds(t, nexusNagTicks(t, ticks, func(_ int, b *fakeBus) { b.who = onBus("bench") }))
 	if plain["DEAL"] != 1 || plain["NUDGE"] != 2 || len(plain) != 2 {
 		t.Fatalf("plain row: want one DEAL and two NUDGEs, got %v", plain)
 	}
-	nexus := kinds(t, nexusNagTicks(t, "nexus/bench", ticks, 0))
+	nexus := kinds(t, nexusNagTicks(t, ticks, func(_ int, b *fakeBus) { b.who = onBus("nexus/bench") }))
 	if nexus["DEAL"] != 1 || len(nexus) != 1 {
 		t.Fatalf("nexus/ row: want one DEAL and nothing else, got %v", nexus)
 	}
 }
 
-// TestNexusRowStaysQuietAcrossAFailedWho: a failed who read is no evidence
-// the hook changed; the last good read's nexus/ hook stands, so no NUDGE
-// goes out while the bus cannot be read (tick 22, a plain row's second
-// NUDGE, is one of the failed reads).
-func TestNexusRowStaysQuietAcrossAFailedWho(t *testing.T) {
+// TestNexusRowStaysQuietWhileUnseen: a failed who read is no evidence
+// the hook changed, and neither is a hook gone from who for a moment (a
+// Nexus AI restarting) while the row still counts present: the hook it
+// last showed stands, so no NUDGE goes out (ticks 20 to 24 cover the plain
+// row's second NUDGE at 22).
+func TestNexusRowStaysQuietWhileUnseen(t *testing.T) {
 	t.Parallel()
-	got := kinds(t, nexusNagTicks(t, "nexus/bench", 2*testReadyNag, 3))
-	if got["DEAL"] != 1 || len(got) != 1 {
-		t.Fatalf("want one DEAL and nothing else, got %v", got)
+	for name, gap := range map[string]func(b *fakeBus){
+		"failed who": func(b *fakeBus) { b.who, b.whoFails = onBus("nexus/bench"), 1 },
+		"hook gone":  func(b *fakeBus) { b.who = map[string]bus.Presence{} },
+	} {
+		got := kinds(t, nexusNagTicks(t, 3*testReadyNag, func(n int, b *fakeBus) {
+			if b.who, b.whoFails = onBus("nexus/bench"), 0; n >= 20 && n <= 24 {
+				gap(b)
+			}
+		}))
+		if got["DEAL"] != 1 || len(got) != 1 {
+			t.Fatalf("%s: want one DEAL and nothing else, got %v", name, got)
+		}
+	}
+}
+
+// TestNexusRowHookedPlainAgainIsNagged: the skip follows the hook. When
+// bench's hook moves from nexus/bench back to bench (tick 15), the NUDGE
+// comes back: at once (due since tick 12, never sent) and again a
+// ready_nag later (tick 25).
+func TestNexusRowHookedPlainAgainIsNagged(t *testing.T) {
+	t.Parallel()
+	got := kinds(t, nexusNagTicks(t, 3*testReadyNag, func(n int, b *fakeBus) {
+		b.who = onBus("nexus/bench")
+		if n >= 15 {
+			b.who = onBus("bench")
+		}
+	}))
+	if got["DEAL"] != 1 || got["NUDGE"] != 2 || len(got) != 2 {
+		t.Fatalf("want one DEAL and the NUDGE back once plain, got %v", got)
 	}
 }

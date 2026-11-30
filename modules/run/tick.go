@@ -44,7 +44,7 @@ type Ticker struct {
 	refused    []steps.RefusedOp
 	broken     map[string]bool // the last plan's Broken: answered judgements whose quiet a tick ended
 	seen       map[string]time.Time
-	nexus      map[string]bool // the rows hooked as nexus/<row> in the last good who read (steps.Inputs.Nexus)
+	nexus      map[string]bool // each row's hook in the last who read that showed it: nexus/<row> or not (steps.Inputs.Nexus)
 	last       time.Time       // the last tick's Now
 	prev       int
 	counts     TickCounts
@@ -153,7 +153,7 @@ func NewTicker(ctx context.Context, st store.Store, h Health, p Asking, now time
 		return nil, fmt.Errorf("run: cold snapshot: %w", err)
 	}
 	t := &Ticker{store: st, health: h, policy: p, view: steps.Build(snap, now), snap: snapshotCopy(snap),
-		inflight: map[string]steps.EdgeRequest{}, seen: map[string]time.Time{}, push: NewPusher()}
+		inflight: map[string]steps.EdgeRequest{}, seen: map[string]time.Time{}, nexus: map[string]bool{}, push: NewPusher()}
 	if err := witness(ctx, st, t.view, now); err != nil {
 		return nil, err
 	}
@@ -316,8 +316,8 @@ type Observed struct {
 	Present []string
 	Unread  bool // the who read failed: Present is unknown, not empty
 	// Nexus is the rows of Present whose hook showed as nexus/<row>: they
-	// get no nudges (steps.Inputs.Nexus). With Unread it is unknown, and
-	// the last good read's stands.
+	// get no nudges (steps.Inputs.Nexus). A row this read does not show
+	// (Unread, or its hook gone a moment) keeps the hook it last showed.
 	Nexus   []string
 	Roster  roster.Roster
 	Heads   map[string]string
@@ -369,11 +369,8 @@ func (t *Ticker) tick(ctx context.Context, o Observed) ([]steps.EdgeRequest, err
 	for _, name := range o.Present {
 		t.seen[name] = o.Now
 	}
-	if !o.Unread {
-		t.nexus = map[string]bool{}
-		for _, name := range o.Nexus {
-			t.nexus[name] = true
-		}
+	for _, name := range o.Present { // a row the read does not show keeps its last hook while it stays present (PresentGrace)
+		t.nexus[name] = slices.Contains(o.Nexus, name)
 	}
 	if err := t.raiseSeen(ctx, o); err != nil { // presence deals nothing, so it runs while stopped too
 		return nil, err

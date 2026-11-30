@@ -12,6 +12,9 @@
 (* A coordinator whose hook nova-bus who shows as nexus/<name> (nexus) is  *)
 (* a Nexus AI: Nexus never starts a turn on a MERGING line, so it is sent  *)
 (* none (Glenn 2026-11-30: the run sends Nexus only what it acts on).      *)
+(* nexus is the hook layer 6 last saw (Inputs.Nexus): it holds across a  *)
+(* failed who read and a moment off the bus; that keeping is the run's    *)
+(* and is held by modules/run/nexus_nag_test.go, not by this model.       *)
 (*                                                                         *)
 (* Bound to the code by modules/steps/nagtrace_test.go                     *)
 (* (TestMergeNagTraceWalk: mergingNag on a View the walk moves, its clock *)
@@ -121,4 +124,7 @@ PushedUntilClear == Past ~> (~Past \/ (ticked /\ pushed = 1))
 
 \* Reachability: expected VIOLATED.
 NeverNags == pushed = 0
+
+\* Reachability: expected VIOLATED (a nag due to a Nexus AI is skipped).
+NeverSkipsNexus == ~(ticked /\ coord /\ nexus /\ Old # {} /\ pushed = 0)
 =============================================================================

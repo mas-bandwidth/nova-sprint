@@ -302,6 +302,7 @@ for m in NeverOpens NeverReplaced; do
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
 run reach-MergeNagNeverNags violate . MergeNagNeverNags.cfg MergeNag.tla 1
+run reach-MergeNagNeverSkipsNexus violate . MergeNagNeverSkipsNexus.cfg MergeNag.tla 1
 # MergeFlow's reversed witnesses: the uncapped group and the red group held
 # starve (MergingDrains), no cancel queues the gate behind its cards (GateFirst).
 for m in MergeFlowUncapped MergeFlowNoPeel MergeFlowNoCancel; do
