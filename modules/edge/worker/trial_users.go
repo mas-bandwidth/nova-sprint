@@ -80,24 +80,23 @@ const (
 
 // trialWrap_internal is the trial-user wall's command: $1 the env file, $2
 // the working directory under the slot, then the outputs up to "--", then
-// the command. Its exit is the command's.
+// the command. Its exit is the command's. Its own tools are named by
+// path: the wall's PATH holds only the trial's toolchains.
 const trialWrap_internal = `set -e
 . "$1"; shift
 cwd=$1; shift
 outs=
 while [ "$1" != "--" ]; do outs="$outs $1"; shift; done; shift
-mkdir -p "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-cp -R "$NOVA_TRIAL_IN"/. "$NOVA_TRIAL_SLOT"/
+/bin/mkdir -p "$HOME" "$TMPDIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+/bin/cp -R "$NOVA_TRIAL_IN"/. "$NOVA_TRIAL_SLOT"/
 cd "$NOVA_TRIAL_SLOT/$cwd"
 set +e
 "$@"
 rc=$?
 set -e
-for o in $outs; do if [ -e "$NOVA_TRIAL_SLOT/$o" ]; then cp -R "$NOVA_TRIAL_SLOT/$o" "$NOVA_TRIAL_OUT"/; fi; done
+for o in $outs; do if [ -e "$NOVA_TRIAL_SLOT/$o" ]; then /bin/cp -R "$NOVA_TRIAL_SLOT/$o" "$NOVA_TRIAL_OUT"/; fi; done
 exit $rc`
 
-// trialSlotLock_internal takes a free slot of tu: the first K whose lock
-// file it can lock exclusively; release unlocks it.
 // slotPoll is how often a wait for a trial user's slot tries again.
 const slotPoll = 250 * time.Millisecond
 
@@ -223,9 +222,9 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	// nova-sandbox's death signal reaches its child alone) is killed before
 	// any output is read, so nothing swaps a path as it is read
 	killOnly := func() error {
-		kr, kerr := ex.Run(context.WithoutCancel(ctx), edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), "--kill-only", user}, Timeout: time.Minute})
+		kr, kerr := ex.Run(context.WithoutCancel(ctx), edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), "--kill", user}, Timeout: time.Minute})
 		if kerr == nil && kr.ExitCode != 0 {
-			kerr = fmt.Errorf("nova-trial-reset --kill-only %s: exit %d: %s", user, kr.ExitCode, strings.TrimSpace(kr.Stderr))
+			kerr = fmt.Errorf("nova-trial-reset --kill %s: exit %d: %s", user, kr.ExitCode, strings.TrimSpace(kr.Stderr))
 		}
 		return kerr
 	}

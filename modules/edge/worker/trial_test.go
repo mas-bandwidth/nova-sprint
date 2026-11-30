@@ -1750,7 +1750,7 @@ func TestTrialReleaseScoresAStartedAttempt(t *testing.T) {
 // Trial users (nova-tools #6530): a trial wall runs as trialK by sudo, the
 // sandbox's first flags --system-roots minimal --net-deny, exactly one
 // --net-allow (the run's own proxy port), its inputs copied in under the
-// contract's modes, its env as a file; the kill-only reset runs after the
+// contract's modes, its env as a file; the kill reset runs after the
 // wall and before any output is read, the full reset before and after.
 func TestTrialUserWall(t *testing.T) {
 	t.Parallel()
@@ -1801,11 +1801,11 @@ func TestTrialUserWall(t *testing.T) {
 		t.Fatalf("argv %s: want the reaper's reset, no --env, no path of the login's job directory", joined)
 	}
 	n := len(fx.sudo)
-	if n < 4 || !strings.HasSuffix(fx.sudo[n-4], "nova-trial-reset trial1") || fx.sudo[n-3] != "the wall" || !strings.HasSuffix(fx.sudo[n-2], "nova-trial-reset --kill-only trial1") || !strings.HasSuffix(fx.sudo[n-1], "nova-trial-reset trial1") {
-		t.Fatalf("sudo %q: want reset, the wall, kill-only, reset", fx.sudo)
+	if n < 4 || !strings.HasSuffix(fx.sudo[n-4], "nova-trial-reset trial1") || fx.sudo[n-3] != "the wall" || !strings.HasSuffix(fx.sudo[n-2], "nova-trial-reset --kill trial1") || !strings.HasSuffix(fx.sudo[n-1], "nova-trial-reset trial1") {
+		t.Fatalf("sudo %q: want reset, the wall, kill, reset", fx.sudo)
 	}
 	if len(order) != 1 || order[0] != fmt.Sprintf("copy after %d sudo", len(fx.sudo)-1) {
-		t.Fatalf("the outputs were read %v, want after the kill-only and before the last reset (%d sudo)", order, len(fx.sudo))
+		t.Fatalf("the outputs were read %v, want after the kill and before the last reset (%d sudo)", order, len(fx.sudo))
 	}
 	for p, want := range map[string]os.FileMode{in: 0o750, filepath.Join(in, "repo", "go"): 0o750, filepath.Join(in, "repo", "go", "slot3.go"): 0o640, filepath.Join(in, "env"): 0o640} {
 		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
@@ -1974,7 +1974,7 @@ func TestTrialCollectIncomplete(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		mark error
-	}{{"cap", fmt.Errorf("%w: a file over 64 MiB", errTrialOutCap)}, {"kill", errors.New("nova-trial-reset --kill-only trial1: exit 1")}, {"whole", nil}} {
+	}{{"cap", fmt.Errorf("%w: a file over 64 MiB", errTrialOutCap)}, {"kill", errors.New("nova-trial-reset --kill trial1: exit 1")}, {"whole", nil}} {
 		out := filepath.Join(t.TempDir(), "out")
 		if err := os.MkdirAll(filepath.Join(out, "repo", "go"), 0o700); err != nil {
 			t.Fatal(err)

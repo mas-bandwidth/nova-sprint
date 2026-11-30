@@ -341,7 +341,7 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    rewritten to the slot's; every `--read` lies outside the login's home (a
    read under it is a `trial-config` route fault). `sudo -n
    /opt/nova/trial/bin/nova-trial-reset trialK` runs before and after every
-   wall, and `nova-trial-reset --kill-only trialK` runs the moment the wall
+   wall, and `nova-trial-reset --kill trialK` runs the moment the wall
    returns, before any output is read: no process of the attempt is alive
    while the worker reads. The outputs, from `/var/lib/nova-trial/out/slotK`,
    are read with openat2 (`RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH`,
@@ -354,7 +354,7 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    that holds none of them (a node_modules, a target/) is never opened, and
    a link inside PATHS is recorded as a link (its target read with
    readlinkat, never followed). The head is collected from that copy, only
-   within PATHS. Outputs not read whole (a cap passed, the kill-only or the
+   within PATHS. Outputs not read whole (a cap passed, the kill or the
    copy failing) are noted beside the copy and nothing of them is
    committed, never a missing file as a deletion: over a cap the collect is
    refused as the tree's, else as the worker's. A finished trial's audit

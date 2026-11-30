@@ -52,7 +52,7 @@ func openBeneath_internal(dirfd int, name string, flags int) (int, error) {
 // outside PATHS is read at all (a directory that holds none of them is not
 // opened). Every directory is read in chunks, the trialOutMaxFiles entries
 // counted as they are read. A cap passed is errTrialOutCap. Run after the
-// trial user's processes are killed (nova-trial-reset --kill-only), so
+// trial user's processes are killed (nova-trial-reset --kill), so
 // nothing swaps a path as it is read; the openat2 holds even if one did.
 func copyTrialOutTree_internal(out, dst string, uid int, names []string, keep map[string][]string) error {
 	return copyTrialOutCapped_internal(out, dst, uid, names, keep, trialOutMaxFiles, trialOutMaxTotal)

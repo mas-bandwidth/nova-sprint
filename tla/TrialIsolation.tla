@@ -18,7 +18,7 @@
 (*             agent alive in its wall: the attempt has started;           *)
 (*   Harvest   the wall returns; a process of trial1 may outlive it        *)
 (*             (survOf) and keep writing its outputs;                      *)
-(*   Kill      nova-trial-reset --kill-only trial1: every process of       *)
+(*   Kill      nova-trial-reset --kill trial1: every process of            *)
 (*             trial1 gone, before any output is read;                     *)
 (*   Copy      the outputs read (openat2 beneath the out directory, each   *)
 (*             on its own descriptor) into the worker's own tree; Check    *)
@@ -62,7 +62,7 @@
 (*   GreenNeedsBaseRed   BaseNoTimePasses                                  *)
 (*   ExpectedNeverInCandidate  CandidateInDriver                           *)
 (*                                                                         *)
-(* The defences are layered: the reset before and the kill-only after each *)
+(* The defences are layered: the reset before and the kill after each      *)
 (* wall leave no survivor, and a fresh path and the closed /dev/shm hold  *)
 (* even without them; so SamePath and SharedShm break NoCrossAttempt only *)
 (* with the reset gone too (their cfgs set SkipReset, which alone breaks  *)
@@ -271,7 +271,7 @@ Harvest ==
                           !.survOf = IF sv THEN @ \cup {s.attempt} ELSE @]
        IN s' = IF s.claim /\ AgentFaultHonored THEN FaultOut(t, "post") ELSE t
 
-\* nova-trial-reset --kill-only: every process of trial1 gone (SkipReset:
+\* nova-trial-reset --kill: every process of trial1 gone (SkipReset:
 \* nothing killed)
 Kill ==
   /\ s.phase \in {"harvested", "copying", "moved"} /\ ~s.killed
