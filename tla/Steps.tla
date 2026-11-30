@@ -81,6 +81,7 @@
 (*   ignores.                                                             *)
 (* - "burst": land with budget 1, pack 1 and redelivered results: the    *)
 (*   carry.                                                               *)
+(* - "landbase": land with s2 landing on its base (BaseLands), no hold.  *)
 (* Landed means on main (LANDING.md, 2026-11-08): in land and burst s2's *)
 (* base is a workstream branch, s1's is main (MainBase). A landed result *)
 (* of a land request on s2 records the base merge (w.ob, the reason's     *)
@@ -91,7 +92,10 @@
 (* producers whose merge is reachable from it, added when an edge merged *)
 (* onto main (a land result on a main base, a promote result) or the     *)
 (* coordinator did (a hand landing). LandedOnMain: a landed producer is  *)
-(* on main.                                                               *)
+(* on main, unless its stream lands on its base (BaseLands, landbase's   *)
+(* s2: LANDING.md, "A stream that lands on its base"), where a landed     *)
+(* result of a land request and a hand landing are its Landed, never on   *)
+(* base and never promoted: BaseLandsNeverWait.                           *)
 (* A work fault report is a fail that spends no bounce, so no scenario   *)
 (* needs it; red results come only in land and burst. A read may fault   *)
 (* (p's, in deal): a faulted read is done but is not a read. It is owed   *)
@@ -155,7 +159,7 @@
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
-  Scenario,   \* "pre", "deal", "land" or "burst"
+  Scenario,   \* "pre", "deal", "land", "landbase" or "burst"
   K,          \* consumer slots per producer
   MaxAtt,     \* model bound: Start is not enabled at this attempt
   MaxBounce,  \* model bound: a fail or fix report is not enabled at this count
@@ -165,7 +169,7 @@ CONSTANTS
   Pack        \* policy's packing size: groups per op
 
 Epoch     == 1
-LandLike  == Scenario \in {"land", "burst"}
+LandLike  == Scenario \in {"land", "landbase", "burst"}
 ProdSeq   == IF LandLike THEN <<"p", "q">> ELSE <<"b", "p", "q">>
 Prods     == {ProdSeq[i] : i \in 1..Len(ProdSeq)}
 RowSeq    == <<"r1", "r2">>
@@ -198,9 +202,13 @@ ReadResults == IF Scenario = "deal" THEN {"ok", "fix", "fault"} ELSE {"ok"}
 MayBounce(p) == Scenario = "deal" /\ p = "p"
 MayFault(p)  == Scenario = "deal" /\ p = "p"
 LandOutcomes == IF LandLike THEN {"landed", "red"} ELSE {"landed"}
-\* Whether a stream's base is main: s2's is a workstream branch in land
-\* and burst.
+\* Whether a stream's base is main: s2's is a workstream branch in land,
+\* landbase and burst.
 MainBase == [s \in Streams |-> ~(LandLike /\ s = "s2")]
+\* The streams that land on their base (store.StreamLandBase): a merge onto
+\* the base is the landing, never promoted to main. s2 in landbase, a
+\* trial branch (port/<lang>) that never merges into main.
+BaseLands == IF Scenario = "landbase" THEN {"s2"} ELSE {}
 
 NoR     == "-"
 NoC     == <<"-", 0>>
@@ -482,7 +490,7 @@ NoPlan == [gs |-> <<>>, t |-> [r \in Rows |-> 0], used |-> {}, uns |-> {}, miss 
 \* (a promote result, or a land result on a main base), else its OnBase
 \* (the base merge recorded, still merging); anything else (a judged
 \* outcome, an ack, a stale or repeated result) is consumed with no move.
-LandKind(k, p) == IF k = "promote" \/ MainBase[Stream[p]] THEN "landed" ELSE "onbase"
+LandKind(k, p) == IF k = "promote" \/ MainBase[Stream[p]] \/ Stream[p] \in BaseLands THEN "landed" ELSE "onbase"
 ItemGroup(V, it, cl) ==
   LET p == it.id[3][1]
   IN IF /\ it.id[2] \in {"land", "promote"} /\ it.out = "landed"
@@ -1048,11 +1056,13 @@ EdgeResult(f, out, n) ==
 \* main (the verb refuses one that is not on main yet); a head merged
 \* onto a workstream base is recorded on base, still merging.
 HandOnMain(p) == p \in w.ob \/ MainBase[Stream[p]]
+\* On a stream that lands on its base the hand merge onto it is the landing.
+HandLands(p) == HandOnMain(p) \/ Stream[p] \in BaseLands
 Answer(p, choice) ==
   /\ Judged(js, p)
   /\ choice \in {"land", "fix", "retry"}
   /\ choice # "retry" => w.ps[p].st = "merging"
-  /\ w' = CASE choice = "land" /\ HandOnMain(p) -> [w EXCEPT !.ps[p].st = "landed", !.ob = @ \ {p}]
+  /\ w' = CASE choice = "land" /\ HandLands(p) -> [w EXCEPT !.ps[p].st = "landed", !.ob = @ \ {p}]
             [] choice = "land" -> [w EXCEPT !.ob = @ \cup {p}]
             [] choice = "fix"  -> [w EXCEPT !.ps[p].st = BackOf(w, p), !.ps[p].review = @ + 1,
                                             !.ps[p].red = TRUE, !.ob = @ \ {p}]   \* to fix (intent rule 30)
@@ -1171,8 +1181,14 @@ EdgeAfterAccepted ==
                           \/ w.ps[f.id[3][1]].att > f.id[4]
 
 (* Landed means on main (LANDING.md, 2026-11-08): a producer is recorded *)
-(* landed only when its merge is on main.                                 *)
-LandedOnMain == \A p \in Prods : w.ps[p].st = "landed" => p \in onmain
+(* landed only when its merge is on main, or, on a stream that lands on  *)
+(* its base, on that base (no main to wait for).                          *)
+LandedOnMain == \A p \in Prods : w.ps[p].st = "landed" => p \in onmain \/ Stream[p] \in BaseLands
+
+(* A stream that lands on its base never holds a card for main (Emma,    *)
+(* 2026-11-30: a trial port/<lang> base never merges into main, so a card *)
+(* on base there waits for good): no producer of it is recorded on base. *)
+BaseLandsNeverWait == \A p \in Prods : Stream[p] \in BaseLands => p \notin w.ob
 
 (* At most one land or promote request is in flight per (repo, base) lane. *)
 OnePerLane ==
@@ -1257,6 +1273,7 @@ StepsNeverLandRequested == "landreq" \notin last.tags
 StepsNeverPromoteRequested == "promreq" \notin last.tags
 StepsNeverOnBase      == w.ob = {}
 StepsNeverLandedOffMainBase == \A p \in Prods : ~MainBase[Stream[p]] => w.ps[p].st # "landed"
+StepsNeverLandedOnItsBase == \A p \in Prods : Stream[p] \in BaseLands => p \in onmain \/ w.ps[p].st # "landed"
 StepsNeverAfterHeld   == "afterheld" \notin last.tags
 StepsNeverStopAcked   == "ack" \notin last.tags
 StepsNeverEscalated   == "escal" \notin last.tags
