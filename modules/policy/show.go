@@ -184,9 +184,6 @@ func List(ctx context.Context, st store.Store) (string, error) {
 	}
 	var b strings.Builder
 	for _, pv := range slices.Backward(all) {
-		if pv.Kind == "data" && strings.HasPrefix(pv.Name, "work:") {
-			continue // the work board's items (nova-sprint work list), not policy
-		}
 		b.WriteString(line(pv, reasons[pv.Version]) + "\n")
 	}
 	return b.String(), nil
