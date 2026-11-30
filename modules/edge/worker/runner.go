@@ -617,6 +617,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		// (take sends none; a receipt that does is not heeded), and the
 		// referee's budget reserved out of the harness's time
 		job.TrialRead, job.PriorHead, job.Finding = info.TrialRead, "", ""
+		job.TrialLang = trialLang_internal(info.Brief)
 		job.Deadline -= refereeReserve_internal(info.Referee != "", info.RefereeBaseRed)
 	}
 	rec := JobRecord{
@@ -630,6 +631,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 	}
 	if job.Trial {
 		rec.Isolation, rec.TrialRead, rec.RefereeRequired, rec.PriorHead, rec.PriorFinished = IsolationTrial, info.TrialRead, info.Referee != "", "", false
+		rec.TrialLang = trialLang_internal(info.Brief)
 		rec.RefereeBaseRed = info.Referee != "" && info.RefereeBaseRed
 		rec.TrialReserve = int64(refereeReserve_internal(rec.RefereeRequired, rec.RefereeBaseRed) / time.Second)
 	}
@@ -676,18 +678,23 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 		if err := r.probeTrial_internal(ctx, *job); err != nil {
 			reason := "staging fault: " + err.Error()
 			var missing *TrialToolMissing
-			if errors.As(err, &missing) {
+			var conf *TrialConfigError
+			switch {
+			case errors.As(err, &missing):
 				reason = routeReason_internal(cmp.Or(routeWord_internal(filepath.Base(missing.Dir)), "toolchain"), err.Error())
+			case errors.As(err, &conf):
+				reason = trialConfigReason_internal(conf.Why) // the bench's configuration: the same on every try
 			}
 			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: reason}
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
-			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+err.Error(), 0)
+			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+reason, 0)
 			return err
 		}
 		verdicts, err := r.trialBaseGates_internal(ctx, *job)
 		if err != nil {
 			rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: "staging fault: the stream gates at the pinned base: " + err.Error()}
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+			r.logStep_internal(job.Row, job.Consumer, "stage", "fault: "+rec.Outcome.Reason, 0)
 			return err
 		}
 		rec.BaseGates = verdicts
@@ -739,6 +746,21 @@ func (r *Runner) markTrialStart_internal(ctx context.Context, job Job, rec *JobR
 		return fmt.Errorf("%w: the store's start (nova-sprint trial start) could not be written: %w", ErrBeforeStart, err)
 	}
 	return nil
+}
+
+// trialBenchConfig_internal is a trial wall's refusal before the start as
+// what it is: the bench's configuration (the harness's location, a read,
+// the trial's PATH, the minimal roots, a toolchain the bench lacks), the
+// same on every try, so a route fault the first time (TrialConfigError,
+// TrialToolMissing) that holds the card, never a counted fault burning its
+// cap in seconds.
+func trialBenchConfig_internal(err error) error {
+	var conf *TrialConfigError
+	var missing *TrialToolMissing
+	if errors.As(err, &conf) || errors.As(err, &missing) {
+		return err
+	}
+	return &TrialConfigError{Why: err.Error()}
 }
 
 // writeRecord_internal is WriteJobRecord, or the test seam WriteRecord.
@@ -1002,7 +1024,11 @@ func (r *Runner) harvestStep_internal(ctx context.Context, job Job, rec *JobReco
 	if cost, ok := h.Usage(job); ok {
 		rec.Cost = cost
 	}
-	if job.Kind == "work" {
+	if job.Trial && job.Kind == "work" && trialBeforeStart_internal(runErr) {
+		// a fault before the start has no tree to collect: collecting it
+		// would make the fault the attempt's fail
+		r.logStep_internal(job.Row, job.Consumer, "run", "trial not started: "+out.Reason+": "+runErr.Error(), res.Elapsed)
+	} else if job.Kind == "work" {
 		out = r.harvestWorkHead_internal(ctx, job, rec, out)
 	} else if job.Kind == "read" {
 		_, out = ReadOutcomeOf(out)
@@ -1254,7 +1280,7 @@ func (r *Runner) rebaseAndTestStep_internal(ctx context.Context, jobDir string, 
 			return nil
 		}
 	}
-	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec), TrialRead: rec.TrialRead}
+	tJob := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: jobDir, WorktreeDir: wt, ProxyAddr: r.ProxyAddr, Trial: trialJob_internal(*rec), TrialRead: rec.TrialRead, TrialLang: rec.TrialLang}
 	if tJob.Trial {
 		// A trial's gates run in a worker-only directory, never the job's
 		// (what outlived the attempt may still reach that), with a fresh
@@ -2569,13 +2595,22 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 			lookPath = exec.LookPath
 		}
 		dirs := HarnessDirs(argv[0], lookPath)
+		// the wall runs the binary whose directory it grants: a bare name
+		// would be looked up again inside, on another PATH
+		if !filepath.IsAbs(argv[0]) {
+			if p, err := lookPath(argv[0]); err == nil {
+				if abs, err := filepath.Abs(p); err == nil {
+					argv = append([]string{abs}, argv[1:]...)
+				}
+			}
+		}
 		if j.Trial {
 			tc, err := w.trialConfig_internal(ctx)
 			if err != nil {
-				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, trialBenchConfig_internal(err))
 			}
 			if err := trialHarnessDirsRefusal_internal(tc, j, dirs); err != nil {
-				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, trialBenchConfig_internal(err))
 			}
 		}
 		cfg.ReadPaths = append(slices.Clone(cfg.ReadPaths), dirs...)
@@ -2583,15 +2618,15 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 	if j.Trial {
 		tc, err := w.trialConfig_internal(ctx)
 		if err != nil {
-			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, trialBenchConfig_internal(err))
 		}
 		reads, err := trialReads_internal(tc, j)
 		if err != nil {
-			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, trialBenchConfig_internal(err))
 		}
 		cfg.ReadPaths = append(cfg.ReadPaths, reads...)
 		if err := trialWallRefusal_internal(cfg, j); err != nil {
-			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, trialBenchConfig_internal(err))
 		}
 	}
 	return w.runWallCmd_internal(ctx, j, cfg, argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr), timeout)
@@ -2894,7 +2929,7 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	}
 	env, err = CargoWallEnv(GoWallEnv(env, w.Config), w.Config, j.JobDir)
 	if err == nil && j.Trial {
-		env, err = trialToolEnv_internal(env, j.JobDir, j.WorktreeDir, cfg.ReadPaths)
+		env, err = trialToolEnv_internal(env, j.JobDir, j.WorktreeDir, cfg.ReadPaths, j.TrialLang)
 	}
 	if err != nil {
 		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)

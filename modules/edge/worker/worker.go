@@ -102,6 +102,9 @@ type (
 		// TrialRead is the stream's toolchain allow-list, the only reads
 		// a trial's walls get beside the harness binary and the siblings.
 		TrialRead string
+		// TrialLang is the card's language (its TAGS lang=), whose tools
+		// a trial wall's PATH is checked for (trialLangTools).
+		TrialLang string
 	}
 	// PreMerge is the merge staging made of the stream's tip into the prior
 	// head a retry starts from (checkoutJob_internal), so the harness starts
@@ -180,6 +183,7 @@ type (
 		// "red", at the head and at the untouched base ("": not run).
 		Isolation       string `json:",omitempty"`
 		TrialRead       string `json:",omitempty"`
+		TrialLang       string `json:",omitempty"`
 		RefereeRequired bool   `json:",omitempty"`
 		RefereeBaseRed  bool   `json:",omitempty"` // the referee runs at the base too: twice its budget is reserved
 		// TrialReserve is the referee's time reserved out of DeadlineAt, in

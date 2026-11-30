@@ -182,7 +182,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 	if why != "" {
 		return refereeVerdict{fault: "the referee command is not one command: " + why}
 	}
-	driver := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: driverDir, WorktreeDir: driverDir, Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir}
+	driver := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: driverDir, WorktreeDir: driverDir, Trial: true, TrialRead: rec.TrialRead, TrialLang: rec.TrialLang, RefereeDir: ref.Dir}
 	env := append(refereeEnv_internal(rec, brief, paths, rev), "NOVA_SPRINT_STAGED="+staged, "NOVA_SPRINT_PLAN="+plan, "NOVA_SPRINT_RESULTS="+results)
 	phase := func(name string, reads []string, extra ...string) (WallRunResult, error) {
 		res, err := rw.RunWalled(ctx, driver, argv, reads, append(append(env[:len(env):len(env)], "NOVA_SPRINT_REFEREE_PHASE="+name), extra...), remaining(), 0)
@@ -235,7 +235,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		}
 	}
 	built := filepath.Join(candDir, "built")
-	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir,
+	cand := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: build, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, TrialLang: rec.TrialLang, RefereeDir: ref.Dir,
 		TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(build, "repo")}, TrialOutputs: []string{"repo"}, TrialOutDir: built}
 	res, err := rw.RunWalled(ctx, cand, p.Build.Argv, nil, nil, buildTimeout, 0)
 	r.keepRefereeLog_internal(rec, "candidate build", rev, res)
@@ -263,7 +263,7 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		if err := copyRegular_internal(filepath.Join(plan, c.Request), req, int64(maxReq)); err != nil {
 			return refereeVerdict{fault: fmt.Sprintf("the referee's request %s: %v", c.ID, err)}
 		}
-		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir,
+		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, TrialLang: rec.TrialLang, RefereeDir: ref.Dir,
 			TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(built, "repo"), "request.json": req}}
 		// the launch reads nothing beside its inputs: the build's tree and the
 		// request are copied in (TrialInputs), and a read of the worker's

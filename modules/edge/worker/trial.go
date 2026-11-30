@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mas-bandwidth/nova-sprint/modules/card"
 	"os"
 	"path/filepath"
 	"slices"
@@ -471,9 +472,12 @@ func trialTreeOutcome_internal(err error) Outcome {
 // nothing scoreable (trialFinal_internal).
 func trialHarnessOutcome_internal(_ Job, out Outcome, runErr error) Outcome {
 	var conf *TrialConfigError
+	var missing *TrialToolMissing
 	switch {
 	case errors.As(runErr, &conf):
 		return Outcome{Result: "fault", Reason: trialConfigReason_internal(conf.Why)}
+	case errors.As(runErr, &missing):
+		return Outcome{Result: "fault", Reason: routeReason_internal(cmp.Or(routeWord_internal(filepath.Base(missing.Dir)), "toolchain"), runErr.Error())}
 	case trialBeforeStart_internal(runErr):
 		return Outcome{Result: "fault", Reason: "the harness did not start: " + runErr.Error()}
 	}
@@ -575,7 +579,7 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 		if err != nil {
 			return nil, err
 		}
-		bj := Job{Consumer: j.Consumer, Row: j.Row, Repo: j.Repo, Forge: j.Forge, JobDir: dir, WorktreeDir: filepath.Join(dir, "repo"), Trial: true, TrialRead: j.TrialRead, RefereeDir: j.RefereeDir,
+		bj := Job{Consumer: j.Consumer, Row: j.Row, Repo: j.Repo, Forge: j.Forge, JobDir: dir, WorktreeDir: filepath.Join(dir, "repo"), Trial: true, TrialRead: j.TrialRead, TrialLang: j.TrialLang, RefereeDir: j.RefereeDir,
 			TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(dir, "repo")}}
 		res, err := r.Wall.RunTest(ctx, bj, g, trialBaseGateBound)
 		r.report("removing the base gate's tree", removeTree_internal(dir))
@@ -672,4 +676,15 @@ func (r *Runner) pruneTrials_internal(row string) {
 			r.report("pruning the referee log "+p, os.Remove(p))
 		}
 	}
+}
+
+// trialLang_internal is a brief's TAGS lang= (its card's language), or "".
+func trialLang_internal(brief string) string {
+	tags, _ := card.Tags(brief)
+	for _, t := range tags {
+		if t[0] == "lang" {
+			return t[1]
+		}
+	}
+	return ""
 }

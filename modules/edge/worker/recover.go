@@ -67,7 +67,7 @@ func (r *Runner) recoverRow_internal(ctx context.Context, row string) ([]launch_
 // holders_internal is the row's working and final consumers by id, and
 // records who holds a branch (holds_internal): a final consumer's jobs
 // none, a working one's only at its gen or above; a withdrawn consumer's
-// job in flight is cancelled.
+// job in flight is cancelled (a trial's withdrawn attempt is done).
 func (r *Runner) holders_internal(next NextResponse) (map[string]ConsumerSummary, map[string]ConsumerSummary) {
 	workingByID, finalByID := map[string]ConsumerSummary{}, map[string]ConsumerSummary{}
 	for _, w := range next.Working {
@@ -77,7 +77,10 @@ func (r *Runner) holders_internal(next NextResponse) (map[string]ConsumerSummary
 	for _, f := range next.Final {
 		finalByID[f.ID] = f
 		r.markGone_internal(next.Epoch, f.ID, math.MaxInt)
-		if f.State == card.Fail {
+		// a withdrawn consumer's harness is stopped: a fail, and a trial's
+		// done (a started attempt withdrawn is scored done, result fail);
+		// its wall's slot is reset as the run ends (trialUserRun_internal)
+		if f.State == card.Fail || (f.State == card.Done && trialKept_internal(filepath.Join(r.RootDir, "jobs", f.ID))) {
 			r.cancelRunning_internal(f.ID)
 		}
 	}

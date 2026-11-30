@@ -175,6 +175,11 @@ func trialContentRefusal_internal(dir string) error {
 		}
 		name := strings.ToLower(d.Name())
 		switch {
+		case d.IsDir() && d.Name() == trialAssetsMarker && filepath.Dir(p) == r:
+			// the trial-assets play's own marker (a module cache's
+			// .nova-schema/go.mod names the schema module it was filled
+			// for), at the read's top by its exact name
+			return fs.SkipDir
 		case d.IsDir() && p != r && (strings.HasPrefix(name, "serialize") || name == "mas-bandwidth"):
 			why = fmt.Sprintf("trial refused: %s holds %s, a reference of the work a trial attempt must not read", dir, p)
 		case !d.IsDir() && name == "go.mod":
@@ -359,7 +364,7 @@ const TrialCacheDir = "cache"
 // else an empty one in the job; GOROOT only when a read grants it (else go
 // finds its own root from its binary). A COURSIER_CACHE under a listed
 // coursier* directory is used the same way, offline.
-func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string) ([]string, error) {
+func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string, lang string) ([]string, error) {
 	cache := filepath.Join(jobDir, TrialCacheDir)
 	modcache := filepath.Join(cache, "gomod")
 	coursier := ""
@@ -383,7 +388,7 @@ func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string
 	if coursier != "" {
 		set["COURSIER_CACHE"], set["COURSIER_MODE"] = coursier, "offline"
 	}
-	path, err := trialPath_internal(env, reads)
+	path, err := trialPath_internal(env, reads, lang)
 	if err != nil {
 		return env, err
 	}
@@ -548,7 +553,7 @@ func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
-	if _, err := trialPath_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), reads); err != nil {
+	if _, err := trialPath_internal(SanitizeWallEnv(w.environ_internal(), j.JobDir), reads, j.TrialLang); err != nil {
 		return err
 	}
 	// no quota holds a trial: the space it may fill is checked before it starts
@@ -600,12 +605,40 @@ func goModFlag_internal(worktree string) string {
 // not name.
 var trialTools = []string{"go", "gofmt", "zig", "odin", "java", "javac", "kotlin", "kotlinc", "scala-cli", "godot", "haxe", "haxelib"}
 
+// trialAssetsMarker is the directory nova-fleet's trial-assets play writes
+// at the top of a cache it fills (gomodcache-schema/.nova-schema), which
+// the content check passes by this exact name.
+const trialAssetsMarker = ".nova-schema"
+
+// trialLangTools are each trial language's tools (TAGS lang=), checked on
+// a trial wall's PATH beside every tool a grant provides.
+var trialLangTools = map[string][]string{
+	"go": {"go", "gofmt"}, "zig": {"zig"}, "odin": {"odin"}, "java": {"java", "javac"},
+	"kotlin": {"kotlin", "kotlinc", "java"}, "scala": {"scala-cli", "java"}, "godot": {"godot"}, "gdscript": {"godot"},
+	"haxe": {"haxe", "haxelib"},
+}
+
+// trialSystemBins are the system program directories a trial wall reads
+// (nova-sandbox's minimal roots), kept on its PATH.
+var trialSystemBins = []string{"/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
 // trialPath_internal is a trial wall's PATH: the granted directories'
 // program directories first (each read itself, its bin, a macOS JDK's
 // Contents/Home/bin and Godot.app's Contents/MacOS, those that exist), then
-// env's PATH; refused when a trial tool it finds resolves outside every
-// read (a closed toolchain falling through to a system one).
-func trialPath_internal(env, reads []string) (string, error) {
+// those of env's PATH the wall can read (the system's program directories
+// and what lies in a grant; a bench SDK's bin under /opt or the login's
+// ~/.local/bin is dropped, not checked). It is refused when a tool of the
+// trial's (one a grant provides, or its language's, lang) is found first
+// outside every read: a closed toolchain falling through to a system one.
+// A tool neither provides (a distro's java on a zig trial's bench) is no
+// toolchain of the trial's.
+func trialPath_internal(env, reads []string, lang string) (string, error) {
+	return trialPathIn_internal(env, reads, lang, trialSystemBins)
+}
+
+// trialPathIn_internal is trialPath_internal with system as the system's
+// program directories.
+func trialPathIn_internal(env, reads []string, lang string, system []string) (string, error) {
 	var dirs []string
 	for _, r := range reads {
 		for _, d := range []string{r, filepath.Join(r, "bin"), filepath.Join(r, "Contents", "Home", "bin"), filepath.Join(r, "Godot.app", "Contents", "MacOS")} {
@@ -614,16 +647,30 @@ func trialPath_internal(env, reads []string) (string, error) {
 			}
 		}
 	}
+	granted := len(dirs)
+	inRead := func(d string) bool {
+		rd := resolvePath_internal(d)
+		return slices.Contains(system, rd) || slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(rd, resolvePath_internal(r)) })
+	}
 	for _, kv := range env {
 		if name, val, _ := strings.Cut(kv, "="); strings.ToUpper(name) == "PATH" {
 			for _, d := range filepath.SplitList(val) {
-				if d != "" && !slices.Contains(dirs, d) {
+				if d != "" && !slices.Contains(dirs, d) && inRead(d) {
 					dirs = append(dirs, d)
 				}
 			}
 		}
 	}
+	provides := func(tool string) bool {
+		return slices.ContainsFunc(dirs[:granted], func(d string) bool {
+			fi, err := os.Stat(filepath.Join(d, tool))
+			return err == nil && !fi.IsDir()
+		})
+	}
 	for _, tool := range trialTools {
+		if !provides(tool) && !slices.Contains(trialLangTools[lang], tool) {
+			continue
+		}
 		for _, d := range dirs {
 			p := filepath.Join(d, tool)
 			fi, err := os.Stat(p)
@@ -632,7 +679,7 @@ func trialPath_internal(env, reads []string) (string, error) {
 			}
 			real := resolvePath_internal(p)
 			if !slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(real, resolvePath_internal(r)) }) {
-				return "", fmt.Errorf("trial refused: %s on the trial wall's PATH is %s, outside the trial's toolchains: add its toolchain's own directory to --trial-read (a closed toolchain must not fall through to another)", tool, real)
+				return "", &TrialConfigError{Why: fmt.Sprintf("trial refused: %s on the trial wall's PATH is %s, outside the trial's toolchains: add its toolchain's own directory to --trial-read (a closed toolchain must not fall through to another)", tool, real)}
 			}
 			break
 		}

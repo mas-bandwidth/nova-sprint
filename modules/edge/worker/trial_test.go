@@ -711,6 +711,30 @@ func TestTrialReadContentAndOwnDirs(t *testing.T) {
 	if _, err := trialReads_internal(WallConfig{MinimalRoots: testRoots_internal}, j); err == nil || !strings.Contains(err.Error(), "go.mod") {
 		t.Fatalf("a mas-bandwidth module: %v", err)
 	}
+	// the trial-assets play's marker at a cache's top passes by its exact
+	// name; reversed, the same module file deeper in is refused
+	cache := filepath.Join(t.TempDir(), "gomodcache-schema")
+	if err := os.MkdirAll(filepath.Join(cache, ".nova-schema"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, ".nova-schema", "go.mod"), []byte("module github.com/mas-bandwidth/schema\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j.TrialRead = cache
+	if _, err := trialReads_internal(WallConfig{MinimalRoots: testRoots_internal}, j); err != nil {
+		t.Fatalf("the play's marker: %v", err)
+	}
+	deeper := filepath.Join(t.TempDir(), "gomodcache-other")
+	if err := os.MkdirAll(filepath.Join(deeper, "x", ".nova-schema"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deeper, "x", ".nova-schema", "go.mod"), []byte("module github.com/mas-bandwidth/schema\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j.TrialRead = deeper
+	if _, err := trialReads_internal(WallConfig{MinimalRoots: testRoots_internal}, j); err == nil {
+		t.Fatal("a mas-bandwidth module under a marker-named directory deeper in was granted")
+	}
 	own := t.TempDir()
 	j.TrialRead = own
 	if _, err := trialReads_internal(WallConfig{MinimalRoots: testRoots_internal, Own: [][2]string{{"--root", own}}}, j); err == nil {
@@ -998,18 +1022,30 @@ func TestTrialPathRunsOnlyGrantedTools(t *testing.T) {
 	if err := os.Symlink(filepath.Join(zig, "zig"), filepath.Join(sdkBin, "zig")); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"PATH=" + distro}
-	path, err := trialPath_internal(env, []string{goroot})
-	if err != nil || !strings.HasPrefix(path, goroot+string(os.PathListSeparator)+filepath.Join(goroot, "bin")) {
-		t.Fatalf("granted go: PATH %q %v, want the toolchain's directories first", path, err)
+	opt := filepath.Join(base, "opt", "sdk", "bin") // a bench SDK's bin the wall cannot read
+	exe_internal(t, filepath.Join(opt, "go"))
+	system := []string{resolvePath_internal(distro)}
+	env := []string{"PATH=" + opt + string(os.PathListSeparator) + distro}
+	path, err := trialPathIn_internal(env, []string{goroot}, "go", system)
+	if err != nil || !strings.HasPrefix(path, goroot+string(os.PathListSeparator)+filepath.Join(goroot, "bin")) || strings.Contains(path, opt) {
+		t.Fatalf("granted go: PATH %q %v, want the toolchain's directories first and no unreadable entry", path, err)
 	}
-	if _, err := trialPath_internal(env, nil); err == nil || !strings.Contains(err.Error(), filepath.Join(distro, "go")) {
-		t.Fatalf("go not granted, the distro's on PATH: want a refusal naming it, got %v", err)
+	if _, err := trialPathIn_internal(env, nil, "go", system); err == nil || !strings.Contains(err.Error(), filepath.Join(distro, "go")) {
+		t.Fatalf("a go trial, go not granted, the distro's on PATH: want a refusal naming it, got %v", err)
 	}
-	if _, err := trialPath_internal(nil, []string{goroot, sdkBin}); err == nil || !strings.Contains(err.Error(), "zig") {
+	var ce *TrialConfigError
+	if _, err := trialPathIn_internal(env, nil, "go", system); !errors.As(err, &ce) {
+		t.Fatalf("the refusal is a configuration's: %v", err)
+	}
+	// the rehearsal's case: a zig trial on a bench with a distro go (or
+	// java) is no toolchain of the trial's: not checked
+	if _, err := trialPathIn_internal(env, []string{zig}, "zig", system); err != nil {
+		t.Fatalf("a zig trial beside a distro go: %v", err)
+	}
+	if _, err := trialPathIn_internal(nil, []string{goroot, sdkBin}, "go", system); err == nil || !strings.Contains(err.Error(), "zig") {
 		t.Fatalf("the SDK's bin links to zig, not granted: want a refusal, got %v", err)
 	}
-	if _, err := trialPath_internal(nil, []string{goroot, sdkBin, zig}); err != nil {
+	if _, err := trialPathIn_internal(nil, []string{goroot, sdkBin, zig}, "go", system); err != nil {
 		t.Fatalf("reversed: zig granted: %v", err)
 	}
 }
@@ -1116,7 +1152,7 @@ func TestTrialRunsNeverReusePaths(t *testing.T) {
 func TestTrialGoEnvAndCaseIDs(t *testing.T) {
 	t.Parallel()
 	tree := t.TempDir()
-	env, err := trialToolEnv_internal(nil, t.TempDir(), tree, nil)
+	env, err := trialToolEnv_internal(nil, t.TempDir(), tree, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1129,7 +1165,7 @@ func TestTrialGoEnvAndCaseIDs(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tree, "vendor"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env, _ = trialToolEnv_internal(nil, t.TempDir(), tree, nil)
+	env, _ = trialToolEnv_internal(nil, t.TempDir(), tree, nil, "")
 	if v, _ := envValue_internal(env, "GOFLAGS"); v != "-mod=vendor" {
 		t.Fatalf("a vendoring tree: GOFLAGS=%q", v)
 	}
@@ -1794,11 +1830,21 @@ func TestTrialUserWall(t *testing.T) {
 		t.Fatalf("argv %q: want sudo -n -u trial1 <bin>/nova-sandbox --system-roots minimal --net-deny first", argv)
 	}
 	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, " -- "+filepath.Join(hbin, "opencode")+" run ") {
+		t.Fatalf("argv %s: want the harness by the absolute path whose directory is granted", joined)
+	}
 	if strings.Count(joined, "--net-allow") != 1 || !strings.Contains(joined, "--net-allow 127.0.0.1:41234 --read "+in+" --write "+slot+" --write "+filepath.Join(tu.Root, "out", "slot1")) {
 		t.Fatalf("argv %s: want exactly one --net-allow, the run's proxy, then the slot's grants", joined)
 	}
 	if !strings.Contains(joined, "--reset "+filepath.Join(tu.Bin, "nova-trial-reset")+" trial1") || strings.Contains(joined, "--env") || strings.Contains(joined, jobDir) {
 		t.Fatalf("argv %s: want the reaper's reset, no --env, no path of the login's job directory", joined)
+	}
+	// the play's contract (nova-tools v2.0.93 nova-trial-reset): "--kill
+	// trialK" alone kills, "trialK" alone resets; nothing else is taken
+	for _, want := range []string{"sudo -n " + filepath.Join(tu.Bin, "nova-trial-reset") + " trial1", "sudo -n " + filepath.Join(tu.Bin, "nova-trial-reset") + " --kill trial1"} {
+		if !slices.Contains(fx.sudo, want) {
+			t.Fatalf("sudo %q: want exactly %q", fx.sudo, want)
+		}
 	}
 	n := len(fx.sudo)
 	if n < 4 || !strings.HasSuffix(fx.sudo[n-4], "nova-trial-reset trial1") || fx.sudo[n-3] != "the wall" || !strings.HasSuffix(fx.sudo[n-2], "nova-trial-reset --kill trial1") || !strings.HasSuffix(fx.sudo[n-1], "nova-trial-reset trial1") {
