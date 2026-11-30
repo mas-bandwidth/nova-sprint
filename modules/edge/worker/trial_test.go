@@ -30,8 +30,9 @@ import (
 // each export writes a REV file naming the rev into its directory.
 type trialGit_internal struct {
 	*fakeGit
-	tmu     sync.Mutex
-	exports []string // "<rev> <dir>"
+	tmu       sync.Mutex
+	exports   []string // "<rev> <dir>"
+	collected []Collected
 }
 
 func (g *trialGit_internal) StageSnapshot(_ context.Context, j Job, clone string) (Staged, error) {
@@ -39,6 +40,9 @@ func (g *trialGit_internal) StageSnapshot(_ context.Context, j Job, clone string
 }
 
 func (g *trialGit_internal) CollectSnapshot(_ context.Context, c Collected) (string, []string, error) {
+	g.tmu.Lock()
+	g.collected = append(g.collected, c)
+	g.tmu.Unlock()
 	return testCommitSHA, nil, nil
 }
 
@@ -205,7 +209,8 @@ func trialRunner_internal(t *testing.T, wall ReserveWall, ref Referee) (*Runner,
 	g := &trialGit_internal{fakeGit: newFakeGit_internal()}
 	g.streamTip = testPriorSHA
 	r, err := NewRunner(Runner{Now: clock.now, Sleep: noSleep_internal, Host: "vision", RootDir: t.TempDir(), Sprint: &cr2Sprint{}, Wall: wall, Git: g, DefaultHarness: &ScriptHarness{}, Warn: func(string) {},
-		TrialListen: func(*KeyProxy) (string, func(), error) { return "127.0.0.1:7778", func() {}, nil }})
+		TrialListen: func(*KeyProxy) (string, func(), error) { return "127.0.0.1:7778", func() {}, nil },
+		Proxy:       NewKeyProxy([]Provider{{Name: "deepseek", Upstream: "https://api.deepseek.com", Host: "api.deepseek.com"}}, func(string) (string, bool) { return "sk-1", true })})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,8 +348,8 @@ func TestTrialCandidateNeverReadsTheLedger(t *testing.T) {
 				t.Errorf("candidate %s env carries %s", c.tag, kv)
 			}
 		}
-		if c.tag == "launch" && (len(c.reads) != 1 || filepath.Base(c.reads[0]) != "build") {
-			t.Errorf("a launch reads %q, want only the build", c.reads)
+		if c.tag == "launch" && (len(c.reads) != 0 || filepath.Base(filepath.Dir(c.j.TrialInputs["repo"])) != "built") {
+			t.Errorf("a launch reads %q with inputs %v, want no read and the built tree copied in", c.reads, c.j.TrialInputs)
 		}
 	}
 	// the expected responses are where only the driver reads
@@ -1367,10 +1372,22 @@ func TestTrialProbeBeforeTheAttempt(t *testing.T) {
 	}
 	r, id := trialRunner_internal(t, w, Referee{})
 	job := Job{Consumer: id, Kind: "work", Repo: "o/r", Forge: "github", BaseSHA: testPriorSHA, JobDir: filepath.Join(r.RootDir, "jobs", id), WorktreeDir: filepath.Join(r.RootDir, "jobs", id, "repo"),
-		Trial: true, TrialRead: filepath.Join(dir, "zig-0.17.1"), Deadline: time.Hour, CommitName: "n", CommitEmail: "e@x"}
+		Trial: true, TrialRead: filepath.Join(dir, "zig-0.17.1"), Deadline: time.Hour, CommitName: "n", CommitEmail: "e@x", Model: "deepseek/deepseek-v4"}
 	rec := JobRecord{Consumer: id, Kind: "work", Isolation: IsolationTrial}
 	if err := r.stageStep_internal(context.Background(), &job, &rec); err == nil || rec.Outcome.Result != "fault" || !strings.HasPrefix(rec.Outcome.Reason, card.MissingRoute+" zig-0.17.1") {
 		t.Fatalf("stage with the toolchain missing: %v %+v, want a route fault naming it", err, rec.Outcome)
+	}
+	// fourth review, finding 5: a model that names no route exactly (a
+	// loose prefix, no route part) is a configuration's route fault at
+	// staging, before the start
+	for _, model := range []string{"deepseek-v4", "deep/deepseek-v4", "deepseekx/v4"} {
+		job.Model, rec = model, JobRecord{Consumer: id, Kind: "work", Isolation: IsolationTrial}
+		if err := r.stageStep_internal(context.Background(), &job, &rec); err == nil || rec.Outcome.Result != "fault" || !strings.Contains(rec.Outcome.Reason, "trial-config") || !strings.Contains(rec.Outcome.Reason, "names no provider route") || rec.TrialStarted {
+			t.Fatalf("model %q: %v %+v, want a trial-config route fault before the start", model, err, rec.Outcome)
+		}
+	}
+	if p, ok := r.trialProvider_internal("deepseek/deepseek-v4"); !ok || p != "deepseek" {
+		t.Fatalf("reversed: the exact route: %q %v", p, ok)
 	}
 }
 
@@ -1544,15 +1561,18 @@ func TestTrialBaseGatesAtStaging(t *testing.T) {
 	w := newRefereeWall_internal()
 	w.res = map[string]WallRunResult{"head make lint": {ExitCode: 2, Output: []byte("lint red")}}
 	r, id := trialRunner_internal(t, w, Referee{})
-	j := Job{Consumer: id, Repo: "o/r", BaseSHA: testPriorSHA, StreamGates: []string{"make lint"}, Trial: true}
+	j := Job{Consumer: id, Repo: "o/r", BaseSHA: testPriorSHA, StreamGates: []string{"make lint", "make vet"}, Trial: true}
 	got, err := r.trialBaseGates_internal(context.Background(), j)
-	if err != nil || got["make lint"] != true {
-		t.Fatalf("base verdicts %v %v: want make lint red at the base", got, err)
+	if err != nil || got["make lint"] != true || got["make vet"] != false {
+		t.Fatalf("base verdicts %v %v: want make lint red and make vet green at the base", got, err)
 	}
+	// only green is kept (fourth review, finding 3): the red gate runs again
+	// on the next attempt, the green one does not
 	runs := len(w.ran())
-	if again, err := r.trialBaseGates_internal(context.Background(), j); err != nil || !again["make lint"] || len(w.ran()) != runs {
-		t.Fatalf("a second card on the same base ran the gate again: %v %v", again, err)
+	if again, err := r.trialBaseGates_internal(context.Background(), j); err != nil || !again["make lint"] || again["make vet"] || len(w.ran()) != runs+1 || w.ran()[runs] != "head make lint" {
+		t.Fatalf("a second attempt on the same base: %v %v, runs %q after %d, want only make lint again", again, err, w.ran(), runs)
 	}
+	runs = len(w.ran())
 	rec := JobRecord{Consumer: id, Repo: "o/r", BaseSHA: testPriorSHA, Isolation: IsolationTrial, BaseGates: got}
 	base, out, why := r.baseGateRed_internal(context.Background(), Job{Trial: true}, rec, []string{"make lint"})
 	if base != testPriorSHA || !out["make lint"] || why != "" || len(w.ran()) != runs {
@@ -1605,24 +1625,46 @@ func TestTrialFinalVoids(t *testing.T) {
 	if got := r.trialFinal_internal(pre).Outcome; got.Result != "fault" {
 		t.Fatalf("a fault before the start: %+v, want it to stand", got)
 	}
-	// the attempt's traffic draws 503s at its proxy: no window
-	p := trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
-	p.Bind("p1.w1", "p1.w1.secret")
-	p.ServeHTTP(httptest.NewRecorder(), trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
-	rec.Outcome = Outcome{Result: "fail", Reason: "tests red"}
-	if got := r.trialFinal_internal(rec).Outcome; card.Void(got.Reason) {
-		t.Fatalf("an outage the attempt drew: %+v, want no void", got)
-	}
-	// the worker's own probe finds the provider down during the run
-	r.Health, r.Proxy = &ProviderHealth{}, NewKeyProxy([]Provider{{Name: "deepseek", Upstream: "https://api.deepseek.com", Host: "api.deepseek.com"}}, func(string) (string, bool) { return "", false })
-	down := true
+	// the worker's real health record and key proxy: the probe finds the
+	// provider up, then the attempt's own traffic draws 503s through its
+	// run's proxy (the parent's route and transport); no window opens, and
+	// its fail stands (fourth review, finding 6: this half could not fail
+	// before, with no health record wired)
+	r.Health, r.Proxy = &ProviderHealth{}, trialProxy_internal(http.StatusServiceUnavailable, "application/json", `{}`)
+	down := false
 	r.ProbeProvider = func(context.Context, string) error {
 		if down {
 			return errors.New("HTTP 503")
 		}
 		return nil
 	}
-	r.probeHealth_internal(context.Background(), "vision.ds")
+	reprobe := func() {
+		r.Health.mu.Lock()
+		r.Health.last = time.Time{} // the next probe is due
+		r.Health.mu.Unlock()
+		r.probeHealth_internal(context.Background(), "vision.ds")
+	}
+	reprobe()
+	run := &KeyProxy{Strict: true, Parent: r.Proxy}
+	run.Bind("p1.w1", "p1.w1.secret")
+	for range 3 {
+		w := httptest.NewRecorder()
+		run.ServeHTTP(w, trialRequest_internal(http.MethodPost, "/v1/chat/completions", "p1.w1.secret"))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("the attempt's request: %d, want the provider's 503 through the run's proxy", w.Code)
+		}
+	}
+	reprobe()
+	rec.Outcome = Outcome{Result: "fail", Reason: "tests red"}
+	if r.providerDown_internal("deepseek") {
+		t.Fatal("the attempt's own 503s opened an outage window")
+	}
+	if got := r.trialFinal_internal(rec).Outcome; card.Void(got.Reason) || got.Result != "fail" {
+		t.Fatalf("an outage the attempt drew: %+v, want its fail to stand", got)
+	}
+	// the worker's own probe finds the provider down during the run
+	down = true
+	reprobe()
 	if !r.providerDown_internal("deepseek") {
 		t.Fatal("the probe's outage is not recorded")
 	}
@@ -1676,7 +1718,7 @@ func TestTrialUserWall(t *testing.T) {
 	w.LookPath = func(string) (string, error) { return filepath.Join(hbin, "opencode"), nil }
 	tu := w.TrialUsers
 	var order []string
-	tu.CopyOut = func(out, dst string, uid int, names []string) error {
+	tu.CopyOut = func(out, dst string, uid int, names []string, keep map[string][]string) error {
 		order = append(order, fmt.Sprintf("copy after %d sudo", len(fx.sudo)))
 		return nil
 	}
@@ -1727,6 +1769,20 @@ func TestTrialUserWall(t *testing.T) {
 	}
 	env, _ := os.ReadFile(filepath.Join(in, "env"))
 	md, _ := os.ReadFile(filepath.Join(in, JobMDName))
+	// a copy over a cap is noted incomplete beside the outputs, the PATHS
+	// passed to the copier; never quietly a partial tree
+	var gotKeep map[string][]string
+	tu.CopyOut = func(_, _ string, _ int, _ []string, keep map[string][]string) error {
+		gotKeep = keep
+		return fmt.Errorf("%w: 100001 entries", errTrialOutCap)
+	}
+	j.TrialKeep = map[string][]string{"repo": {"go/slot3.go"}}
+	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := readTrialIncomplete_internal(j.TrialOutDir); !ok || !n.Cap || !slices.Equal(gotKeep["repo"], []string{"go/slot3.go"}) {
+		t.Fatalf("a copy over its cap: note %+v %v, keep %v", n, ok, gotKeep)
+	}
 	// reversed: a harness under the login's home is refused before the start
 	{
 		hb := filepath.Join(tu.Home, ".local", "bin")
@@ -1777,6 +1833,121 @@ func TestTrialTakeGivesBackWhileTheProviderIsDown(t *testing.T) {
 		}
 		if down == "zai" && released {
 			t.Fatalf("zai down: the deepseek card was given back: %v", sp.releases)
+		}
+	}
+}
+
+// Fourth review, finding 1: on a trial-user bench every candidate wall the
+// referee runs (its build, each launch) passes the trial user's wall, whose
+// worker root lies under the login's home: no candidate wall reads it, the
+// build's tree and the request are copied in. Each call the protocol made
+// is run again on an OSReserveWall with trial users and the fake sudo, the
+// home being the worker's root. Reversed: a launch that read the build
+// directory (the old grant) is refused as a configuration's.
+func TestTrialRefereeOnTrialUsers(t *testing.T) {
+	t.Parallel()
+	refDir := t.TempDir()
+	rw := newRefereeWall_internal()
+	r, id := trialRunner_internal(t, rw, Referee{Command: "./dispatch", Dir: refDir})
+	if rec := trialStep_internal(t, r, id, []string{"go test ./go"}, true); rec.Outcome.Result != "ok" {
+		t.Fatalf("the protocol: %+v", rec.Outcome)
+	}
+	fx := &trialExec_internal{}
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	w.TrialUsers.Home = r.RootDir
+	w.TrialUsers.CopyOut = func(string, string, int, []string, map[string][]string) error { return nil }
+	var launch walledCall_internal
+	for _, c := range rw.calls {
+		if c.tag != "build" && c.tag != "launch" {
+			continue
+		}
+		if !c.j.TrialUser {
+			t.Fatalf("candidate %s is not a trial user's wall", c.tag)
+		}
+		for _, src := range c.j.TrialInputs { // the scratch the fake wall never filled, and the case's removed
+			if filepath.Ext(src) == ".json" {
+				if err := os.MkdirAll(filepath.Dir(src), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(src, []byte("REQUEST"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(src, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := w.RunWalled(context.Background(), c.j, c.argv, c.reads, c.env, time.Minute, 0); err != nil {
+			t.Fatalf("candidate %s on a trial-user bench: %v", c.tag, err)
+		}
+		if c.tag == "launch" {
+			launch = c
+		}
+	}
+	for _, cmd := range fx.cmds {
+		if strings.Contains(strings.Join(cmd.Argv, " "), "--read "+r.RootDir) {
+			t.Errorf("a candidate wall reads the worker's root: %q", cmd.Argv)
+		}
+	}
+	var ce *TrialConfigError
+	if _, err := w.RunWalled(context.Background(), launch.j, launch.argv, []string{filepath.Dir(launch.j.WorktreeDir)}, launch.env, time.Minute, 0); !errors.As(err, &ce) {
+		t.Fatalf("reversed: a launch reading the build directory: %v, want a configuration's refusal", err)
+	}
+}
+
+// PATHS as the copy-out reads them (git's pathspecs): a literal path and
+// what is under it, a glob within a directory, '**' across directories; a
+// directory is opened when it may hold one. Reversed: a sibling, a
+// node_modules, a prefix that is not a directory.
+func TestTrialPathsKeep(t *testing.T) {
+	t.Parallel()
+	paths := []string{"go/slot3.go", "kotlin/", "java/src/**/Slot3*.java", "docs/*.md"}
+	for rel, want := range map[string]bool{
+		"go/slot3.go": true, "kotlin/a/B.kt": true, "java/src/x/y/Slot3Test.java": true, "java/src/Slot3.java": true, "docs/a.md": true,
+		"go/slot3.go.bak": false, "go/other.go": false, "node_modules/x/index.js": false, "java/src/x/Other.java": false, "docs/a/b.md": false, "kotlinx/a": false,
+	} {
+		if got := trialPathsKeep_internal(paths, rel, false); got != want {
+			t.Errorf("file %s: %v, want %v", rel, got, want)
+		}
+	}
+	for rel, want := range map[string]bool{"go": true, "java": true, "java/src/deep/er": true, "kotlin/a": true, "docs": true, "node_modules": false, "target": false, "rust": false} {
+		if got := trialPathsKeep_internal(paths, rel, true); got != want {
+			t.Errorf("directory %s: %v, want %v", rel, got, want)
+		}
+	}
+}
+
+// Fourth review, finding 2: outputs the worker did not read whole commit
+// nothing (a file of PATHS missing from the copy is never a deletion):
+// over a cap the collect is refused as the tree's (ErrTrialTree), the
+// worker's own failure to read as not the attempt's. Reversed: a whole
+// copy is collected, only within PATHS.
+func TestTrialCollectIncomplete(t *testing.T) {
+	t.Parallel()
+	r, id := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
+	g := r.Git.(*trialGit_internal)
+	job := Job{Consumer: id, Paths: []string{"go/slot3.go"}, CommitName: "n", CommitEmail: "e@x"}
+	for _, c := range []struct {
+		name string
+		mark error
+	}{{"cap", fmt.Errorf("%w: a file over 64 MiB", errTrialOutCap)}, {"kill", errors.New("nova-trial-reset --kill-only trial1: exit 1")}, {"whole", nil}} {
+		out := filepath.Join(t.TempDir(), "out")
+		if err := os.MkdirAll(filepath.Join(out, "repo", "go"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if c.mark != nil {
+			if err := markTrialIncomplete_internal(out, c.mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := len(g.collected)
+		_, err := r.collectTrial_internal(context.Background(), job, JobRecord{Consumer: id, Row: "r1", BaseSHA: testPriorSHA, TrialOutDir: out})
+		switch {
+		case c.name == "cap" && (!errors.Is(err, ErrTrialTree) || len(g.collected) != before):
+			t.Errorf("over a cap: %v, %d collects, want the tree's refusal and none", err, len(g.collected)-before)
+		case c.name == "kill" && (err == nil || errors.Is(err, ErrTrialTree) || len(g.collected) != before):
+			t.Errorf("the worker's read failing: %v, %d collects, want the worker's refusal and none", err, len(g.collected)-before)
+		case c.name == "whole" && (err != nil || len(g.collected) != before+1 || !g.collected[before].InPathsOnly):
+			t.Errorf("a whole copy: %v %+v, want collected within PATHS only", err, g.collected)
 		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +65,9 @@ func (r *Runner) wakeLoop_internal(ctx context.Context, row string, hook WakeHoo
 		r.jobs.Wait()
 	}
 	tick := r.periodic_internal()
+	var health sync.WaitGroup
+	health.Go(func() { r.healthLoop_internal(loopCtx, row) }) // the provider probe, never inside a pass
+	defer func() { cancel(); health.Wait() }()
 	for {
 		if pending && !running {
 			pending, running = false, true
@@ -264,7 +266,6 @@ func (r *Runner) rehook_internal(ctx context.Context, row string) {
 // width. Each launch is claimed (in flight) before the pass returns, so the
 // next pass never starts it twice. unsent is the owed reports not sent.
 func (r *Runner) planPass_internal(ctx context.Context, row string) (next NextResponse, launches []launch_internal, unsent, err error) {
-	r.probeHealth_internal(ctx, row)
 	resumes, unsent, err := r.recoverRow_internal(ctx, row)
 	if err != nil {
 		return NextResponse{}, nil, nil, err
@@ -408,7 +409,7 @@ func (r *Runner) prepare_internal(next NextResponse, l launch_internal) prepared
 	if err == nil {
 		err = checkReceipt_internal(info)
 	}
-	if provider, _, _ := strings.Cut(info.Model, "/"); err == nil && info.Kind == "work" && info.Isolation == IsolationTrial && r.providerDown_internal(provider) {
+	if provider, _ := r.trialProvider_internal(info.Model); err == nil && info.Kind == "work" && info.Isolation == IsolationTrial && r.providerDown_internal(provider) {
 		// the worker's own probe has the provider down: no attempt starts,
 		// and the card goes back before it does
 		why := "trial not started: provider " + provider + " is down at this worker's own probe"

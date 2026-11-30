@@ -660,6 +660,12 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 		return err
 	}
+	if _, ok := r.trialProvider_internal(job.Model); job.Trial && !ok {
+		err := fmt.Errorf("the card's model %q names no provider route of this worker exactly (routes: %s): a trial's provider must be one, for its health", job.Model, strings.Join(r.Proxy.RouteNames(), ", "))
+		rec.State, rec.Outcome = JobReporting, Outcome{Result: "fault", Reason: trialConfigReason_internal(err.Error())} // a configuration's: the card waits for the coordinator
+		r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
+		return err
+	}
 	if job.Trial {
 		if err := r.probeTrial_internal(ctx, *job); err != nil {
 			reason := "staging fault: " + err.Error()
@@ -749,6 +755,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 		job.TrialUser, job.TrialCwd, job.TrialOutputs, job.TrialOutDir = true, "repo", []string{"repo", "data"}, outDir
+		job.TrialKeep = map[string][]string{"repo": job.Paths} // nothing outside PATHS is read (a node_modules, a target/)
 		job.TrialInputs = map[string]string{"repo": job.WorktreeDir, JobMDName: filepath.Join(job.JobDir, JobMDName)}
 		rec.TrialOutDir = outDir
 		if rec.DeadlineAt > 0 {
@@ -761,7 +768,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 	argv, env := h.Command(job)
 	rec.State = JobRunning
 	if job.Trial {
-		provider, _, _ := strings.Cut(job.Model, "/")
+		provider, _ := r.trialProvider_internal(job.Model) // checked at staging
 		rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
 	}
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
@@ -798,7 +805,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		r.report("harness logs", keepLogs_internal(job.JobDir, last))
 		job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(job.Consumer))
 		out := ClassifyJob(h, job, last.ExitCode, last.Elapsed, r.Timeouts.LaunchGrace, last.Output)
-		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries || job.Trial { // a trial never relaunches: a provider fault ends the attempt, counted
+		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries || job.Trial { // a trial never relaunches: whatever the provider answered, the outcome is the attempt's own, on its head (its statuses stay in its run's own proxy, which nothing reads as an outcome)
 			// the harvest classifies this launch from the same status: read
 			// here it was forgotten, and the harvest saw none
 			r.Proxy.RecordStatus(job.Consumer, job.ProxyStatus)

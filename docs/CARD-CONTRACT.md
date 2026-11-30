@@ -175,10 +175,15 @@ its harness.
 
 **Provider outages.** Each worker probes its providers itself
 (`ProbeRoute`: a GET of the route's model list through its own key, once a
-minute) and logs what it finds; an outage window runs from the probe that
+minute, each probe bounded by 15 seconds, on a goroutine of its own beside
+the passes, so a provider that hangs never stalls the worker) and logs
+what it finds; an outage window runs from the probe that
 found a provider down to the one that found it up. While a provider is down
 the worker takes no trial card on it: a take that lands one gives it back
-before the attempt starts. An attempt whose run overlapped a window is void.
+before the attempt starts. A trial card's model must name one of the
+worker's provider routes exactly (`<route>/<model>`), else staging refuses
+it as a `trial-config` route fault. An attempt whose run overlapped a window
+is void.
 Nothing an attempt does opens a window: the statuses its requests draw at
 the proxy are logged per request, never read as the attempt's outcome or
 the provider's health.
@@ -200,8 +205,8 @@ attempt or the referee, and no slot is a fault before the start, counted. Every
 budget is computed from the job record's DeadlineAt less the referee's
 reserve (kept in the record, beside DeadlineAt, never a referee secret), so a
 worker that restarts gives the attempt nothing more. A trial's stream gates
-run at its pinned base at staging, before the harness, the verdict kept per
-base; the candidate cannot starve them. A DONE-WHEN or stream gate's red output is red, never a
+run at its pinned base at staging, before the harness, a green verdict kept
+per base (a red runs again each attempt, as the ordinary path's); the candidate cannot starve them. A DONE-WHEN or stream gate's red output is red, never a
 missing route or an infra fault: the toolchain is checked before the attempt
 (every `--trial-read` entry present and allowed, every trial tool on the
 wall's PATH inside the grants), the one place a missing toolchain is a fault
@@ -278,8 +283,16 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    are read with openat2 (`RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH`,
    `O_NOFOLLOW|O_NONBLOCK`), each checked on its own descriptor (a directory
    or a regular file owned by `trialK`; a link, a FIFO, a device or another
-   owner's is left), each file within 64 MiB and at most 100000 entries,
-   and copied into the worker's tree; the head is collected from that copy.
+   owner's is left), each file within 64 MiB and at most 100000 entries
+   (counted as each directory is read, in chunks), and copied into the
+   worker's tree. Of the attempt's repo only PATHS are read: a directory
+   that holds none of them (a node_modules, a target/) is never opened, and
+   a link inside PATHS is recorded as a link (its target read with
+   readlinkat, never followed). The head is collected from that copy, only
+   within PATHS. Outputs not read whole (a cap passed, the kill-only or the
+   copy failing) are noted beside the copy and nothing of them is
+   committed, never a missing file as a deletion: over a cap the collect is
+   refused as the tree's, else as the worker's.
    The probe requires the users, their groups, the two programs and the
    sudo rules (`sudo -n -l`), and refuses every trial wall without them, and
    checks 5 GiB free where the attempt is staged.
@@ -328,7 +341,9 @@ driver's ledger. Only the worker carries bytes between them. Each phase gets
    1 MiB and 60 s, capped at 16 MiB, 16 MiB and 600 s; at most 10000 cases.
 3. build, by the worker: a fresh export of the head in a candidate wall (the
    read list, no network, no referee, no ledger), the plan's build argv once.
-4. launch, by the worker, per case: a fresh candidate wall reading the build,
+4. launch, by the worker, per case: a fresh candidate wall with the build's
+   tree copied in (no read of the worker's root: on a trial user's bench it
+   lies under the login's home),
    the case's request copied to `NOVA_SPRINT_REQUEST` (the launch argv, the
    driver's and so the coordinator's, puts it on the binary's stdin, e.g.
    `sh -c 'exec ./out/candidate < "$NOVA_SPRINT_REQUEST"'`), its stdout,

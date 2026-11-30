@@ -3,17 +3,20 @@
 package worker
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 )
 
 // A trial's outputs are read beneath its out directory and on their own
-// descriptors: a regular file of the trial user's is copied; a link (to a
-// file or a directory, the login's secret), a FIFO (which would block the
-// read) and another owner's file are not; an oversized file is refused.
+// descriptors: a regular file of the trial user's is copied; a link to a
+// file or a directory (the login's secret) outside PATHS, a FIFO (which
+// would block the read) and another owner's file are not; an oversized
+// file is refused as over its cap.
 func TestCopyTrialOutTree(t *testing.T) {
 	t.Parallel()
 	out, dst, secret := t.TempDir(), filepath.Join(t.TempDir(), "got"), t.TempDir()
@@ -40,7 +43,7 @@ func TestCopyTrialOutTree(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(out, "data")); err != nil { // a named output that is itself a link
 		t.Fatal(err)
 	}
-	if err := copyTrialOutTree_internal(out, dst, uid, []string{"repo", "data", "../escape"}); err != nil {
+	if err := copyTrialOutTree_internal(out, dst, uid, []string{"repo", "data", "../escape"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dst, "repo", "go", "slot3.go")); err != nil || string(b) != "package slot\n" {
@@ -70,7 +73,7 @@ func TestCopyTrialOutTree(t *testing.T) {
 	}
 	// reversed: another owner's tree is not taken, and an oversized file is refused
 	dst2 := filepath.Join(t.TempDir(), "got")
-	if err := copyTrialOutTree_internal(out, dst2, uid+1, []string{"repo"}); err != nil {
+	if err := copyTrialOutTree_internal(out, dst2, uid+1, []string{"repo"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst2, "repo", "go", "slot3.go")); err == nil {
@@ -85,7 +88,64 @@ func TestCopyTrialOutTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close() // a sparse test file
-	if err := copyTrialOutTree_internal(out, filepath.Join(t.TempDir(), "got"), uid, []string{"repo"}); err == nil {
-		t.Fatal("an oversized output was taken")
+	if err := copyTrialOutTree_internal(out, filepath.Join(t.TempDir(), "got"), uid, []string{"repo"}, nil); !errors.Is(err, errTrialOutCap) {
+		t.Fatalf("an oversized output: %v, want over its cap", err)
+	}
+}
+
+// Fourth review, finding 2: only PATHS are read from the attempt's repo (a
+// node_modules or target/ beside them is never opened, so it cannot reach
+// a cap); a link inside PATHS is recorded as a link, its target as text,
+// never followed; the entry cap is counted as a directory is read.
+// Reversed: without PATHS the same tree is over the cap.
+func TestCopyTrialOutPathsAndLinks(t *testing.T) {
+	t.Parallel()
+	out, secret := t.TempDir(), t.TempDir()
+	uid := os.Getuid()
+	write := func(p, s string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(secret, "key"), "the login's secret")
+	write(filepath.Join(out, "repo", "go", "slot3.go"), "package slot\n")
+	write(filepath.Join(out, "repo", "go", "other.go"), "package other\n")
+	for i := range 50 {
+		write(filepath.Join(out, "repo", "node_modules", "m"+strconv.Itoa(i), "index.js"), "x")
+	}
+	if err := os.Symlink("../shared/slot.go", filepath.Join(out, "repo", "go", "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(secret, "key"), filepath.Join(out, "repo", "go", "secret.go")); err != nil {
+		t.Fatal(err)
+	}
+	keep := map[string][]string{"repo": {"go/slot3.go", "go/link.go", "go/secret.go"}}
+	dst := filepath.Join(t.TempDir(), "got")
+	if err := copyTrialOutCapped_internal(out, dst, uid, []string{"repo"}, keep, 10); err != nil {
+		t.Fatalf("PATHS within the cap: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "repo", "go", "slot3.go")); err != nil || string(b) != "package slot\n" {
+		t.Fatalf("the file in PATHS: %q %v", b, err)
+	}
+	for _, gone := range []string{"go/other.go", "node_modules"} {
+		if _, err := os.Lstat(filepath.Join(dst, "repo", gone)); err == nil {
+			t.Errorf("%s, outside PATHS, was read", gone)
+		}
+	}
+	for link, want := range map[string]string{"go/link.go": "../shared/slot.go", "go/secret.go": filepath.Join(secret, "key")} {
+		fi, err := os.Lstat(filepath.Join(dst, "repo", link))
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s: %v %v, want a link", link, fi, err)
+		}
+		if got, _ := os.Readlink(filepath.Join(dst, "repo", link)); got != want {
+			t.Errorf("%s -> %q, want %q", link, got, want)
+		}
+	}
+	if err := copyTrialOutCapped_internal(out, filepath.Join(t.TempDir(), "got"), uid, []string{"repo"}, nil, 10); !errors.Is(err, errTrialOutCap) {
+		t.Fatalf("reversed, no PATHS: %v, want over the cap", err)
 	}
 }

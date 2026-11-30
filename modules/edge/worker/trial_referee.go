@@ -239,7 +239,10 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		}
 		launch := Job{Consumer: rec.Consumer, Row: rec.Row, Repo: rec.Repo, Forge: rec.Forge, JobDir: run, WorktreeDir: filepath.Join(build, "repo"), Trial: true, TrialRead: rec.TrialRead, RefereeDir: ref.Dir,
 			TrialUser: true, TrialCwd: "repo", TrialInputs: map[string]string{"repo": filepath.Join(built, "repo"), "request.json": req}}
-		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, []string{build}, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(run, "repo")}, caseTimeout, maxResp)
+		// the launch reads nothing beside its inputs: the build's tree and the
+		// request are copied in (TrialInputs), and a read of the worker's
+		// root, under the login's home, is refused on a trial user's wall
+		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, nil, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(run, "repo")}, caseTimeout, maxResp)
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
 		}

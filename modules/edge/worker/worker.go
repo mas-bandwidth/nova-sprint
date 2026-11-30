@@ -91,12 +91,14 @@ type (
 		// TrialUser: the wall runs as a trial user (trial_users.go), its
 		// inputs (a name under the slot to its source) copied in, run in
 		// TrialCwd under the slot, its TrialOutputs copied out into
-		// TrialOutDir under the trial's checks.
+		// TrialOutDir under the trial's checks, an output named in
+		// TrialKeep only within those PATHS (the attempt's repo: its card's).
 		TrialUser    bool
 		TrialInputs  map[string]string
 		TrialCwd     string
 		TrialOutputs []string
 		TrialOutDir  string
+		TrialKeep    map[string][]string
 		// TrialRead is the stream's toolchain allow-list, the only reads
 		// a trial's walls get beside the harness binary and the siblings.
 		TrialRead string

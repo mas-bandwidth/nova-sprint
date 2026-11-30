@@ -5,7 +5,7 @@ package worker
 import "errors"
 
 // copyTrialOutTree_internal: trial users are Linux's (openat2 among it).
-func copyTrialOutTree_internal(_, _ string, _ int, _ []string) error {
+func copyTrialOutTree_internal(_, _ string, _ int, _ []string, _ map[string][]string) error {
 	return errors.New("a trial user's output is read on Linux only")
 }
 

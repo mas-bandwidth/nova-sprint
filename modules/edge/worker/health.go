@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,8 +16,32 @@ import (
 // starts), and a trial attempt whose run overlapped a recorded window is
 // void (trialFinal_internal).
 
-// HealthEvery is how often the worker probes its providers.
-const HealthEvery = time.Minute
+// HealthEvery is how often the worker probes its providers, and
+// ProbeTimeout how long one probe may take (a provider that does not answer
+// in it is down).
+const (
+	HealthEvery  = time.Minute
+	ProbeTimeout = 15 * time.Second
+)
+
+// healthLoop_internal probes the providers now and every HealthEvery until
+// ctx ends: on its own goroutine, beside the passes, so a provider that
+// hangs never stalls the worker's loop.
+func (r *Runner) healthLoop_internal(ctx context.Context, row string) {
+	if r.ProbeProvider == nil || r.Health == nil {
+		return
+	}
+	for {
+		r.probeHealth_internal(ctx, row)
+		t := time.NewTimer(HealthEvery)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
 
 // healthWindow_internal is one provider's outage: from the probe that
 // found it down to the one that found it up again (0: still down).
@@ -45,7 +71,12 @@ func (r *Runner) probeHealth_internal(ctx context.Context, row string) {
 	h.last = now
 	h.mu.Unlock()
 	for _, name := range r.Proxy.RouteNames() {
-		err := r.ProbeProvider(ctx, name)
+		pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+		err := r.ProbeProvider(pctx, name)
+		cancel()
+		if ctx.Err() != nil {
+			return // the worker stopping is no outage
+		}
 		h.mu.Lock()
 		if h.windows == nil {
 			h.windows = map[string][]healthWindow_internal{}
@@ -93,4 +124,16 @@ func (r *Runner) outageDuring_internal(provider string, from, to int64) (int64, 
 		}
 	}
 	return 0, 0, false
+}
+
+// trialProvider_internal is the provider route of model (<route>/<model>),
+// and whether this worker has a route of exactly that name: a trial's
+// health is its provider's, so a model that names none is refused at
+// staging (a configuration's), never matched loosely.
+func (r *Runner) trialProvider_internal(model string) (string, bool) {
+	provider, _, ok := strings.Cut(model, "/")
+	if !ok || provider == "" {
+		return "", false
+	}
+	return provider, slices.Contains(r.Proxy.RouteNames(), provider)
 }

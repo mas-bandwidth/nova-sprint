@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,6 +18,7 @@ import (
 const (
 	trialOutMaxFile  = 64 << 20
 	trialOutMaxFiles = 100000
+	trialOutChunk    = 1024
 )
 
 // freeBytes_internal is the space free to the login on path's file system.
@@ -42,60 +44,103 @@ func openBeneath_internal(dirfd int, name string, flags int) (int, error) {
 // <root>/out/slotK) into dst, every directory and file opened beneath out
 // by openat2 (openBeneath_internal) and checked on its own descriptor: a
 // directory or a regular file owned by uid, a file within
-// trialOutMaxFile, at most trialOutMaxFiles in all; anything else (a link,
-// a FIFO, a device, another owner's) is left. Run after the trial user's
-// processes are killed (nova-trial-reset --kill-only), so nothing swaps a
-// path as it is read; the openat2 holds even if one did.
-func copyTrialOutTree_internal(out, dst string, uid int, names []string) error {
+// trialOutMaxFile; a link owned by uid inside the output's PATHS
+// (keep[name]; nil: the whole output) is recorded as a link, its target
+// read with readlinkat and never followed; anything else (a FIFO, a
+// device, another owner's, a link outside PATHS) is left, and nothing
+// outside PATHS is read at all (a directory that holds none of them is not
+// opened). Every directory is read in chunks, the trialOutMaxFiles entries
+// counted as they are read. A cap passed is errTrialOutCap. Run after the
+// trial user's processes are killed (nova-trial-reset --kill-only), so
+// nothing swaps a path as it is read; the openat2 holds even if one did.
+func copyTrialOutTree_internal(out, dst string, uid int, names []string, keep map[string][]string) error {
+	return copyTrialOutCapped_internal(out, dst, uid, names, keep, trialOutMaxFiles)
+}
+
+// copyTrialOutCapped_internal is copyTrialOutTree_internal with its entry
+// cap maxFiles.
+func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep map[string][]string, maxFiles int) error {
 	root, err := unix.Open(out, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open the trial's output %s: %w", out, err)
 	}
 	defer func() { _ = unix.Close(root) }() // the worker's own descriptor
 	count := 0
-	var walk func(dirfd int, rel string) error
-	walk = func(dirfd int, rel string) error {
+	var walk func(dirfd int, name, rel string) error
+	copyEntry := func(dirfd int, n, name, rel string) error {
+		paths := keep[name]
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirfd, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return nil // gone: not taken
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFLNK:
+			if int(st.Uid) != uid || paths == nil || !trialPathsKeep_internal(paths, rel, false) {
+				return nil
+			}
+			buf := make([]byte, 4096)
+			k, err := unix.Readlinkat(dirfd, n, buf)
+			if err != nil || k >= len(buf) {
+				return nil
+			}
+			return os.Symlink(string(buf[:k]), filepath.Join(dst, name, rel))
+		case unix.S_IFDIR:
+			if paths != nil && !trialPathsKeep_internal(paths, rel, true) {
+				return nil
+			}
+			fd, err := openBeneath_internal(dirfd, n, unix.O_RDONLY|unix.O_DIRECTORY)
+			if err != nil {
+				return nil
+			}
+			defer func() { _ = unix.Close(fd) }() // the worker's own descriptor
+			return walk(fd, name, rel)
+		}
+		if paths != nil && !trialPathsKeep_internal(paths, rel, false) {
+			return nil
+		}
+		return copyBeneath_internal(dirfd, n, filepath.Join(dst, name, rel), uid)
+	}
+	walk = func(dirfd int, name, rel string) error {
 		var st unix.Stat_t
 		if err := unix.Fstat(dirfd, &st); err != nil || int(st.Uid) != uid || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			return nil
 		}
-		if err := os.MkdirAll(filepath.Join(dst, rel), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(dst, name, rel), 0o700); err != nil {
 			return err
 		}
-		names, err := readDirNames_internal(dirfd)
+		fd, err := unix.Dup(dirfd)
 		if err != nil {
-			return nil
+			return err
 		}
-		for _, n := range names {
-			if count >= trialOutMaxFiles {
-				return fmt.Errorf("the trial's output holds more than %d entries", trialOutMaxFiles)
-			}
-			count++
-			if fd, err := openBeneath_internal(dirfd, n, unix.O_RDONLY|unix.O_DIRECTORY); err == nil {
-				err = walk(fd, filepath.Join(rel, n))
-				_ = unix.Close(fd) // the worker's own descriptor
-				if err != nil {
+		d := os.NewFile(uintptr(fd), "dir")
+		defer func() { _ = d.Close() }() // read only
+		for {
+			chunk, rerr := d.Readdirnames(trialOutChunk)
+			for _, n := range chunk {
+				if count++; count > maxFiles {
+					return fmt.Errorf("%w: the trial's output holds more than %d entries", errTrialOutCap, maxFiles)
+				}
+				if err := copyEntry(dirfd, n, name, filepath.Join(rel, n)); err != nil {
 					return err
 				}
-				continue
 			}
-			if err := copyBeneath_internal(dirfd, n, filepath.Join(dst, rel, n), uid); err != nil {
-				return err
+			if rerr != nil || len(chunk) == 0 {
+				return nil // io.EOF, or a directory that stopped reading: what was read is kept
 			}
 		}
-		return nil
 	}
 	var errs []error
 	for _, name := range names {
-		if !filepath.IsLocal(name) {
+		if !filepath.IsLocal(name) || strings.Contains(name, "/") {
 			continue
 		}
-		if fd, err := openBeneath_internal(root, name, unix.O_RDONLY|unix.O_DIRECTORY); err == nil {
-			errs = append(errs, walk(fd, name))
-			_ = unix.Close(fd) // the worker's own descriptor
-		} else {
+		fd, err := openBeneath_internal(root, name, unix.O_RDONLY|unix.O_DIRECTORY)
+		if err != nil {
 			errs = append(errs, copyBeneath_internal(root, name, filepath.Join(dst, name), uid))
+			continue
 		}
+		errs = append(errs, walk(fd, name, ""))
+		_ = unix.Close(fd) // the worker's own descriptor
 	}
 	return errors.Join(errs...)
 }
@@ -114,23 +159,15 @@ func copyBeneath_internal(dirfd int, name, to string, uid int) error {
 		return nil
 	}
 	if st.Size > trialOutMaxFile {
-		return fmt.Errorf("the trial's output %s is %d bytes, over %d", name, st.Size, trialOutMaxFile)
+		return fmt.Errorf("%w: the trial's output %s is %d bytes, over %d", errTrialOutCap, name, st.Size, trialOutMaxFile)
 	}
 	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(st.Mode&0o755)|0o600)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, io.LimitReader(f, trialOutMaxFile))
-	return errors.Join(err, out.Close())
-}
-
-// readDirNames_internal is the names in the directory at dirfd.
-func readDirNames_internal(dirfd int) ([]string, error) {
-	fd, err := unix.Dup(dirfd)
-	if err != nil {
-		return nil, err
+	n, err := io.Copy(out, io.LimitReader(f, trialOutMaxFile+1))
+	if err == nil && n > trialOutMaxFile {
+		err = fmt.Errorf("%w: the trial's output %s grew past %d bytes", errTrialOutCap, name, trialOutMaxFile)
 	}
-	d := os.NewFile(uintptr(fd), "dir")
-	defer func() { _ = d.Close() }() // read only
-	return d.Readdirnames(-1)
+	return errors.Join(err, out.Close())
 }

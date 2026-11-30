@@ -62,7 +62,7 @@ type TrialUsers struct {
 	FreeBytes func(path string) (uint64, error)
 	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by
 	// openat2, Linux's); a unit test's own off Linux.
-	CopyOut func(out, dst string, uid int, names []string) error
+	CopyOut func(out, dst string, uid int, names []string, keep map[string][]string) error
 }
 
 // trialMinFreeBytes is the free space a trial's staging needs on the
@@ -195,9 +195,19 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	}
 	killErr := killOnly()
 	result := WallRunResult{ExitCode: res.ExitCode, Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr), Output: []byte(strings.TrimPrefix(res.Stdout+"\n"+res.Stderr, "\n")), Argv: argv, PID: res.PID, Elapsed: res.Duration, Truncated: res.Truncated}
-	if j.TrialOutDir != "" && killErr == nil {
-		if cerr := w.copyOut_internal(out, j.TrialOutDir, uid, j.TrialOutputs); cerr != nil {
+	// outputs not read whole are noted so (markTrialIncomplete_internal):
+	// the collect then commits nothing of them, never a missing file as a
+	// deletion
+	if j.TrialOutDir != "" {
+		cerr := fmt.Errorf("killing what %s left before its outputs are read (none read): %w", user, killErr)
+		if killErr == nil {
+			cerr = w.copyOut_internal(out, j.TrialOutDir, uid, j.TrialOutputs, j.TrialKeep)
+		}
+		if cerr != nil {
 			reportTo(nil, "taking the outputs of "+user, cerr)
+			if merr := markTrialIncomplete_internal(j.TrialOutDir, cerr); merr != nil {
+				return WallRunResult{}, fmt.Errorf("the outputs of %s are incomplete (%v) and that could not be noted: %w", user, cerr, merr)
+			}
 		}
 	} else if killErr != nil {
 		reportTo(nil, "killing what "+user+" left before its outputs are read (none read)", killErr)
@@ -220,11 +230,11 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 // copyOut_internal reads a trial user's outputs: openat2 beneath the
 // output directory on Linux (copyTrialOutTree_internal); a unit test's
 // copier when set.
-func (w *OSReserveWall) copyOut_internal(out, dst string, uid int, names []string) error {
+func (w *OSReserveWall) copyOut_internal(out, dst string, uid int, names []string, keep map[string][]string) error {
 	if w.TrialUsers.CopyOut != nil {
-		return w.TrialUsers.CopyOut(out, dst, uid, names)
+		return w.TrialUsers.CopyOut(out, dst, uid, names, keep)
 	}
-	return copyTrialOutTree_internal(out, dst, uid, names)
+	return copyTrialOutTree_internal(out, dst, uid, names, keep)
 }
 
 // trialEnvFile_internal is env as the trial wall's env file: each name

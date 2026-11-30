@@ -68,6 +68,9 @@ type TrialGit interface {
 type Collected struct {
 	Clone, Tree, Base, Merged, Name, Email, Msg string
 	Paths                                       []string
+	// InPathsOnly: the tree holds only what lies in Paths (a trial user's
+	// output copy), so nothing outside them is named
+	InPathsOnly bool
 }
 
 // Referee is a trial stream's referee as the take receipt carried it,
@@ -341,7 +344,7 @@ func (g *OSGitOps) CollectSnapshot(ctx context.Context, c Collected) (string, []
 	}
 	var outside []string
 	for _, e := range strings.Split(out, "\x00") {
-		if len(e) > 3 {
+		if len(e) > 3 && !c.InPathsOnly {
 			outside = append(outside, e[3:])
 		}
 	}
@@ -413,7 +416,15 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 	if rec.TrialOutDir != "" {
 		// a trial user's tree, copied out under the contract's checks
 		tree = filepath.Join(rec.TrialOutDir, "repo")
-		if fi, lerr := os.Lstat(tree); lerr != nil || !fi.IsDir() {
+		if n, ok := readTrialIncomplete_internal(rec.TrialOutDir); ok {
+			// outputs not read whole: nothing of them is committed. Over a
+			// cap is the attempt's own output; else the worker's reading
+			if n.Cap {
+				err = fmt.Errorf("%w: its output was over a cap and was not read whole, so nothing of it is collected: %s", ErrTrialTree, n.Why)
+			} else {
+				err = fmt.Errorf("the worker could not read the attempt's output whole, so nothing of it is collected: %s", n.Why)
+			}
+		} else if fi, lerr := os.Lstat(tree); lerr != nil || !fi.IsDir() {
 			err = fmt.Errorf("%w: the attempt left no tree in its output (it ended past its bound, or removed it): %v", ErrTrialTree, lerr)
 		}
 	} else {
@@ -425,7 +436,7 @@ func (r *Runner) collectTrial_internal(ctx context.Context, job Job, rec JobReco
 	}
 	msg := rec.Consumer + ": the attempt's work, collected by nova-worker\n\nThe attempt edited a plain tree with no git; the worker committed its changes inside the card's PATHS.\n"
 	c := Collected{Clone: r.clonePath_internal(rec.Consumer), Tree: tree, Base: cmp.Or(rec.PriorHead, rec.BaseSHA),
-		Name: job.CommitName, Email: job.CommitEmail, Msg: msg, Paths: job.Paths}
+		Name: job.CommitName, Email: job.CommitEmail, Msg: msg, Paths: job.Paths, InPathsOnly: rec.TrialOutDir != ""}
 	if rec.PreMerge != nil {
 		c.Merged = rec.PreMerge.Tip
 	}
@@ -525,9 +536,10 @@ func (e *TrialConfigError) Error() string { return e.Why }
 const trialBaseGateBound = 10 * time.Minute
 
 // trialBaseGates_internal runs j's stream gates at its pinned base, at
-// staging, before the harness, each verdict (red: true) kept per
-// repository, base and gate for the life of the worker; the candidate
-// cannot starve them. A gate that did not run there is an error, the
+// staging, before the harness (red: true), a green verdict kept per
+// repository, base and gate for the life of the worker (a red runs again
+// each attempt, as the ordinary path's base reds); the candidate cannot
+// starve them. A gate that did not run there is an error, the
 // bench's.
 func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string]bool, error) {
 	var gates []string
@@ -549,8 +561,8 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 		r.mu.Lock()
 		red, known := r.trialBase[key(g)]
 		r.mu.Unlock()
-		if known {
-			out[g] = red
+		if known && !red { // only green is kept: a red at the base runs again each attempt, as the ordinary path's
+			out[g] = false
 			continue
 		}
 		dir, err := r.trialDir_internal(j.Consumer, TrialGate)
@@ -573,9 +585,11 @@ func (r *Runner) trialBaseGates_internal(ctx context.Context, j Job) (map[string
 			return nil, fmt.Errorf("stream gate %s did not run at the base %s: %w", g, j.BaseSHA, err)
 		}
 		out[g] = res.ExitCode != 0
-		r.mu.Lock()
-		r.trialBase[key(g)] = out[g]
-		r.mu.Unlock()
+		if !out[g] {
+			r.mu.Lock()
+			r.trialBase[key(g)] = false
+			r.mu.Unlock()
+		}
 	}
 	return out, nil
 }
