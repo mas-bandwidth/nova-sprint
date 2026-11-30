@@ -540,7 +540,7 @@ func (m *mover) returned(e Event, id, result string, bounce bool) *Refusal {
 		m.head(m.p.ID, m.p.Head, c.Head)
 		return nil
 	}
-	if bounce && Refuted(c.Reason) {
+	if bounce && Refuted(c.Reason) && !m.s.Trial { // a trial attempt's fail is its score, never a hold (CARD-CONTRACT "Trial isolation")
 		// A fail that refutes the brief leaves the producer waiting held,
 		// "held: <the worker's evidence>", one bounce spent: the same brief
 		// dealt again is refuted again (Refuted). Layer 3 opens the held
@@ -551,7 +551,7 @@ func (m *mover) returned(e Event, id, result string, bounce bool) *Refusal {
 		m.head(m.p.ID, m.p.Head, c.Head)
 		return nil
 	}
-	if prev, again := RepeatedFail(m.p, m.cons, c); bounce && again {
+	if prev, again := RepeatedFail(m.p, m.cons, c); bounce && again && !m.s.Trial { // a trial's attempts are each scored, never held for repeating
 		// A fail with the class and first reason line of the card's
 		// previous bounce leaves the producer waiting held the same way,
 		// one bounce spent: the same brief dealt again fails the same way

@@ -37,11 +37,11 @@ func runRelease(e *Engine, ctx context.Context, in *input, snap store.Snapshot) 
 		return "", herr
 	}
 	opID := consumerOpID("release", snap.Epoch, id, gen)
-	// a trial attempt its row took is never dealt again free: only its own
-	// worker gives one back, before the attempt starts; the coordinator's
-	// release of it scores it a fail with the note (CARD-CONTRACT "Trial
-	// isolation")
-	plan, err := withdraw(snap, []store.Card{c}, reason, c.Holder != in.actor)
+	// a started trial attempt is never dealt again free: a release of it,
+	// its own worker's or the coordinator's, scores it a fail with the note;
+	// before the start it goes back with nothing spent (CARD-CONTRACT
+	// "Trial isolation")
+	plan, err := withdraw(snap, []store.Card{c}, reason, true)
 	if err != nil {
 		return "", err
 	}
@@ -93,7 +93,7 @@ func withdraw(snap store.Snapshot, cards []store.Card, reason string, scoreTrial
 		}
 		ev := card.Withdraw{Reason: ReleasedPrefix + reason, Head: head, Stream: card.StreamFromStore(snap.Streams[p.Stream])}
 		if scoreTrials && trialTaken(snap, c) {
-			ev = card.Withdraw{Reason: reason, Stream: ev.Stream, Scored: true}
+			ev = card.Withdraw{Reason: card.ScoredNote(reason), Stream: ev.Stream, Scored: true}
 		}
 		plan, why := card.MoveConsumer(card.FromStore(c), card.FromStore(p), consumersOf(snap, p.ID), card.RowFromStore(snap.Rows[c.Holder], 0, nil), ev)
 		if why != nil {
@@ -108,12 +108,12 @@ func withdraw(snap store.Snapshot, cards []store.Card, reason string, scoreTrial
 	return plan, nil
 }
 
-// trialTaken: c is a trial stream's work consumer its row took (its take
-// acknowledged): its attempt may have started, so it is never dealt again
-// free.
+// trialTaken: c is a trial stream's work consumer whose attempt started
+// (its worker wrote the trial-start cursor, nova-sprint trial start), so
+// it is never dealt again free.
 func trialTaken(snap store.Snapshot, c store.Card) bool {
-	_, acked := snap.Cursors[steps.AckCursor(snap.Epoch, c.ID)]
-	return c.Kind == "work" && acked && c.Model != "" && snap.Streams[snap.Cards[c.Of].Stream].Isolation == store.StreamTrial
+	_, started := snap.Cursors[steps.TrialStartCursor(snap.Epoch, c.ID)]
+	return c.Kind == "work" && started && snap.Streams[snap.Cards[c.Of].Stream].Isolation == store.StreamTrial
 }
 
 func live(c store.Card) bool {

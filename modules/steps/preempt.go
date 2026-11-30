@@ -101,7 +101,7 @@ func (t *tick) victim(row, b string) string {
 	best := ""
 	for _, id := range t.v.Live(row) {
 		c := t.v.Cards[id]
-		if c.State != "working" || c.Of == b || !t.unclaimed(id) || !t.free(c.Of) {
+		if c.State != "working" || c.Of == b || !t.unclaimed(id) || !t.free(c.Of) || t.v.TrialStarted(id) { // a started trial attempt is never preempted
 			continue
 		}
 		if best == "" || t.v.TakenAt[id].After(t.v.TakenAt[best]) || (t.v.TakenAt[id].Equal(t.v.TakenAt[best]) && id > best) {

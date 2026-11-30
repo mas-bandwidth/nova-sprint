@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -19,23 +21,41 @@ import (
 // anything again).
 const TrialInvalidPrefix = "trial-invalid:"
 
-// trialInvalidation is one invalidation: the attempts of Stream scored in
-// [Since, Until] are excluded from scoring, for Reason. Version, Actor and
-// At are the store's record of it (who, when).
+// trialInvalidation is one invalidation: the attempts of Stream that
+// started in [Since, Until] (by their trial-start cursor's time, never when
+// their score was recorded, which an attempt can move), and the attempts
+// named in Consumers, are excluded from scoring, for Reason. Version, Actor
+// and At are the store's record of it (who, when).
 type trialInvalidation struct {
-	Stream string    `json:"stream"`
-	Since  time.Time `json:"since"`
-	Until  time.Time `json:"until"`
-	Reason string    `json:"reason"`
+	Stream    string    `json:"stream"`
+	Since     time.Time `json:"since,omitzero"`
+	Until     time.Time `json:"until,omitzero"`
+	Consumers []string  `json:"consumers,omitempty"`
+	Reason    string    `json:"reason"`
 	// the store's: not in the body
 	Version int       `json:"-"`
 	Actor   string    `json:"-"`
 	At      time.Time `json:"-"`
 }
 
-// covers: at lies in the invalidation's window.
-func (v trialInvalidation) covers(at time.Time) bool {
-	return !at.Before(v.Since) && !at.After(v.Until)
+// covers: the invalidation names attempt a, or a started in its window.
+func (v trialInvalidation) covers(a trialAttempt) bool {
+	if slices.Contains(v.Consumers, a.Consumer) {
+		return true
+	}
+	return !v.Since.IsZero() && !a.Started.IsZero() && !a.Started.Before(v.Since) && !a.Started.After(v.Until)
+}
+
+// window is the invalidation's words: its window and the attempts it names.
+func (v trialInvalidation) window() string {
+	var parts []string
+	if !v.Since.IsZero() {
+		parts = append(parts, "started "+v.Since.Format(time.RFC3339)+" to "+v.Until.Format(time.RFC3339))
+	}
+	if len(v.Consumers) > 0 {
+		parts = append(parts, "attempts "+strings.Join(v.Consumers, ","))
+	}
+	return strings.Join(parts, " and ")
 }
 
 // trialInvalidations is stream's invalidations, oldest first.
@@ -75,8 +95,8 @@ func parseWhen(verb, flag, s string) (time.Time, error) {
 // coordinator's verb alone).
 func runTrialInvalidate(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	stream, reason := in.str("stream"), strings.TrimSpace(in.str("reason"))
-	if stream == "" || reason == "" || !in.has("since") {
-		return "", misuse(in.verb, "trial invalidate takes --stream <s> --since <time> [--until <time>] --reason <why>")
+	if stream == "" || reason == "" || (!in.has("since") && !in.has("consumers")) {
+		return "", misuse(in.verb, "trial invalidate takes --stream <s> (--since <time> [--until <time>] | --consumers <id,...>) --reason <why>")
 	}
 	s, ok := snap.Streams[stream]
 	if !ok {
@@ -85,24 +105,37 @@ func runTrialInvalidate(e *Engine, ctx context.Context, in *input, snap store.Sn
 	if s.Isolation != store.StreamTrial {
 		return "", refuse("stream "+stream+" is no trial stream; only a trial's results are scored", "nova-sprint stream set "+stream+" --isolation trial")
 	}
-	since, err := parseWhen(in.verb, "since", in.str("since"))
-	if err != nil {
-		return "", err
-	}
-	until := e.Now().UTC()
-	if in.has("until") {
-		if until, err = parseWhen(in.verb, "until", in.str("until")); err != nil {
+	inv := trialInvalidation{Stream: stream, Reason: reason}
+	if in.has("since") {
+		since, err := parseWhen(in.verb, "since", in.str("since"))
+		if err != nil {
 			return "", err
 		}
+		until := e.Now().UTC()
+		if in.has("until") {
+			if until, err = parseWhen(in.verb, "until", in.str("until")); err != nil {
+				return "", err
+			}
+		}
+		if !since.Before(until) {
+			return "", refuse(fmt.Sprintf("the window %s to %s is empty", since.Format(time.RFC3339), until.Format(time.RFC3339)), "give --since before --until")
+		}
+		inv.Since, inv.Until = since, until
 	}
-	if !since.Before(until) {
-		return "", refuse(fmt.Sprintf("the window %s to %s is empty", since.Format(time.RFC3339), until.Format(time.RFC3339)), "give --since before --until")
+	if in.has("consumers") {
+		for _, id := range strings.Split(in.str("consumers"), ",") {
+			id = strings.TrimSpace(id)
+			if c, ok := snap.Cards[id]; !ok || c.Kind != "work" || c.Stream != stream {
+				return "", refuse(id+" is no work consumer of stream "+stream, "nova-sprint trial show --stream "+stream)
+			}
+			inv.Consumers = append(inv.Consumers, id)
+		}
 	}
-	body, err := json.Marshal(trialInvalidation{Stream: stream, Since: since, Until: until, Reason: reason})
+	body, err := json.Marshal(inv)
 	if err != nil {
 		return "", err
 	}
-	window := since.Format(time.RFC3339) + " to " + until.Format(time.RFC3339)
+	window := inv.window()
 	if in.has("dry-run") {
 		return done("nova-sprint trial invalidate --stream "+stream+" ... (without --dry-run)", "TRIAL INVALIDATE "+stream+" "+window+" (dry run)"), nil
 	}
@@ -125,6 +158,7 @@ func runTrialInvalidate(e *Engine, ctx context.Context, in *input, snap store.Sn
 type trialAttempt struct {
 	Consumer string    `json:"consumer"`
 	Result   string    `json:"result"`
+	Started  time.Time `json:"started"` // its trial-start cursor's op time (zero: none written)
 	At       time.Time `json:"at"`
 	Reason   string    `json:"reason,omitempty"`
 	Excluded int       `json:"excluded_by,omitempty"`
@@ -132,9 +166,15 @@ type trialAttempt struct {
 
 // trialAttempts is stream's scored attempts in snap's epoch, oldest first:
 // each work consumer whose result an accepted event first set, at that
-// event's time.
+// event's time, with when its trial-start cursor was written.
 func (e *Engine) trialAttempts(ctx context.Context, snap store.Snapshot, stream string) ([]trialAttempt, error) {
 	var out []trialAttempt
+	byCursor, started := map[string]string{}, map[string]time.Time{}
+	for id, c := range snap.Cards {
+		if c.Kind == "work" && c.Stream == stream {
+			byCursor[steps.TrialStartCursor(snap.Epoch, id)] = id
+		}
+	}
 	for cursor := int64(0); cursor < snap.Seq; {
 		batch, err := e.Store.Events(ctx, cursor, store.MaxEvents)
 		if err != nil {
@@ -148,6 +188,11 @@ func (e *Engine) trialAttempts(ctx context.Context, snap store.Snapshot, stream 
 			if ev.Seq > snap.Seq || !ev.Accepted || ev.After == nil || ev.Epoch != snap.Epoch {
 				continue
 			}
+			for name := range ev.After.Cursors {
+				if id, ok := byCursor[name]; ok && started[id].IsZero() {
+					started[id] = ev.At
+				}
+			}
 			for id, c := range ev.After.Cards {
 				if c.Kind != "work" || (c.Result != "ok" && c.Result != "fail") || c.Stream != stream { // a fault is before the start: never scored
 					continue
@@ -160,6 +205,9 @@ func (e *Engine) trialAttempts(ctx context.Context, snap store.Snapshot, stream 
 				out = append(out, trialAttempt{Consumer: id, Result: c.Result, At: ev.At, Reason: firstLine(c.Reason)})
 			}
 		}
+	}
+	for i := range out {
+		out[i].Started = started[out[i].Consumer]
 	}
 	slices.SortStableFunc(out, func(a, b trialAttempt) int { return a.At.Compare(b.At) })
 	return out, nil
@@ -191,17 +239,20 @@ func runTrialShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	var lines []string
 	for _, v := range invs {
-		lines = append(lines, fmt.Sprintf("INVALIDATION v%d %s to %s by %s at %s: %s", v.Version, v.Since.Format(time.RFC3339), v.Until.Format(time.RFC3339), v.Actor, v.At.UTC().Format(time.RFC3339), v.Reason))
+		lines = append(lines, fmt.Sprintf("INVALIDATION v%d %s by %s at %s: %s", v.Version, v.window(), v.Actor, v.At.UTC().Format(time.RFC3339), v.Reason))
 	}
 	ok, fail, excluded := 0, 0, 0
 	for i, a := range atts {
 		for _, v := range invs {
-			if v.covers(a.At) {
+			if v.covers(a) {
 				atts[i].Excluded = v.Version
 				break
 			}
 		}
 		line := fmt.Sprintf("ATTEMPT %s %s at %s", a.Consumer, a.Result, a.At.UTC().Format(time.RFC3339))
+		if !a.Started.IsZero() {
+			line += " (started " + a.Started.UTC().Format(time.RFC3339) + ")"
+		}
 		switch {
 		case atts[i].Excluded != 0:
 			excluded++
@@ -218,4 +269,45 @@ func runTrialShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	lines = append(lines, fmt.Sprintf("TRIAL %s: %d scored (%d ok, %d fail), %d excluded by %d invalidations", stream, ok+fail, ok, fail, excluded, len(invs)))
 	return done(waitNext, lines...), nil
+}
+
+// runTrialStart is `trial start`: a bench worker marks its trial work
+// consumer's attempt started, just before it launches the harness, the
+// pre-start checks passed (steps.TrialStartCursor; the start's time is
+// its op's, in the event log). From then a withdraw scores the attempt a fail; before it the
+// card goes back with nothing spent; and an invalidation's window covers
+// the attempt by this time. Written once: a second call says so.
+func runTrialStart(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
+	id, gen, f := cardRef("trial start", in.arg(0))
+	if f != nil {
+		return "", f
+	}
+	c, ok := snap.Cards[id]
+	switch {
+	case !ok || c.Gen != gen || c.State != card.Working:
+		return "", refuse(id+" is not working at generation "+fmt.Sprint(gen), "nova-sprint show "+id)
+	case c.Holder != in.actor:
+		return "", refuse(id+" is held by "+c.Holder+", not "+in.actor, "only its holder starts its attempt")
+	case c.Kind != "work" || snap.Streams[c.Stream].Isolation != store.StreamTrial:
+		return "", refuse(id+" is no trial stream's work consumer", "nova-sprint show "+id)
+	}
+	if _, acked := snap.Cursors[steps.AckCursor(snap.Epoch, id)]; !acked {
+		return "", refuse(id+" is not taken", "nova-sprint take "+fmtCard(id, gen)+" --isolation trial")
+	}
+	name := steps.TrialStartCursor(snap.Epoch, id)
+	if at, started := snap.Cursors[name]; started {
+		return done(waitNext, fmt.Sprintf("TRIAL STARTED %s already (seq %d)", id, at)), nil
+	}
+	now := e.Now().UTC()
+	op := store.Op{ID: consumerOpID("trial-start", snap.Epoch, id, gen), Epoch: snap.Epoch, Actor: in.actor, Kind: "trial-start", At: now,
+		Expect: []store.Expect{store.CardGen{Card: id, Gen: gen}},
+		Writes: []store.Write{store.SetCursor{Name: name, Seq: max(snap.Seq, 1)}}}
+	r, err := applyOnce(ctx, e.Store, op, e.Store.Apply)
+	if err != nil {
+		return "", err
+	}
+	if !r.Accepted {
+		return "", refuse(r.Reason, "nova-sprint show "+id)
+	}
+	return done(waitNext, fmt.Sprintf("TRIAL STARTED %s at %s applied at seq %d", id, now.Format(time.RFC3339), r.Seq)), nil
 }

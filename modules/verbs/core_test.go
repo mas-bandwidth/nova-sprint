@@ -19,7 +19,7 @@ import (
 func TestTheVerbsAreExactlyTheList(t *testing.T) {
 	t.Parallel()
 	want := []string{"next", "check", "up", "hook", "wake", "unhook", "help", "version",
-		"take", "finish", "read", "report", "release", "beat", "show", "queue",
+		"take", "finish", "read", "report", "release", "trial start", "beat", "show", "queue",
 		"stream add", "stream set", "stream remove", "add", "judge", "land", "hold", "unhold", "retire", "friend set", "priority", "drop", "relink", "replace",
 		"trial invalidate", "trial show", "policy set", "policy activate", "policy show", "policy check",
 		"run", "worker", "dash", "stop", "start", "stats reset", "identity", "backup", "restore", "clear"}
@@ -38,7 +38,7 @@ func TestRoleMatrix(t *testing.T) {
 	coordinator := map[string]bool{"stream add": true, "stream set": true, "stream remove": true, "add": true, "judge": true, "land": true, "hold": true, "unhold": true, "retire": true, "friend set": true,
 		"priority": true, "drop": true, "relink": true, "replace": true, "trial invalidate": true, "policy set": true, "policy activate": true,
 		"stop": true, "start": true, "stats reset": true, "identity": true, "backup": true, "clear": true}
-	worker := map[string]bool{"beat": true, "take": true, "finish": true, "read": true, "report": true, "release": true,
+	worker := map[string]bool{"trial start": true, "beat": true, "take": true, "finish": true, "read": true, "report": true, "release": true,
 		"policy show": true, "policy check": true, "trial show": true}
 	for _, v := range table {
 		want := roleCold

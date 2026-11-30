@@ -26,6 +26,20 @@ import (
 // never read for its seq. The epoch is in the name because a new epoch
 // reuses consumer ids and the store keeps cursors across epochs. A name
 // longer than the store's MaxName is hashed, as a push cursor's is.
+// TrialStartCursor is the store cursor a bench worker writes (nova-sprint
+// trial start) just before it launches trial work consumer c's harness, the
+// pre-start checks passed: the store-visible start of its attempt (its
+// op's time is the start's, in the event log). A withdraw of c once it is written
+// scores the attempt a fail; before it, gives the card back with nothing
+// spent (CARD-CONTRACT "Trial isolation").
+func TrialStartCursor(epoch int, c string) string {
+	if n := fmt.Sprintf("trial-start:%d:%s", epoch, c); len(n) <= store.MaxName {
+		return n
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "trial-start:%d:%s", epoch, c))
+	return fmt.Sprintf("trial-start-hash:%x", sum[:16])
+}
+
 func AckCursor(epoch int, c string) string {
 	if n := fmt.Sprintf("took:%d:%s", epoch, c); len(n) <= store.MaxName {
 		return n

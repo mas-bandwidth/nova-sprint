@@ -421,3 +421,17 @@ var Levels = []string{"low", "normal", "high", "critical", "blocker"}
 // row gone): scored a fail, counted as an attempt, never dealt again; only
 // the coordinator's nova-sprint trial invalidate excludes it from scoring.
 const TrialWithdrawnPrefix = "trial attempt withdrawn, scored a fail:"
+
+// ScoredNote is a withdraw's reason as a scored trial attempt's note: the
+// release words ("released: ", "dealt again, branch and head kept") cut, as
+// the attempt is neither released nor dealt again.
+func ScoredNote(reason string) string {
+	r := strings.TrimPrefix(reason, ReleasedPrefix)
+	if rest, ok := strings.CutPrefix(r, strings.TrimPrefix(ReturnedPrefix, ReleasedPrefix)); ok {
+		r = "its row " + rest
+	}
+	for _, tail := range []string{"; dealt again, branch and head kept", "; dealt again, in hand"} {
+		r = strings.TrimSuffix(r, tail)
+	}
+	return strings.TrimSpace(r)
+}

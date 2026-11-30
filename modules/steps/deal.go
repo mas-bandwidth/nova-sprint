@@ -352,6 +352,9 @@ func (t *tick) desired(c store.Card, kind string) int {
 		return tierIndex(c.Tier)
 	}
 	want := tierIndex(c.Tier)
+	if t.v.Streams[c.Stream].Isolation == store.StreamTrial {
+		return min(want, top) // a trial measures its card's tier and model: never escalated (CARD-CONTRACT "Trial isolation")
+	}
 	switch {
 	case c.Bounces >= t.lim.FrontierAfter:
 		want = top

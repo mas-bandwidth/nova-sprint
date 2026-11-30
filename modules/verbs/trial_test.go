@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
 	"github.com/mas-bandwidth/nova-sprint/modules/steps"
@@ -209,14 +210,15 @@ func TestTrialInvalidate(t *testing.T) {
 	trialStream(&s)
 	w := worldFrom(t, s)
 	w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+	w.ok(t, "alice", "trial", "start", "p1.w1@1")
 	want(t, w.do("alice", "report", "p1.w1@1", "--result", "fail", "--reason", "tests red"), 0, "")
-	want(t, w.do("alice", "trial", "show", "--stream", "s"), 0, "ATTEMPT p1.w1 fail at", "TRIAL s: 1 scored (0 ok, 1 fail), 0 excluded by 0 invalidations")
+	want(t, w.do("alice", "trial", "show", "--stream", "s"), 0, "ATTEMPT p1.w1 fail at", "(started ", "TRIAL s: 1 scored (0 ok, 1 fail), 0 excluded by 0 invalidations")
 	before := w.snap(t).Cards
 	want(t, w.do("alice", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--reason", "the provider was down"), 1, "coordinator")
 	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--until", "2000-01-02", "--reason", "a window before"), 0, "TRIAL INVALIDATED s", "by carol")
 	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--until", "2999-01-01", "--reason", "the provider was down all day"), 0, "TRIAL INVALIDATED s", "nothing is dealt again")
 	out := w.ok(t, "alice", "trial", "show", "--stream", "s")
-	for _, line := range []string{"INVALIDATION v", "by carol at", ": the provider was down all day", "ATTEMPT p1.w1 fail at", "EXCLUDED (invalidation v", "TRIAL s: 0 scored (0 ok, 0 fail), 1 excluded by 2 invalidations"} {
+	for _, line := range []string{"INVALIDATION v", "started 2000-01-01T00:00:00Z to 2999-01-01T00:00:00Z by carol at", ": the provider was down all day", "ATTEMPT p1.w1 fail at", "EXCLUDED (invalidation v", "TRIAL s: 0 scored (0 ok, 0 fail), 1 excluded by 2 invalidations"} {
 		if !strings.Contains(out, line) {
 			t.Fatalf("trial show %s: want %q", out, line)
 		}
@@ -227,26 +229,34 @@ func TestTrialInvalidate(t *testing.T) {
 			t.Fatalf("the invalidation moved %s: %+v, was %+v", id, after[id], c)
 		}
 	}
+	// by name: --consumers excludes exactly the attempts it names
+	w2 := worldFrom(t, s)
+	w2.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+	w2.ok(t, "alice", "trial", "start", "p1.w1@1")
+	want(t, w2.do("alice", "report", "p1.w1@1", "--result", "fail", "--reason", "tests red"), 0, "")
+	want(t, w2.do("carol", "trial", "invalidate", "--stream", "s", "--consumers", "p9.w1", "--reason", "r"), 1, "is no work consumer of stream s")
+	want(t, w2.do("carol", "trial", "invalidate", "--stream", "s", "--consumers", "p1.w1", "--reason", "its bench lost power"), 0, "attempts p1.w1")
+	want(t, w2.do("alice", "trial", "show", "--stream", "s"), 0, "EXCLUDED (invalidation v", "1 excluded by 1 invalidations")
 	plain := newWorld(t)
 	want(t, plain.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2000-01-01", "--reason", "r"), 1, "no trial stream")
 	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "2999-01-01", "--until", "2000-01-01", "--reason", "r"), 1, "is empty")
 	want(t, w.do("carol", "trial", "invalidate", "--stream", "s", "--since", "yesterday", "--reason", "r"), 2, "RFC 3339")
 }
 
-// A taken trial attempt is never dealt again free: the coordinator's
-// release of it scores it a fail with the note, one bounce spent, the
-// producer back for its next attempt; its worker's own unhook keeps it in
-// hand for the worker to score. Reversed: the worker's own release (before
-// its attempt starts) gives it back as ever, and an ordinary card released
-// by the coordinator is released.
-func TestTrialReleaseScoresATakenAttempt(t *testing.T) {
+// A started trial attempt (its trial-start cursor written) is never dealt
+// again free: a release of it, the coordinator's or its own worker's, scores
+// it a fail with the note, one bounce spent, the producer back for its next
+// attempt; its worker's own unhook keeps it in hand for the worker to
+// score. Reversed: before the start a release gives it back with nothing
+// spent and an unhook returns it; an ordinary card is released.
+func TestTrialReleaseScoresAStartedAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		trial  bool
-		by     string
-		scored bool
-	}{{"coordinator", true, "carol", true}, {"own worker", true, "alice", false}, {"ordinary", false, "carol", false}} {
+		name         string
+		trial, start bool
+		by           string
+		scored       bool
+	}{{"coordinator, started", true, true, "carol", true}, {"own worker, started", true, true, "alice", true}, {"own worker, not started", true, false, "alice", false}, {"ordinary", false, false, "carol", false}} {
 		s := sprint()
 		if tc.trial {
 			trialStream(&s)
@@ -257,21 +267,41 @@ func TestTrialReleaseScoresATakenAttempt(t *testing.T) {
 			args = append(args, "--isolation", "trial")
 		}
 		w.ok(t, "alice", args...)
+		if tc.start {
+			want(t, w.do("alice", "trial", "start", "p1.w1@1"), 0, "TRIAL STARTED p1.w1 at")
+			want(t, w.do("alice", "trial", "start", "p1.w1@1"), 0, "TRIAL STARTED p1.w1 already")
+		}
 		want(t, w.do(tc.by, "release", "p1.w1@1", "--reason", "the bench is going away"), 0, "")
 		c, p := w.snap(t).Cards["p1.w1"], w.snap(t).Cards["p1"]
-		scored := c.Result == "fail" && strings.HasPrefix(c.Reason, card.TrialWithdrawnPrefix) && p.Bounces == s.Cards["p1"].Bounces+1
+		scored := c.Result == "fail" && c.Reason == card.TrialWithdrawnPrefix+" the bench is going away" && p.Bounces == s.Cards["p1"].Bounces+1
 		if scored != tc.scored {
 			t.Errorf("%s: consumer %s %q %q, producer bounces %d: want scored %v", tc.name, c.State, c.Result, c.Reason, p.Bounces, tc.scored)
 		}
 	}
+	for _, start := range []bool{true, false} {
+		s := sprint()
+		trialStream(&s)
+		w := worldFrom(t, s)
+		w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
+		if start {
+			w.ok(t, "alice", "trial", "start", "p1.w1@1")
+		}
+		out := w.ok(t, "alice", "unhook")
+		c := w.snap(t).Cards["p1.w1"]
+		if kept := c.State == "working" && c.Holder == "alice" && strings.Contains(out, "trial attempts kept for their worker to score"); kept != start {
+			t.Fatalf("started %v: the unhook %q left %+v, want kept %v", start, out, c, start)
+		}
+	}
+	// only its holder starts a trial attempt, only a trial's, only when taken
 	s := sprint()
 	trialStream(&s)
 	w := worldFrom(t, s)
+	want(t, w.do("alice", "trial", "start", "p1.w1@1"), 1, "is not taken")
 	w.ok(t, "alice", "take", "p1.w1@1", "--isolation", "trial")
-	want(t, w.do("alice", "unhook"), 0, "trial attempts kept for their worker to score")
-	if c := w.snap(t).Cards["p1.w1"]; c.State != "working" || c.Holder != "alice" {
-		t.Fatalf("the unhook gave the trial attempt back: %+v", c)
-	}
+	want(t, w.do("bob", "trial", "start", "p1.w1@1"), 1, "held by alice")
+	plain := newWorld(t)
+	plain.ok(t, "alice", "take", "p1.w1@1")
+	want(t, plain.do("alice", "trial", "start", "p1.w1@1"), 1, "no trial stream's work consumer")
 }
 
 // A trial stream lands nothing, so --land base (a stream that lands on its
@@ -286,4 +316,30 @@ func TestTrialRefusesLandBase(t *testing.T) {
 	want(t, w.do("carol", "stream", "set", "s", "--isolation", "none"), 0, "applied at seq")
 	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "applied at seq")
 	want(t, w.do("carol", "stream", "set", "s", "--isolation", "trial"), 2, "a trial stream lands nothing")
+}
+
+// An invalidation's window covers an attempt by when it started, never by
+// when its score was recorded (which the attempt can move): an attempt that
+// started before the window and was scored in it is not covered, one that
+// started in it and was scored after is; one never started (no cursor) is
+// covered only by name.
+func TestTrialInvalidationKeysOnStart(t *testing.T) {
+	t.Parallel()
+	at := func(h int) time.Time { return time.Date(2026, 11, 30, h, 0, 0, 0, time.UTC) }
+	v := trialInvalidation{Since: at(10), Until: at(12)}
+	for name, c := range map[string]struct {
+		a    trialAttempt
+		want bool
+	}{
+		"started before, scored in": {trialAttempt{Consumer: "a", Started: at(9), At: at(11)}, false},
+		"started in, scored after":  {trialAttempt{Consumer: "b", Started: at(11), At: at(14)}, true},
+		"no start":                  {trialAttempt{Consumer: "c", At: at(11)}, false},
+	} {
+		if got := v.covers(c.a); got != c.want {
+			t.Errorf("%s: covered %v, want %v", name, got, c.want)
+		}
+	}
+	if !(trialInvalidation{Consumers: []string{"c"}}).covers(trialAttempt{Consumer: "c"}) {
+		t.Error("named: not covered")
+	}
 }

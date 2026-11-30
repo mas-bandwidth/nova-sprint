@@ -112,6 +112,13 @@ func (v *View) Acked(c string) bool {
 	return ok
 }
 
+// TrialStarted: trial work consumer c's worker wrote its trial-start
+// cursor (TrialStartCursor) in this epoch: its attempt started.
+func (v *View) TrialStarted(c string) bool {
+	_, ok := v.acks[TrialStartCursor(v.Epoch, c)]
+	return ok && v.Cards[c].Kind == "work" && v.Streams[v.Cards[c].Stream].Isolation == store.StreamTrial
+}
+
 // Fold advances the view by events, in seq order: an accepted event lays its
 // after-images over the records and the indexes follow; a clear starts the
 // new epoch empty. A refused event moves only Seq.

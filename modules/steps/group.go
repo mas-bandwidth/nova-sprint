@@ -256,11 +256,12 @@ func (t *tick) withdraw(c, reason string) move {
 	if cc.Kind == "work" && cc.State == "working" && cc.Head != "" {
 		head = cc.Head
 	}
-	// a trial's work consumer whose row took it: its attempt started, so
-	// the withdraw scores it a fail with its note, never deals it again free
-	scored := cc.Kind == "work" && t.v.Streams[cc.Stream].Isolation == store.StreamTrial && t.v.Acked(c)
+	// a trial's work consumer whose attempt started (its trial-start
+	// cursor): the withdraw scores it a fail with its note, never deals it
+	// again free; before the start it goes back with nothing spent
+	scored := t.v.TrialStarted(c)
 	if scored {
-		head = ""
+		head, reason = "", card.ScoredNote(reason)
 	}
 	return t.consumerMove(c, card.Withdraw{Reason: reason, Head: head, Stream: t.streamOf(cc.Stream), Scored: scored})
 }
