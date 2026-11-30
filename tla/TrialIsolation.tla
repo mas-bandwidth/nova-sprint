@@ -52,7 +52,9 @@ EXTENDS Integers
 
 CONSTANTS MaxAttempts,
           SamePath,     \* TRUE: every attempt's tree at one path (the old layout)
-          SharedShm,    \* TRUE: one /dev/shm for every wall (nova-sandbox's default)
+          SharedShm,    \* TRUE: one /dev/shm for every wall (nova-sandbox's default); FALSE:
+                        \* shm=none (minimal mode closes /dev/shm, seccomp refuses SysV IPC
+                        \* and mqueue), so no shared storage links two walls
           FaultOnBroke  \* TRUE: a tree the attempt broke reported a fault (a free retry)
 
 \* What each directory holds: the referee directory and the driver's staged

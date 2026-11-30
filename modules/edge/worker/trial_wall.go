@@ -395,10 +395,10 @@ func trialToolEnv_internal(env []string, jobDir, worktree string, reads []string
 }
 
 // ErrNoMinimalRoots refuses a trial wall on a bench whose nova-sandbox
-// cannot say its minimal roots with a private /dev/shm: with its default
-// roots every wall reads Linux's /opt (the SDK, serialize in it), and a
-// shared /dev/shm carries bytes between walls.
-var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not report `roots --system-roots minimal` with shm=private, so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it) or share /dev/shm: install the nova-sandbox with --system-roots minimal and a private /dev/shm")
+// cannot say its minimal roots with /dev/shm closed: with its default roots
+// every wall reads Linux's /opt (the SDK, serialize in it), and the host's
+// /dev/shm carries bytes between walls.
+var ErrNoMinimalRoots = errors.New("trial refused: this bench's nova-sandbox does not report `roots --system-roots minimal` with shm=none (or shm=private), so a trial wall would read every system root (Linux's /opt holds the SDK, serialize in it) or share the host's /dev/shm: install the nova-sandbox with --system-roots minimal")
 
 // sandboxProbeRetry is how long a failed probe of nova-sandbox stands
 // before the next trial wall asks again.
@@ -406,8 +406,11 @@ const sandboxProbeRetry = 10 * time.Minute
 
 // trialSandbox_internal is the bench's nova-sandbox minimal system roots,
 // asked (`nova-sandbox roots --system-roots minimal`: one absolute root a
-// line, and the line shm=private, a per-wall /dev/shm) and kept; a failed
-// answer is ErrNoMinimalRoots, kept sandboxProbeRetry, then asked again.
+// line, then a shm=<value> line) and kept. The value must be none (Linux:
+// /dev/shm closed, SysV IPC and mqueue refused by seccomp) or private (a
+// per-wall /dev/shm); host, another, or no line refuses: the host's
+// /dev/shm would carry bytes between walls. A failed answer is
+// ErrNoMinimalRoots, kept sandboxProbeRetry, then asked again.
 func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, error) {
 	w.probeMu.Lock()
 	defer w.probeMu.Unlock()
@@ -421,18 +424,18 @@ func (w *OSReserveWall) trialSandbox_internal(ctx context.Context) ([]string, er
 	bin := resolveToolBin_internal(cmp.Or(w.Config.SandboxBin, "nova-sandbox"))
 	res, err := cmp.Or[edge.Exec](w.Exec, edge.NewOSExec()).Run(ctx, edge.Cmd{Argv: []string{bin, "roots", "--system-roots", "minimal"}, Env: []string{"PATH=" + os.Getenv("PATH")}, CleanEnv: true, Timeout: 30 * time.Second})
 	var roots []string
-	shm := false
+	shm := ""
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		switch line = strings.TrimSpace(line); {
-		case line == "shm=private":
-			shm = true
+		case strings.HasPrefix(line, "shm="):
+			shm = strings.TrimPrefix(line, "shm=")
 		case filepath.IsAbs(line):
 			roots = append(roots, filepath.Clean(line))
 		}
 	}
 	w.minimalRoots, w.minimalErr = roots, nil
-	if err != nil || res.ExitCode != 0 || !shm || len(roots) == 0 {
-		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d, shm=private %t, %d roots, %v)", ErrNoMinimalRoots, bin, res.ExitCode, shm, len(roots), err)
+	if err != nil || res.ExitCode != 0 || (shm != "none" && shm != "private") || len(roots) == 0 {
+		w.minimalRoots, w.minimalErr = nil, fmt.Errorf("%w (%s roots --system-roots minimal: exit %d, shm=%q, %d roots, %v)", ErrNoMinimalRoots, bin, res.ExitCode, shm, len(roots), err)
 	}
 	if ctx.Err() == nil { // a stop mid-probe is no answer
 		w.probedAt = now

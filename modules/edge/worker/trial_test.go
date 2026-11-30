@@ -568,8 +568,9 @@ func TestTrialRefusesWhatSystemRootsExpose(t *testing.T) {
 }
 
 // Every trial wall passes --system-roots minimal; an ordinary one does not.
-// A bench whose nova-sandbox cannot report its minimal roots, or reports no
-// private /dev/shm, has every trial wall refused before anything runs (the
+// A bench whose nova-sandbox cannot report its minimal roots, or reports
+// shm=host or no shm line (only none, Linux's closed /dev/shm, or private
+// pass), has every trial wall refused before anything runs (the
 // answer kept, asked again after sandboxProbeRetry), while an ordinary wall
 // runs.
 func TestTrialWallMinimalSystemRoots(t *testing.T) {
@@ -582,7 +583,7 @@ func TestTrialWallMinimalSystemRoots(t *testing.T) {
 	if flags := strings.Join(sandboxFlags_internal(WallConfig{}, j, nil), " "); strings.Contains(flags, "--system-roots") {
 		t.Fatalf("reversed: an ordinary wall's flags %q", flags)
 	}
-	for _, kase := range []*trialExec_internal{{oldSandbox: true}, {sharedShm: true}} {
+	for _, kase := range []*trialExec_internal{{oldSandbox: true}, {sharedShm: true}, {noShmLine: true}} {
 		dir := t.TempDir()
 		clock := time.Unix(1000, 0)
 		w := &OSReserveWall{Exec: kase, Env: noPathEnv_internal, ProbeNow: func() time.Time { return clock }, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}}
@@ -595,7 +596,7 @@ func TestTrialWallMinimalSystemRoots(t *testing.T) {
 			t.Fatalf("%d wall commands ran and it was probed %d times, want none and once", len(kase.cmds), kase.probes)
 		}
 		clock = clock.Add(sandboxProbeRetry + time.Second)
-		kase.oldSandbox, kase.sharedShm = false, false
+		kase.oldSandbox, kase.sharedShm, kase.noShmLine = false, false, false
 		if _, err := w.RunWalled(context.Background(), Job{Consumer: "c1", JobDir: dir, WorktreeDir: dir}, []string{"go", "build"}, nil, nil, time.Minute, 0); err != nil || kase.probes != 2 || len(kase.cmds) != 1 {
 			t.Fatalf("asked again after the retry: %v, %d probes, %d commands", err, kase.probes, len(kase.cmds))
 		}
@@ -685,7 +686,8 @@ type trialExec_internal struct {
 	mu         sync.Mutex
 	cmds       []edge.Cmd
 	oldSandbox bool // its nova-sandbox has no roots verb
-	sharedShm  bool // it reports no private /dev/shm
+	sharedShm  bool // it reports shm=host
+	noShmLine  bool // it reports no shm= line
 	probes     int
 }
 
@@ -698,9 +700,11 @@ func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, er
 		case e.oldSandbox:
 			return edge.Result{ExitCode: 2, Stderr: "nova-sandbox: unknown verb roots"}, nil
 		case e.sharedShm:
+			return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=host\n"}, nil
+		case e.noShmLine:
 			return edge.Result{Stdout: "/usr\n/bin\n/dev\n"}, nil
 		}
-		return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=private\n"}, nil
+		return edge.Result{Stdout: "/usr\n/bin\n/dev\nshm=none\n"}, nil
 	}
 	e.cmds = append(e.cmds, c)
 	return edge.Result{}, nil

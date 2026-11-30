@@ -141,9 +141,13 @@ staged as ever: only work attempts are isolated.
    broad roots (Linux's `/opt/nova/sdk` holds the SDK, serialize in it), so
    only the grants expose anything there. The worker asks the bench's
    nova-sandbox for its minimal roots, `nova-sandbox roots --system-roots
-   minimal`: one absolute root a line and the line `shm=private` (a
-   per-wall /dev/shm, not the host's). Without that answer every trial wall
-   is refused; a failed answer stands ten minutes, then it asks again. The
+   minimal`: one absolute root a line, then a `shm=<value>` line. The value
+   must be `none` (Linux's minimal mode closes /dev/shm, glibc's shm_open
+   being bound to it with no mount namespace to give a wall its own, and
+   refuses SysV IPC and POSIX message queues by seccomp) or `private`;
+   `shm=host`, another value or no line refuses. So no shared storage carries
+   bytes between walls, an earlier attempt's survivor's among them. Without
+   that answer every trial wall is refused; a failed answer stands ten minutes, then it asks again. The
    roots it reports are the ones a closed directory may not lie under: the
    worker keeps no copy. A trial wall's PATH puts the granted toolchains'
    program directories first, and a trial tool (go, gofmt, zig, odin, java,
@@ -249,8 +253,10 @@ a letter and holds letters, digits and `_`; a value is 1 to 128 of a-z A-Z
 Limits: a launch still sees its own case's request (it must decode it), and
 every candidate wall reads the head it was built from; containment of
 survivors on macOS is the move of step 4 and fresh paths, not a
-subreaper; trials need a nova-sandbox with `--system-roots minimal`, a
-private /dev/shm and the `roots` verb on every bench. The model:
+subreaper; trials need a nova-sandbox with `--system-roots minimal`
+(/dev/shm closed, SysV IPC and mqueue refused) and its `roots` verb on
+every bench; the verb's exact output is nova-sandbox's to fix, and the
+worker reads one absolute path a line, then `shm=<value>`. The model:
 `tla/TrialIsolation.tla` (NoPeek, GreenIsBoth, ExpectedNeverInCandidate,
 CollectSafe, RefereeAfterAgent, NoCrossAttempt, BrokenIsFail; survivors
 across retries, a shared /dev/shm, the candidate's grants as directories
