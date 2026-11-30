@@ -2346,3 +2346,37 @@ func TestTrialPlanFitAtStaging(t *testing.T) {
 		}
 	}
 }
+
+// Rehearsal 8: a trial wall keeps of the bench SDK's env.sh only what its
+// grants need: an export naming a granted toolchain stays, one naming the
+// SDK's other toolchains is dropped (its earlier value kept), PATH is the
+// trial's own; and the brief never rides the harness's command line.
+func TestTrialSDKEnvAndPromptFile(t *testing.T) {
+	t.Parallel()
+	before := []string{"PATH=/usr/bin", "LANG=C", "JAVA_HOME=/usr/lib/jvm/default"}
+	sdk := append(slices.Clone(before), "GOROOT=/opt/nova/sdk/go1.26.10", "ZIG_ROOT=/opt/nova/sdk/zig-0.17.1", "JAVA_HOME=/opt/nova/sdk/jdk-25", "SDK_NAME=nova")
+	got := trialSDKEnv_internal(before, sdk, []string{"/opt/nova/sdk/zig-0.17.1"})
+	for _, want := range []string{"PATH=/usr/bin", "LANG=C", "ZIG_ROOT=/opt/nova/sdk/zig-0.17.1", "SDK_NAME=nova", "JAVA_HOME=/usr/lib/jvm/default"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("env %q: want %s", got, want)
+		}
+	}
+	for _, gone := range []string{"GOROOT=/opt/nova/sdk/go1.26.10", "JAVA_HOME=/opt/nova/sdk/jdk-25"} {
+		if slices.Contains(got, gone) {
+			t.Errorf("env %q kept %s, outside the grants", got, gone)
+		}
+	}
+	jobDir := t.TempDir()
+	j := Job{JobDir: jobDir, TrialInputs: map[string]string{"repo": "/x"}}
+	brief := strings.Repeat("port slot 3 to zig; ", 40)
+	argv, err := trialPromptFile_internal(&j, []string{"opencode", "run", "--model", "inky/x", brief})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(argv, brief) || !strings.Contains(argv[4], filepath.Join(jobDir, TrialPromptName)) || argv[3] != "inky/x" {
+		t.Fatalf("argv %q: want the brief replaced by its file's name, the rest kept", argv)
+	}
+	if b, err := os.ReadFile(filepath.Join(jobDir, TrialPromptName)); err != nil || !strings.Contains(string(b), brief) || j.TrialInputs[TrialPromptName] == "" {
+		t.Fatalf("the prompt file: %v, inputs %v", err, j.TrialInputs)
+	}
+}

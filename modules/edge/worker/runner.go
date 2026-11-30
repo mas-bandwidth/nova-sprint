@@ -842,6 +842,14 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		}
 	}
 	argv, env := h.Command(job)
+	if job.Trial {
+		// the brief never rides the command line, where ps shows it to
+		// every user of the bench: it goes in a file the wall reads
+		var err error
+		if argv, err = trialPromptFile_internal(&job, argv); err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+	}
 	rec.State = JobRunning
 	if rec.PID <= 0 || rec.PID == os.Getpid() {
 		rec.PID = nextWallPID_internal()
@@ -2923,9 +2931,13 @@ func (w *OSReserveWall) runWallCmd_internal(ctx context.Context, j Job, cfg Wall
 	}
 	fallbackPID := nextWallPID_internal()
 	nonce := fmt.Sprintf("n-%d", fallbackPID)
+	before := slices.Clone(env)
 	env, err := w.sdkWallEnv_internal(ctx, slices.Clone(env), timeout)
 	if err != nil {
 		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	if j.Trial {
+		env = trialSDKEnv_internal(before, env, cfg.ReadPaths)
 	}
 	env, err = CargoWallEnv(GoWallEnv(env, w.Config), w.Config, j.JobDir)
 	if err == nil && j.Trial {

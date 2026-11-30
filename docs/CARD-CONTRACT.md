@@ -306,10 +306,28 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    ten minutes, then it asks again. The
    roots it reports are the ones a closed directory may not lie under: the
    worker keeps no copy. A trial wall's PATH puts the granted toolchains'
-   program directories first, and a trial tool (go, gofmt, zig, odin, java,
-   javac, kotlin, kotlinc, scala-cli, godot, haxe, haxelib) it would find
-   outside the grants (a distro's /usr/bin/go, a link in `~/sdk/bin` to a
-   toolchain not granted) refuses the run. Every read is resolved through its
+   program directories first, then only those of the worker's PATH the
+   wall can read (the system's program directories and what lies in a
+   grant: a bench SDK's bin under /opt or the login's ~/.local/bin is
+   dropped). A tool of the trial's (one a grant provides, or one of its
+   language's, TAGS `lang=`: go and gofmt for go, zig, odin, java and javac,
+   kotlin and kotlinc, scala-cli, godot, haxe and haxelib) that it would
+   find outside the grants (a distro's /usr/bin/go on a go trial, a link in
+   `~/sdk/bin` to a toolchain not granted) refuses the run as a
+   `trial-config` route fault; another language's tool on the bench (a
+   distro's java beside a zig trial) is none of the trial's. The harness is
+   run by the absolute path whose directory is granted, never looked up
+   again inside the wall. Of the bench SDK's env.sh exports a trial wall
+   keeps only those naming its grants. The brief never rides the harness's
+   command line (where `ps` shows it to every user of the bench): it is in
+   `PROMPT.md` in the slot, which the command names. A refusal of the
+   bench's own (the harness's location, a read, the PATH, the minimal
+   roots, a toolchain missing) is the same on every try, so a route fault
+   (`trial-config`, or the missing toolchain's) the first time, never a
+   counted fault burning the cap. The trial-assets play's marker
+   directory `.nova-schema` at a cache's top passes the content check by
+   its exact name. A trial worker still needs the repository's read token:
+   staging fetches the pinned base from the repository into its own clone. Every read is resolved through its
    links before it is checked and granted: `~/sdk` on Linux is
    `/opt/nova/sdk`, the SDK root, and refused. The attempt's wall reads none of the bench's `--wall-read` grants, no work
    clone or mirror, only the read list (`--trial-read`), the harness binary's

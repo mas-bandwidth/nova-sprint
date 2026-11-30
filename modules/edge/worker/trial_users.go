@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -463,4 +464,43 @@ func (w *OSReserveWall) probeTrialUsers_internal(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// TrialPromptName is the file in a trial's job directory (copied into its
+// slot) that holds what the harness's command line would have carried at
+// length: the brief, which ps would show every user of the bench.
+const TrialPromptName = "PROMPT.md"
+
+// trialPromptMax is the longest argument a trial's harness command keeps:
+// a longer one (the prompt) is moved into TrialPromptName.
+const trialPromptMax = 256
+
+// trialPromptFile_internal moves argv's long arguments (the prompt) into
+// j's TrialPromptName, a copied-in input, and puts in their place one line
+// that names the file; argv is otherwise unchanged.
+func trialPromptFile_internal(j *Job, argv []string) ([]string, error) {
+	var long []string
+	out := slices.Clone(argv)
+	p := filepath.Join(j.JobDir, TrialPromptName)
+	for i, a := range out {
+		if i > 0 && len(a) > trialPromptMax {
+			long = append(long, a)
+			out[i] = "Read " + p + ": it is your task, in full."
+		}
+	}
+	if len(long) == 0 {
+		return argv, nil
+	}
+	if err := os.MkdirAll(j.JobDir, 0o700); err != nil {
+		return argv, fmt.Errorf("the trial's prompt file: %w", err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(long, "\n\n")+"\n"), 0o600); err != nil {
+		return argv, fmt.Errorf("the trial's prompt file: %w", err)
+	}
+	if j.TrialInputs != nil {
+		inputs := maps.Clone(j.TrialInputs)
+		inputs[TrialPromptName] = p
+		j.TrialInputs = inputs
+	}
+	return out, nil
 }

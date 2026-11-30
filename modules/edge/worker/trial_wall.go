@@ -686,3 +686,40 @@ func trialPathIn_internal(env, reads []string, lang string, system []string) (st
 	}
 	return strings.Join(dirs, string(os.PathListSeparator)), nil
 }
+
+// trialSDKEnv_internal is a trial wall's environment after the bench's
+// SDK env.sh (sdk) laid its exports over before: an export it added or
+// changed stays only when every absolute path it names lies in one of the
+// trial's reads (PATH is the trial's own, trialPath_internal); one that
+// names the SDK's other toolchains, or anything outside the grants, is
+// dropped, its earlier value (if any) kept.
+func trialSDKEnv_internal(before, sdk, reads []string) []string {
+	was := map[string]string{}
+	for _, kv := range before {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			was[k] = v
+		}
+	}
+	granted := func(v string) bool {
+		for _, part := range filepath.SplitList(v) {
+			if !filepath.IsAbs(part) {
+				continue
+			}
+			rp := resolvePath_internal(part)
+			if !slices.ContainsFunc(reads, func(r string) bool { return pathUnder_internal(rp, resolvePath_internal(r)) }) {
+				return false
+			}
+		}
+		return true
+	}
+	var out []string
+	for _, kv := range sdk {
+		k, v, ok := strings.Cut(kv, "=")
+		if old, had := was[k]; !ok || strings.EqualFold(k, "PATH") || (had && old == v) || granted(v) {
+			out = append(out, kv)
+		} else if had {
+			out = append(out, k+"="+old)
+		}
+	}
+	return out
+}
