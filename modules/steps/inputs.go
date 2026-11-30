@@ -35,6 +35,12 @@ type Inputs struct {
 	// (layer 6 keeps it; none after a restart, when an answer from before
 	// the view began is no quiet at all). Their quiet is over (judge.go).
 	Broken map[string]bool
+	// Nexus is each row whose hook in the last good nova-bus who read was
+	// nexus/<row> (layer 6 keeps it across a failed read). Nexus takes a
+	// DEAL at delivery and acts on DEAL, WITHDRAWN and the one-shot results
+	// only; a NUDGE or MERGING line never starts a turn there, so the tick
+	// plans no nudge (the ready nudge, the merge-queue nag) to such a row.
+	Nexus map[string]bool
 }
 
 // InboxItem is one thing that arrived for the tick: a row's report or take

@@ -7,12 +7,13 @@ EXTENDS MergeNag
 TickBlind ==
   /\ pushed' = IF Old # {} THEN 1 ELSE 0
   /\ ticked' = TRUE
-  /\ UNCHANGED <<st, coord>>
+  /\ UNCHANGED <<st, coord, nexus>>
 
 NextBlind ==
   \/ \E c \in Cards : Enter(c) \/ Leave(c)
   \/ \E S \in SUBSET Cards : Ages(S)
   \/ Hook
+  \/ Rehook
   \/ TickBlind
 
 SpecBlind == Init /\ [][NextBlind]_vars /\ WF_vars(TickBlind)

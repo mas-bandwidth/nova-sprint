@@ -13,12 +13,14 @@ traceVars == <<vars, l>>
 MatchState(k) ==
   /\ st = TraceLog[k].st
   /\ coord = TraceLog[k].coord
+  /\ nexus = TraceLog[k].nexus
   /\ pushed = TraceLog[k].pushed
   /\ ticked = TraceLog[k].ticked
 
 MatchNextState(k) ==
   /\ st' = TraceLog[k].st
   /\ coord' = TraceLog[k].coord
+  /\ nexus' = TraceLog[k].nexus
   /\ pushed' = TraceLog[k].pushed
   /\ ticked' = TraceLog[k].ticked
 
@@ -30,6 +32,7 @@ TraceAction(k) ==
        [] a = "Leave" -> Leave(x)
        [] a = "Ages"  -> \E S \in SUBSET Cards : Ages(S)
        [] a = "Hook"  -> Hook
+       [] a = "Rehook" -> Rehook
        [] OTHER       -> FALSE
 
 TraceInit ==

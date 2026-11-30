@@ -30,6 +30,7 @@ type world struct {
 	unadmitted map[string]string   // producers layer 6's admission re-proof refuses, and why (Inputs.Unadmitted)
 	bases      map[string]BaseCI   // each watched base's last completed CI read (Inputs.Bases)
 	moves      map[string]BaseMove // each watched base moved by something other than the sprint's landing (Inputs.Moves)
+	nexus      set                 // rows whose hook the inputs show as nexus/<row> (Inputs.Nexus)
 }
 
 var t0 = time.Unix(1000, 0).UTC()
@@ -197,6 +198,12 @@ func (w *world) inputs() Inputs {
 		if _, gone := w.away[r]; !gone {
 			in.Seen[r] = in.Now.Add(-w.lapse)
 		}
+	}
+	for r := range w.nexus {
+		if in.Nexus == nil {
+			in.Nexus = map[string]bool{}
+		}
+		in.Nexus[r] = true
 	}
 	return in
 }

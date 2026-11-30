@@ -7,12 +7,13 @@ EXTENDS MergeNag
 TickOnce ==
   /\ pushed' = IF Past /\ pushed = 0 THEN 1 ELSE 0
   /\ ticked' = TRUE
-  /\ UNCHANGED <<st, coord>>
+  /\ UNCHANGED <<st, coord, nexus>>
 
 NextOnce ==
   \/ \E c \in Cards : Enter(c) \/ Leave(c)
   \/ \E S \in SUBSET Cards : Ages(S)
   \/ Hook
+  \/ Rehook
   \/ TickOnce
 
 SpecOnce == Init /\ [][NextOnce]_vars /\ WF_vars(TickOnce)

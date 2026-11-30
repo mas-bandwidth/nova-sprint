@@ -273,7 +273,7 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          SetupRunFreshRunning \
          HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
-         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus; do
+         MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus MergeNagToNexus; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
 done
 

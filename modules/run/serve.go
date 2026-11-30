@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -170,7 +171,7 @@ func (l *loop) tick(ctx context.Context, n int) error {
 	if rerr == nil {
 		l.log.RosterRefused(ro.Refused)
 	}
-	present, werr := l.present(ctx)
+	present, nexus, werr := l.present(ctx)
 	budget := BudgetDeadline{Duration: func() time.Duration { return time.Duration(l.ticker.Timeouts().Tick) * time.Second }}
 	tctx, cancel := budget.Begin(ctx)
 	var err error
@@ -184,7 +185,7 @@ func (l *loop) tick(ctx context.Context, n int) error {
 		}
 	} else {
 		var reqs []steps.EdgeRequest
-		reqs, err = l.ticker.Tick(tctx, Observed{Now: start, Present: present, Unread: werr != nil, Roster: ro, Heads: l.edges.Heads(), Results: l.edges.Results(), Version: l.cfg.Version,
+		reqs, err = l.ticker.Tick(tctx, Observed{Now: start, Present: present, Nexus: nexus, Unread: werr != nil, Roster: ro, Heads: l.edges.Heads(), Results: l.edges.Results(), Version: l.cfg.Version,
 			Unadmitted: l.admit.Unadmitted(), Bases: l.bases.Read(), Moves: l.bases.Moves()})
 		l.edges.Dispatch(ctx, reqs, l.ticker.snap)
 	}
@@ -207,17 +208,25 @@ func (l *loop) tick(ctx context.Context, n int) error {
 	return err
 }
 
-// present is who is on the bus, by name; a failed read is no one seen
-// this tick, logged. The Ticker holds every row's silence still across a
+// present is who is on the bus, by row (seat), and the rows among them
+// whose hook showed as nexus/<row>; a failed read is no one seen this
+// tick, logged. The Ticker holds every row's silence still across a
 // failed read (Observed.Unread), so a bus outage deals and judges as the
 // last good read did and never counts as rows going silent.
-func (l *loop) present(ctx context.Context) ([]string, error) {
+func (l *loop) present(ctx context.Context) ([]string, []string, error) {
 	who, err := l.cfg.Bus.Who(ctx)
 	if err != nil {
 		l.log.EdgeFault("nova-bus who", err)
-		return nil, err
+		return nil, nil, err
 	}
-	return slices.Sorted(maps.Keys(who)), nil
+	rows := slices.Sorted(maps.Keys(who))
+	var nexus []string
+	for _, row := range rows {
+		if strings.HasPrefix(who[row].Name, store.NexusPrefix) {
+			nexus = append(nexus, row)
+		}
+	}
+	return rows, nexus, nil
 }
 
 func (l *loop) setStreams(s map[string]store.Stream) {
