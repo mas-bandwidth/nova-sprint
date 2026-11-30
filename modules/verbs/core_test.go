@@ -22,7 +22,8 @@ func TestTheVerbsAreExactlyTheList(t *testing.T) {
 		"take", "finish", "read", "report", "release", "beat", "show", "queue",
 		"stream add", "stream set", "stream remove", "add", "judge", "land", "hold", "unhold", "retire", "friend set", "priority", "drop", "relink", "replace",
 		"policy set", "policy activate", "policy show", "policy check",
-		"run", "worker", "dash", "stop", "start", "stats reset", "identity", "backup", "restore", "clear"}
+		"run", "worker", "dash", "stop", "start", "stats reset", "identity", "backup", "restore", "clear",
+		"work add", "work next", "work done", "work block", "work unblock", "work list", "work drop", "work renew"}
 	var got []string
 	for _, v := range table {
 		got = append(got, v.name)
@@ -42,7 +43,9 @@ func TestRoleMatrix(t *testing.T) {
 		"policy show": true, "policy check": true}
 	for _, v := range table {
 		want := roleCold
-		if coordinator[v.name] {
+		if strings.HasPrefix(v.name, "work ") {
+			want = roleFriend // the work board: any friend on the bus
+		} else if coordinator[v.name] {
 			want = roleCoordinator
 		} else if worker[v.name] {
 			want = roleWorker

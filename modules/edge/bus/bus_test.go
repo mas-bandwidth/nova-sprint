@@ -129,3 +129,16 @@ func TestEdgeSendsToTheSeatsBusName(t *testing.T) {
 	}
 	assert.Equal(t, []string{"nexus/rowan", "alice", "bob"}, tos)
 }
+
+// SendAs sends from the name given: the work board's wake, from the friend
+// who ran the verb.
+func TestEdgeSendAs(t *testing.T) {
+	t.Parallel()
+	fex := edge.NewFakeExec()
+	b := New(Config{Exec: fex})
+	fex.Enqueue("nova-bus", edge.FakeOutcome{ExitCode: 1, Stderr: "SEND FAILED: dave not hooked in\n"})
+	_, err := b.SendAs(context.Background(), "dave", "alice", "work w2 for you", "w2")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nova-bus send --as dave --to alice")
+	assert.Contains(t, err.Error(), "verify dave is hooked in")
+}

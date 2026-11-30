@@ -38,6 +38,10 @@
 #                                      must pass            (TLC exit 0);
 #     its witnesses VerbFence{OneTry,OneTryCoarse,NoOwn} and reach checks
 #     VerbFenceNever{Retried,Dealt}, beside it, must be violated
+#   WorkBoard.tla with WorkBoard.cfg (the work board: claim, lease, block,
+#     done handing the next item) must pass; its witnesses WorkBoard{DoubleClaim,
+#     Stops} and reach checks WorkBoardNever{Reclaimed,UnblockedClaimed,HandsNext}
+#     must be violated
 #   Hook.tla with Hook.cfg (the sprint hook bound to the bus hook)
 #                                      must pass            (TLC exit 0);
 #     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole} and reach checks
@@ -236,6 +240,7 @@ run AnsweredQuiet pass . AnsweredQuiet.cfg AnsweredQuiet.tla 2
 run JudgementId pass . JudgementId.cfg JudgementId.tla 2
 run JudgementIdEpisode pass . JudgementIdEpisode.cfg JudgementId.tla 2
 run Hook pass . Hook.cfg Hook.tla 2
+run WorkBoard pass . WorkBoard.cfg WorkBoard.tla 2
 
 # Layer 6: the run (chooser, tick, pusher), its clear, setup and install.
 run Run pass . Run.cfg Run.tla 2
@@ -324,6 +329,15 @@ done
 # acts again on a later bus session).
 for m in NeverReplaced NeverActsAgain; do
     run "reach-Hook$m" violate . "Hook$m.cfg" Hook.tla 1
+done
+
+# WorkBoard's reversed witnesses (a claim on its stale read: two friends on
+# one item; done and block handing back nothing: a friend stopped at a wall)
+# and reach checks (an item reclaimed after a lease ran out; an unblocked
+# item claimed again; a done or block handing back the next item), each a
+# cfg on WorkBoard.tla.
+for m in DoubleClaim Stops NeverReclaimed NeverUnblockedClaimed NeverHandsNext; do
+    run "witness-WorkBoard$m" violate . "WorkBoard$m.cfg" WorkBoard.tla 1
 done
 
 # SetupRun's reach checks (the run up on a fresh store, a stop and a move,

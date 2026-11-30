@@ -69,20 +69,33 @@ func New(cfg Config) *Edge {
 // this edge's last who (nexus/rowan for row rowan hooked by Nexus), else to
 // the row's own name.
 func (e *Edge) Send(ctx context.Context, to, subject, body string) (string, error) {
-	e.mu.Lock()
-	name := cmp.Or(e.busNames[to], to)
-	e.mu.Unlock()
-	return e.send(ctx, name, subject, body)
+	return e.send(ctx, e.sender, e.busName_internal(to), subject, body)
 }
 
-func (e *Edge) send(ctx context.Context, to, subject, body string) (string, error) {
+// SendAs is Send from the name from: a verb's message on behalf of the
+// friend who ran it (the work board's wake, from the friend who added or
+// unblocked the item), so a receiver that delivers only its peers' mail
+// (a Nexus server) delivers it.
+func (e *Edge) SendAs(ctx context.Context, from, to, subject, body string) (string, error) {
+	return e.send(ctx, cmp.Or(from, e.sender), e.busName_internal(to), subject, body)
+}
+
+// busName_internal is the bus name of row to: the name its hook showed in
+// this edge's last who, else the row's own.
+func (e *Edge) busName_internal(to string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return cmp.Or(e.busNames[to], to)
+}
+
+func (e *Edge) send(ctx context.Context, sender, to, subject, body string) (string, error) {
 	switch {
 	case strings.TrimSpace(to) == "" || strings.TrimSpace(subject) == "":
 		return "", fmt.Errorf("bus send: recipient and subject are required; pass --to <name> and a non-empty subject")
 	case len(body) > MaxMessageBytes:
 		return "", fmt.Errorf("bus send to %s (%s): body is %d bytes, exceeding the %d-byte cap; truncate before sending", to, subject, len(body), MaxMessageBytes)
 	}
-	argv := []string{e.bin, "send", "--as", e.sender, "--to", to}
+	argv := []string{e.bin, "send", "--as", sender, "--to", to}
 	if e.allowNew {
 		argv = append(argv, "--new")
 	}
@@ -92,7 +105,7 @@ func (e *Edge) send(ctx context.Context, to, subject, body string) (string, erro
 		return "", fmt.Errorf("bus send to %s (%s): %w", to, subject, edge.Failed(cmd, res, err))
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("bus send to %s (%s): %w; verify %s is hooked in (`nova-bus who`)", to, subject, edge.Failed(cmd, res, nil), e.sender)
+		return "", fmt.Errorf("bus send to %s (%s): %w; verify %s is hooked in (`nova-bus who`)", to, subject, edge.Failed(cmd, res, nil), sender)
 	}
 	if msgID, ok := parseSendConfirmation_internal(res.Stdout, to); ok {
 		return msgID, nil

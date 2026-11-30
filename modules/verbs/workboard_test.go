@@ -1,0 +1,243 @@
+package verbs
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// boardWorld is the fixture sprint with the clock at t0, settable.
+func boardWorld(t *testing.T) (*world, *time.Time) {
+	t.Helper()
+	w := newWorld(t)
+	now := t0
+	w.e.Now = func() time.Time { return now }
+	return w, &now
+}
+
+// The work board end to end: any friend adds, the oldest item for anyone
+// is claimed, done hands the next item in the same step, list shows it, and
+// nothing claimable is an answer, not a refusal.
+func TestWorkBoardAddNextDone(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "write the release notes", "--note", "v2.1"), 0, "WORK ADDED w1 for anyone: write the release notes")
+	want(t, w.do("alice", "work", "add", "review the port doc"), 0, "WORK ADDED w2 for anyone")
+	r := w.do("bob", "work", "next")
+	want(t, r, 0, "WORK CLAIMED w1 by bob, lease until ", "note: v2.1", "added by dave", "next: nova-sprint work done w1 --result \"<one line>\" --as bob", workRule)
+	// done hands bob w2 in the same step
+	r = w.do("bob", "work", "done", "w1", "--result", "notes at docs/RELEASE.md")
+	want(t, r, 0, "WORK DONE w1 by bob: notes at docs/RELEASE.md", "WORK CLAIMED w2 by bob", "next: nova-sprint work done w2")
+	// nothing left for alice: an answer, exit 0, and the board says why
+	want(t, w.do("alice", "work", "next"), 0, "WORK NONE nothing on the work board is claimable by alice (0 held by you, 0 blocked)", "next: "+waitNext)
+	r = w.do("alice", "work", "list", "--all")
+	want(t, r, 0, "w1 done by bob", "w2 claimed by bob until")
+	if strings.Contains(w.do("alice", "work", "list").Output, "w1 done") {
+		t.Fatal("list without --all shows a done item")
+	}
+}
+
+// Two friends never hold one item: a claim committed between another's read
+// and commit refuses that commit, and the replan claims the next item
+// (WorkBoard.tla OneLiveClaim; witness WorkBoardDoubleClaim.cfg).
+func TestWorkBoardNoDoubleClaim(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "one"), 0)
+	want(t, w.do("dave", "work", "add", "two"), 0)
+	// bob's claim of w1 lands while alice's work next is asking the bus
+	w.bus.during = func() {
+		w.bus.during = nil
+		e := *w.e
+		e.Actor = "bob"
+		if r := e.Execute(context.Background(), []string{"work", "next"}); r.Exit != 0 || !strings.Contains(r.Output, "WORK CLAIMED w1 by bob") {
+			t.Errorf("bob's claim: %s", r.Output)
+		}
+	}
+	want(t, w.do("alice", "work", "next"), 0, "WORK CLAIMED w2 by alice")
+	want(t, w.do("alice", "work", "done", "w1", "--result", "x"), 1, "w1 is claimed by bob until")
+}
+
+// Never stop at a wall: block records the need, shows in list --blocked, and
+// hands the next item in the same step; unblock returns it to the pool.
+func TestWorkBoardBlockHandsNext(t *testing.T) {
+	t.Parallel()
+	w, now := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "deploy the dash"), 0)
+	want(t, w.do("dave", "work", "add", "tidy the roadmap"), 0)
+	want(t, w.do("bob", "work", "next"), 0, "WORK CLAIMED w1 by bob")
+	*now = now.Add(time.Minute)
+	r := w.do("bob", "work", "block", "w1", "--on", "a deploy key for hulk, from Glenn")
+	want(t, r, 0, "WORK BLOCKED w1 on \"a deploy key for hulk, from Glenn\" by bob", "WORK CLAIMED w2 by bob")
+	r = w.do("carol", "work", "list", "--blocked")
+	want(t, r, 0, "WORK BOARD 1 blocked", "w1 blocked on \"a deploy key for hulk, from Glenn\" by bob since 2026-11-06T12:01:00Z")
+	if strings.Contains(r.Output, "w2") {
+		t.Fatal(r.Output)
+	}
+	want(t, w.do("alice", "work", "next"), 0, "WORK NONE", "1 blocked", "next: nova-sprint work list --blocked --as alice")
+	want(t, w.do("alice", "work", "done", "w1", "--result", "x"), 1, "w1 is blocked on")
+	want(t, w.do("carol", "work", "unblock", "w1"), 0, "WORK UNBLOCKED w1 by carol: claimable again", "next: nova-sprint work next --as carol")
+	want(t, w.do("alice", "work", "next"), 0, "WORK CLAIMED w1 by alice")
+	want(t, w.do("alice", "work", "unblock", "w1"), 1, "w1 is claimed, not blocked")
+	// a block with nothing else claimable says so, and still blocks
+	want(t, w.do("alice", "work", "block", "w1", "--on", "x from y"), 0, "WORK BLOCKED w1", "WORK NONE")
+}
+
+// A lease runs out without a tick: a friend that went away gives its item
+// back at the next read; renew starts it again; the old holder's done after
+// another claimed it is refused.
+func TestWorkBoardLease(t *testing.T) {
+	t.Parallel()
+	w, now := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "long one"), 0)
+	want(t, w.do("bob", "work", "next"), 0, "WORK CLAIMED w1 by bob")
+	*now = now.Add(workLease - time.Minute)
+	want(t, w.do("alice", "work", "next"), 0, "WORK NONE")
+	want(t, w.do("bob", "work", "renew", "w1"), 0, "WORK RENEWED w1 by bob")
+	*now = now.Add(workLease - time.Minute)
+	want(t, w.do("alice", "work", "next"), 0, "WORK NONE")
+	*now = now.Add(2 * time.Minute)
+	want(t, w.do("carol", "work", "list"), 0, "w1 claimed by bob, lease ran out at", "(claimable)")
+	want(t, w.do("alice", "work", "next"), 0, "WORK CLAIMED w1 by alice")
+	want(t, w.do("bob", "work", "done", "w1", "--result", "x"), 1, "w1 is claimed by alice until")
+	want(t, w.do("bob", "work", "renew", "w1"), 1, "w1 is claimed by alice")
+}
+
+// An item for one friend is claimable only by that friend, and first among
+// that friend's items.
+func TestWorkBoardFor(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "anyone's"), 0)
+	want(t, w.do("dave", "work", "add", "alice's", "--for", "alice"), 0, "WORK ADDED w2 for alice")
+	want(t, w.do("bob", "work", "next"), 0, "WORK CLAIMED w1 by bob")
+	want(t, w.do("bob", "work", "next"), 0, "WORK NONE")
+	want(t, w.do("bob", "work", "done", "w2", "--result", "x"), 1, "w2 is for alice, not bob")
+	want(t, w.do("alice", "work", "next"), 0, "WORK CLAIMED w2 by alice")
+}
+
+// drop takes an item off the board, by anyone, with a reason; a final item
+// is refused.
+func TestWorkBoardDrop(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	want(t, w.do("dave", "work", "add", "obsolete"), 0)
+	want(t, w.do("bob", "work", "next"), 0)
+	want(t, w.do("dave", "work", "drop", "w1"), 2, "--reason")
+	want(t, w.do("dave", "work", "drop", "w1", "--reason", "superseded by w9"), 0, "WORK DROPPED w1 by dave: superseded by w9 (bob held it: tell them)")
+	want(t, w.do("dave", "work", "drop", "w1", "--reason", "again"), 1, "w1 is dropped already")
+	want(t, w.do("bob", "work", "done", "w1", "--result", "x"), 1, "w1 is dropped already")
+	want(t, w.do("bob", "work", "done", "w7", "--result", "x"), 1, "no work item w7")
+	want(t, w.do("bob", "work", "done", "zz", "--result", "x"), 1, "no work item zz")
+}
+
+// The board is any friend's on the bus, with no sprint hook: dave has a row
+// and no hook; a name off the bus is refused with the bus's fix.
+func TestWorkBoardNeedsTheBusNotTheHook(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	want(t, w.do("dave", "take", "p1.w1@1"), 1, "hook in first")
+	want(t, w.do("dave", "work", "add", "x"), 0, "WORK ADDED w1")
+	w.bus.present["dave"] = false
+	want(t, w.do("dave", "work", "next"), 1, "dave is not on the bus")
+	want(t, w.do("", "work", "list"), 1, "no name given")
+}
+
+// next points a friend with nothing in the sprint at the work board: a held
+// row, a row with nothing dealt, and a friend not hooked in to the sprint.
+func TestNextPointsAtTheWorkBoard(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	delete(s.Cards, "p2.r1")
+	bob := s.Rows["bob"]
+	bob.Held, bob.Reason = true, "friends write cards"
+	s.Rows["bob"] = bob
+	w := worldFrom(t, s)
+	activePolicy(t, w)
+	want(t, w.do("bob", "next"), 0, "bob is held (friends write cards)", "next: "+waitNext)
+	want(t, w.do("dave", "work", "add", "x"), 0)
+	want(t, w.do("bob", "next"), 0, "bob is held (friends write cards)", "the work board has 1 item(s) you can claim", "next: nova-sprint work next --as bob")
+	want(t, w.do("dave", "next"), 0, "dave is not hooked in to the sprint (outside the sprint, the work board has 1 item(s) you can claim: nova-sprint work next --as dave)")
+	// a card in hand answers first
+	want(t, w.do("alice", "next"), 0, "work p1.w1 is in hand with alice", "next: nova-sprint take p1.w1@1")
+}
+
+// The board's data versions are not policy: policy show --list leaves them out.
+func TestWorkBoardNotInPolicyList(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	withPolicy(t, w)
+	want(t, w.do("dave", "work", "add", "x"), 0)
+	vs, err := w.f.NewestData(context.Background(), workPrefix)
+	if err != nil || len(vs) != 1 {
+		t.Fatal(vs, err)
+	}
+	r := w.do("carol", "policy", "show", "--list")
+	want(t, r, 0)
+	if strings.Contains(r.Output, "work:") {
+		t.Fatal(r.Output)
+	}
+}
+
+// help alone teaches the board: the index's group and each verb's table,
+// with the rule said plainly.
+func TestWorkBoardHelp(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	r := w.do("", "help")
+	want(t, r, 0, "work board:", "work add", "work next", "work done", "work block", "work list", "work drop", "any friend on the bus (no sprint hook needed)")
+	want(t, w.do("", "help", "work"), 0, "work add", "work unblock", "work renew")
+	want(t, w.do("", "help", "work", "block"), 0, "nova-sprint work block <id> --on", workRule)
+	want(t, w.do("", "help", "work", "next"), 0, workRule)
+}
+
+// fakeWaker records each wake; fail makes the send fail.
+type fakeWaker struct {
+	sent []string
+	fail error
+}
+
+func (f *fakeWaker) SendAs(_ context.Context, from, to, subject, body string) (string, error) {
+	if f.fail != nil {
+		return "", f.fail
+	}
+	f.sent = append(f.sent, from+">"+to+": "+subject+" | "+body)
+	return "1-0", nil
+}
+
+// An item made claimable for one friend (added for it, or unblocked) sends
+// that friend one bus message from the friend who did it, and nothing
+// repeats it; an item for anyone wakes no one; a failed send is said, never
+// a refusal (WorkBoard.tla AddressedWoken).
+func TestWorkBoardWakesTheFriendItIsFor(t *testing.T) {
+	t.Parallel()
+	w, _ := boardWorld(t)
+	wk := &fakeWaker{}
+	w.e.Wake = wk
+	want(t, w.do("dave", "work", "add", "anyone's"), 0)
+	if len(wk.sent) != 0 {
+		t.Fatal(wk.sent)
+	}
+	r := w.do("dave", "work", "add", "alice's", "--for", "alice")
+	want(t, r, 0, "WORK ADDED w2 for alice", "WOKE alice: one bus message from dave names w2", "next: nova-sprint work list --as dave")
+	if len(wk.sent) != 1 || !strings.Contains(wk.sent[0], "dave>alice: work w2 for you | w2 is on the work board for you: alice's\nrun: nova-sprint work next --as alice") {
+		t.Fatal(wk.sent)
+	}
+	want(t, w.do("alice", "work", "next"), 0, "WORK CLAIMED w2 by alice")
+	want(t, w.do("alice", "work", "block", "w2", "--on", "a key from carol"), 0)
+	if len(wk.sent) != 1 {
+		t.Fatal("a claim or block woke someone:", wk.sent)
+	}
+	wk.fail = errText0("nova-bus send exited 1")
+	want(t, w.do("carol", "work", "unblock", "w2"), 0, "WORK UNBLOCKED w2", "WAKE NOT SENT to alice (nova-bus send exited 1): w2 is on the board; tell them")
+	wk.fail = nil
+	want(t, w.do("alice", "work", "add", "my own", "--for", "alice"), 0, "WORK ADDED w3 for alice")
+	if len(wk.sent) != 1 {
+		t.Fatal("an item for oneself woke:", wk.sent)
+	}
+}
+
+type errText0 string
+
+func (e errText0) Error() string { return string(e) }

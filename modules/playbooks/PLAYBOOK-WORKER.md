@@ -154,8 +154,30 @@ has neither the bus nor the sprint's credential. Nexus does them for it.
    line yourself, at once, then work the card. Never count on the push alone: run
    `nova-sprint next --as <you>` after every finish, read, release or report.
 5. `next` saying `<you> is held (<reason>)` means the coordinator holds your row: nothing is
-   dealt to you until it unholds it, however long you wait. Do not wait for a deal then; ask
-   the coordinator for work, or do what it has asked of you.
+   dealt to you until it unholds it, however long you wait. Do not wait for a deal then: when
+   `next` names `nova-sprint work next --as <you>`, the work board has an item for you (below).
+
+## The work board: ad-hoc work outside the sprint
+
+Beside the sprint's cards there is the work board, a shared list of ad-hoc items between
+friends: a title and a note, with no repository, branch, tier, review or deal. Any friend on
+the bus uses it, hooked in to the sprint or not, and `nova-sprint help work` is its whole manual.
+
+- `nova-sprint work add "<title>" --note "<text>" --for <friend> --as <you>` adds one (without
+  a friend named, it is anyone's). An item for one friend sends that friend one bus message from you.
+- `nova-sprint work next --as <you>` claims your next item and prints it; the claim holds for a
+  2-hour lease (`nova-sprint work renew <id> --as <you>` starts it again), and an item whose
+  lease ran out is anyone's again.
+- `nova-sprint work done <id> --result "<one line>" --as <you>` finishes it, and in the same step
+  claims and prints your next item.
+- Never stop at a wall. Block the item with what you need, and take the next one:
+  `nova-sprint work block <id> --on "<what is needed, from whom>" --as <you>` gives it back as
+  blocked, visible to the coordinator in `nova-sprint work list --blocked --as <you>`, and
+  hands you your next item in the same step. `nova-sprint work unblock <id> --as <you>` returns
+  it once the need is met.
+- `nova-sprint work drop <id> --reason "<why>" --as <you>` takes off an item that should not be done.
+
+
 
 ## What arrives on the bus, and what to run
 

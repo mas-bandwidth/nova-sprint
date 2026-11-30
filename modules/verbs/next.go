@@ -108,11 +108,20 @@ func (e *Engine) look(ctx context.Context, v *nextView, epoch int, inventory boo
 	if row.Session == "" || row.Session != live.Session { // never hooked, or its bus hook was started since (hooked.go)
 		v.Unhooked = true
 		v.Message, v.Next = v.Row+" is not hooked in to the sprint", "nova-sprint hook --as "+v.Row+" --role "+cmp.Or(row.Role, "worker")
+		if n := e.claimableFor(ctx, v.Row); n > 0 { // a friend outside the sprint is told of the work board
+			v.Message += fmt.Sprintf(" (outside the sprint, the work board has %d item(s) you can claim: nova-sprint work next --as %s)", n, v.Row)
+		}
 		return nil
 	}
 	fillInventory(v, snap)
 	answer(v, snap, func() *Fail { return e.unmet(ctx, snap, v.Role == "coordinator") })
 	heldAnswer(v, row)
+	if v.Next == waitNext { // nothing in the sprint: the work board's next item, so a friend never idles
+		if n := e.claimableFor(ctx, v.Row); n > 0 {
+			v.Message += fmt.Sprintf("; the work board has %d item(s) you can claim", n)
+			v.Next = "nova-sprint work next --as " + v.Row
+		}
+	}
 	return nil
 }
 
