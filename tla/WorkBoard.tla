@@ -254,6 +254,8 @@ OffersNext == \A f \in Friends : ~missed[f]
 \* The wake is accounted for: an open item for one friend, added or unblocked
 \* by another, was owed its one wake by that commit, and the wake was sent,
 \* is still owed, or was lost (said by the verb); an item for anyone owes none.
+\* No liveness: the code sends once and never again, so "owed" may stay owed
+\* (the process ended), as the code allows; the item is on the board.
 WakeAccounted ==
   \A i \in Items :
     /\ st[i] = "open" /\ for[i] # Anyone => wake[i] \in {"self", "owed", "sent", "lost"}
