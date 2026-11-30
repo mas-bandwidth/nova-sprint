@@ -143,7 +143,7 @@ func Serve(ctx context.Context, c Config, out func(string)) error {
 		r.Lanes = HTTPLaneReader(h, &http.Client{Timeout: LanesHealthTimeout}, out)
 	}
 	if r.Ultra.On() {
-		out(fmt.Sprintf("worker: ultracode mode: --attempts %s --reviews %s, lanes from %s", cmp.Or(c.Attempts, "1"), cmp.Or(c.Reviews, "0"), cmp.Or(c.LanesHealth, "nowhere (auto runs one attempt and one reviewer)")))
+		out(fmt.Sprintf("worker: ultracode mode: --attempts %s --reviews %s, lanes from %s", cmp.Or(c.Attempts, "1"), cmp.Or(c.Reviews, "0"), cmp.Or(c.LanesHealth, "nowhere (an auto width runs one attempt and one reviewer, a fixed width as asked)")))
 	}
 	out(fmt.Sprintf("worker: key-proxy routes %s (%s); %d model records name a harness, %s for a model without one",
 		cmp.Or(strings.Join(proxy.RouteNames(), ","), "none"), recs.from, len(recs.Harnesses), cmp.Or(c.Harness, DefaultHarnessName)))

@@ -333,6 +333,28 @@ func TestAttemptGroupNoSlotForAny(t *testing.T) {
 	}
 }
 
+// A fix round that gets no slot is not "no attempt ran": the attempt ran
+// and was rejected, so the group ends a fail that keeps the finding, never
+// NoSlot (which would leave the job staged and lose the finding).
+func TestAttemptGroupFixRoundWithNoSlotKeepsTheFinding(t *testing.T) {
+	t.Parallel()
+	f := newFakeGroup_internal(2, 1)
+	done := runGroupAsync_internal(context.Background(), 2, nil, nil, f)
+	f.await(t, "a0", "a1")
+	f.attempts[1] <- attemptEnd{NoSlot: true} // the slot provider had none for the sibling
+	f.awaitStep(t, "noslot 1")
+	f.attempts[0] <- attemptEnd{Passed: true, Head: "h0"}
+	f.await(t, "a0r1s0")
+	f.review(0, 1, 0) <- reviewEnd{Verdict: reviewFinding, Finding: "a.go:7: the error is dropped"}
+	f.await(t, "fix0:a.go:7: the error is dropped")
+	f.attempts[0] <- attemptEnd{NoSlot: true} // and none for the fix round
+	g := <-done
+	if g.NoSlot || g.Winner != -1 || g.Out.Result != "fail" || !strings.Contains(g.Out.Reason, "the error is dropped") {
+		t.Fatalf("want a fail keeping the finding, not NoSlot, got %+v", g)
+	}
+	f.checkNoOrphan(t, 2, g)
+}
+
 func TestAttemptGroupEarlyAbortIsNoOutcome(t *testing.T) {
 	t.Parallel()
 	f := newFakeGroup_internal(2, 0)
@@ -456,6 +478,12 @@ func TestRestartSweepsAttemptsLeftByADeadWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	empty, unnamed := filepath.Join(root, AttemptsDir, "p3.w1"), filepath.Join(root, AttemptsDir, "p4.w1")
+	for _, d := range []string{empty, filepath.Join(unnamed, "a1")} { // a start that died before naming its row; one of unknown row
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = os.WriteFile(filepath.Join(mine, attemptRowFile), []byte("amd-1.ds\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(theirs, attemptRowFile), []byte("other.ds\n"), 0o600)
 	r.killLeftovers_internal("amd-1.ds")
@@ -464,6 +492,12 @@ func TestRestartSweepsAttemptsLeftByADeadWorker(t *testing.T) {
 	}
 	if _, err := os.Stat(theirs); err != nil {
 		t.Fatalf("another row's attempts were touched: %v", err)
+	}
+	if _, err := os.Stat(empty); !os.IsNotExist(err) {
+		t.Fatalf("an empty attempts root with no row was left: %v", err)
+	}
+	if _, err := os.Stat(unnamed); err != nil {
+		t.Fatalf("a non-empty attempts root naming no row was removed: %v", err)
 	}
 	slices.Sort(killed)
 	if want := []string{filepath.Join(mine, "a1"), filepath.Join(mine, "a2r1s1")}; !slices.Equal(killed, want) {

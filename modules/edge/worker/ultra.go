@@ -467,6 +467,12 @@ func (r *Runner) sweepAttempts_internal(row string) {
 	for _, e := range entries {
 		root := filepath.Join(base, e.Name())
 		data, err := os.ReadFile(filepath.Join(root, attemptRowFile))
+		if subs, rerr := os.ReadDir(root); e.IsDir() && errors.Is(err, os.ErrNotExist) && rerr == nil && len(subs) == 0 {
+			// a start that died between making the root and naming its
+			// row: nothing of any row is in it
+			r.report("removing "+root, os.Remove(root))
+			continue
+		}
 		if !e.IsDir() || err != nil || strings.TrimSpace(string(data)) != row {
 			continue
 		}

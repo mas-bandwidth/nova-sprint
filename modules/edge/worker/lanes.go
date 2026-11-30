@@ -57,7 +57,7 @@ func HTTPLaneReader(url string, client *http.Client, warn func(string)) LaneRead
 			}
 		}
 		if err != nil {
-			reportTo(warn, "reading the provider's lanes at "+url+" (ultracode runs as if none were idle)", err)
+			reportTo(warn, "reading the provider's lanes at "+url+" (unread, an auto width runs one attempt and one reviewer, and a fixed width runs as asked)", err)
 			return Lanes{}, false
 		}
 		return l, true

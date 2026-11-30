@@ -328,6 +328,13 @@ func runAttemptGroup_internal(ctx context.Context, n int, o groupOptions, h atte
 			g.Cost = addCost_internal(g.Cost, m.end.Cost)
 			ends[m.k] = m.end
 			switch {
+			case m.end.NoSlot && fixed[m.k]:
+				// A fix round with no slot: the attempt ran, so this is not
+				// "no attempt ran" (NoSlot), and the finding that sent it
+				// back stands as its outcome (already in outs). It ends here
+				// rather than wait for a slot: nothing queues.
+				drop(m.k, nil)
+				trace("noslot-fix %d", m.k)
 			case m.end.NoSlot:
 				noSlot++
 				drop(m.k, nil)
