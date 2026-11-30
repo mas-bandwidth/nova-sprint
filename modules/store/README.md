@@ -382,7 +382,10 @@ state, flaps, held and the row's reason are kept on overwrite; an overwrite may 
 alone), `SetRowHeld` (the coordinator's hold: no deals to the row while
 true, whatever its state; it sets the row's `reason` with the flag, and is refused when the flag would not change), `SetRowState`, `SetRowFlaps`, `RetireRow` (round 32: a row nova-config no longer names; refused while it holds a live consumer; the row is then in no read and refused by every write but `PutRow`, which brings it back),
 `SetRowTiers` (refused when it drops a tier a live consumer of the row needs), `SetRowLabels`, `PutPolicy`, `SetActivePolicy`,
-`PutJudgement`, `AnswerJudgement`, `ExpireJudgement`, `SetCursor`. `PutPolicy` takes no version: the store
+`PutJudgement`, `AnswerJudgement`, `ExpireJudgement`, `SetCursor`, `PutWork` (round 36: one work board
+item of `sprint.work`, its body as the verbs wrote it and whether it is open, at the op's time; the
+same body and openness again is refused; `UnchangedSince{Work: true}` fences an op on the board
+alone, and `Work(ctx, since)` reads the open items and the closed ones from since). `PutPolicy` takes no version: the store
 gives it the next one, and the caller learns it from the receipt,
 `r.After.Policies` (keyed by version; the new version is the one not in
 the snapshot it planned from). The working count is taken at the moment of

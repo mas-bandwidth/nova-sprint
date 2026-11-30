@@ -337,7 +337,7 @@ func mustHold(it workItem, actor string, now time.Time) *Fail {
 
 // noItem is the refusal of an id the board does not have (or has pruned).
 func noItem(id, actor string) *Fail {
-	return refuse(fmt.Sprintf("no work item %s on the board (a done or dropped item leaves it after %s)", id, workKeep), "nova-sprint work list --all --as "+actor)
+	return refuse("no work item "+id+" on the board (a done or dropped item leaves it after 7 days)", "nova-sprint work list --all --as "+actor)
 }
 
 func runWorkAdd(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (string, error) {
@@ -352,7 +352,14 @@ func runWorkAdd(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (st
 	if forName != "" && !validName(forName) {
 		return "", misuse("work add", clip(forName)+" is not a name the sprint takes")
 	}
-	again := fmt.Sprintf("nova-sprint work add %q --note %q --for %q --as %s", title, note, forName, in.actor)
+	again := fmt.Sprintf("nova-sprint work add %q", title)
+	if note != "" {
+		again += fmt.Sprintf(" --note %q", note)
+	}
+	if forName != "" {
+		again += " --for " + forName
+	}
+	again += " --as " + in.actor
 	// add reads every item, pruned ones too, so that no id is used twice
 	a, err := e.onBoard(ctx, in.actor, again, func(time.Time) time.Time { return time.Time{} }, func(cur store.Snapshot, board []workItem, now time.Time) (store.Op, boardAnswer, error) {
 		n := 1
@@ -516,6 +523,9 @@ func runWorkRenew(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (
 			}
 			return store.Op{}, boardAnswer{}, refuse(id+" is not claimed by "+in.actor, "nova-sprint work next --as "+in.actor)
 		}
+		if it.Lease.Equal(now.Add(workLease)) { // renewed at this instant already: nothing to write
+			return store.Op{}, boardAnswer{lines: []string{fmt.Sprintf("WORK RENEWED %s by %s, lease until %s", id, in.actor, stamp(it.Lease))}, next: fmt.Sprintf("nova-sprint work done %s --result \"<one line>\" --as %s", id, in.actor)}, nil
+		}
 		it.Lease = now.Add(workLease)
 		line := fmt.Sprintf("WORK RENEWED %s by %s, lease until %s", id, in.actor, stamp(it.Lease))
 		op, err := e.boardOp("work-renew", in.actor, cur, line, it)
@@ -552,7 +562,7 @@ func runWorkList(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (s
 	}
 	head := fmt.Sprintf("WORK BOARD %d shown, %d claimable by %s", len(lines), claimable, in.actor)
 	if in.has("all") {
-		head += fmt.Sprintf(" (done and dropped: the last %s)", workKeep)
+		head += " (done and dropped: the last 7 days)"
 	}
 	if in.has("blocked") {
 		head = fmt.Sprintf("WORK BOARD %d blocked (each: what it needs, from whom; nova-sprint work unblock <id> once it is met)", len(lines))

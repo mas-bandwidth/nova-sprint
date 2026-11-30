@@ -237,7 +237,7 @@ func (f *Fake) Work(_ context.Context, since time.Time) ([]WorkItem, error) {
 	defer f.mu.Unlock()
 	out := []WorkItem{}
 	for _, id := range slices.Sorted(maps.Keys(f.work)) {
-		if i := f.work[id]; i.Open || !i.At.Before(since) {
+		if i := f.work[id]; i.Open || !i.At.Before(at(since)) { // at: as PG's read truncates since
 			out = append(out, i)
 		}
 	}
