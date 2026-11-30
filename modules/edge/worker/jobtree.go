@@ -145,9 +145,9 @@ func jobDirOfRoot_internal(root, jobDir string) error {
 	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(jobDir))
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	ok := err == nil && root != "" && jobDir != "" && !slices.ContainsFunc(parts, func(p string) bool { return p == "" || p == "." || p == ".." }) &&
-		(len(parts) == 2 && parts[0] == "jobs" || len(parts) == 3 && parts[0] == "probes")
+		(len(parts) == 2 && parts[0] == "jobs" || len(parts) == 3 && (parts[0] == "probes" || parts[0] == AttemptsDir))
 	if !ok {
-		return fmt.Errorf("refused to end the processes of %q: not a job directory of the worker at %s (<root>/jobs/<consumer> or <root>/probes/<row>/<model>)", jobDir, root)
+		return fmt.Errorf("refused to end the processes of %q: not a job directory of the worker at %s (<root>/jobs/<consumer>, <root>/probes/<row>/<model> or <root>/attempts/<consumer>/<attempt>)", jobDir, root)
 	}
 	return nil
 }

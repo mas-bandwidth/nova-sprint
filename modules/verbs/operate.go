@@ -140,7 +140,8 @@ func runWorker(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (str
 		return "", misuse("worker", "worker takes --as <row>")
 	}
 	w := WorkerArgs{Row: in.actor, Root: in.str("root"), StateDir: in.str("state-dir"), Harness: in.str("harness"),
-		WorkRoot: in.str("work-root"), MirrorRoot: in.str("mirror-root"), Providers: in.str("providers"), WallReads: in.list("wall-read")}
+		WorkRoot: in.str("work-root"), MirrorRoot: in.str("mirror-root"), Providers: in.str("providers"), WallReads: in.list("wall-read"),
+		Attempts: in.str("attempts"), Reviews: in.str("reviews"), LanesHealth: in.str("lanes-health")}
 	if err := e.Services.Worker(ctx, w); err != nil {
 		return "", err
 	}

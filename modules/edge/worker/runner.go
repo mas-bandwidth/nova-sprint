@@ -203,7 +203,13 @@ type Runner struct {
 	// KillJob ends every process of the job at a job directory
 	// (endJobTree_internal; OSKillJob in the binary) before the worker lets
 	// the job go: the clean, a retire, a quarantine. nil: none.
-	KillJob                   func(jobDir string) (int, error)
+	KillJob func(jobDir string) (int, error)
+	// Ultra is ultracode mode (--attempts, --reviews; attempts.go), off
+	// when zero; Lanes reads the provider's idle lanes for it (nil: never
+	// read).
+	Ultra                     Ultra
+	Lanes                     LaneReader
+	lanesHeld                 int // the lanes this worker's attempts and reviewers hold (holdLanes_internal)
 	mu                        *sync.Mutex
 	gone                      map[string]int  // per consumer: its jobs of a lower gen hold no branch (holds_internal)
 	jobs                      *sync.WaitGroup // every detached job, waited for when the wake loop ends
@@ -441,6 +447,7 @@ func (r *Runner) giveUpHand_internal(ctx context.Context, row string) error {
 // macOS). Nothing of this worker runs yet. The directory is retired by the
 // first pass, which finds its card final.
 func (r *Runner) killLeftovers_internal(row string) {
+	defer r.sweepAttempts_internal(row) // ultracode's attempts too (ultra.go)
 	entries, err := os.ReadDir(filepath.Join(r.RootDir, "jobs"))
 	if err != nil {
 		return

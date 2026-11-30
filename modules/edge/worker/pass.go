@@ -485,6 +485,11 @@ func (r *Runner) send_internal(ctx context.Context, jobDir string, rec JobRecord
 // wait, so a busy bench never gives back a card only to be dealt it again.
 func (r *Runner) runAndHarvest_internal(p *prepared_internal) (bool, error) {
 	ctx := p.ctx
+	if r.Ultra.On() && p.job.Kind == "work" {
+		if used, done, err := r.runUltra_internal(p); used {
+			return done, err
+		}
+	}
 	res, err := r.runStep_internal(ctx, p.job, &p.rec)
 	r.mu.Lock()
 	withdrawn := r.withdrawn[p.c.ID]

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +44,26 @@ type Config struct {
 	WallReads []string
 	// LookupEnv reads the worker's environment (os.LookupEnv when nil).
 	LookupEnv func(string) (string, bool)
+	// Attempts and Reviews are --attempts and --reviews (ParseWidth):
+	// ultracode mode (attempts.go), off when both are "". LanesHealth is
+	// --lanes-health, the provider's /health the widths are read from.
+	Attempts, Reviews, LanesHealth string
+}
+
+// ultra_internal is c's ultracode settings.
+func (c Config) ultra_internal() (Ultra, error) {
+	a, capA, err := ParseWidth("attempts", c.Attempts)
+	if err != nil {
+		return Ultra{}, err
+	}
+	m, capR, err := ParseWidth("reviews", c.Reviews)
+	if err != nil {
+		return Ultra{}, err
+	}
+	if h := strings.TrimSpace(c.LanesHealth); h != "" && !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "https://") {
+		return Ultra{}, fmt.Errorf("worker refused: --lanes-health %s is not an http URL: pass the provider's /health, e.g. http://127.0.0.1:8096/health", h)
+	}
+	return Ultra{Attempts: a, Reviews: m, MaxAttempts: capA, MaxReviews: capR}, nil
 }
 
 // lookupEnv_internal is c's environment reader.
@@ -75,6 +96,9 @@ func (c Config) Check() error {
 		if err := checkWallReadForm_internal(strings.TrimSpace(d)); err != nil {
 			return err
 		}
+	}
+	if _, err := c.ultra_internal(); err != nil {
+		return err
 	}
 	if c.lookupEnv_internal(forge.TokenEnv) == "" {
 		return fmt.Errorf("worker refused: %s is not in the worker's environment, and it is the one github credential of the worker's git clones, fetches and pushes: on the control machine run nova-secrets grant %s --to %s --pins <dir> --store <dir> --key <file>, push the secrets store (grant does not), then nova-sprint up --as <coordinator>", forge.TokenEnv, forge.TokenEnv, strings.TrimSpace(c.Row))
@@ -112,6 +136,15 @@ func Serve(ctx context.Context, c Config, out func(string)) error {
 		return err
 	}
 	r.Records, r.ModelHarnesses, r.RecordRoutes = c.Records, recs.Harnesses, c.Providers == ""
+	if r.Ultra, err = c.ultra_internal(); err != nil {
+		return err
+	}
+	if h := strings.TrimSpace(c.LanesHealth); h != "" {
+		r.Lanes = HTTPLaneReader(h, &http.Client{Timeout: LanesHealthTimeout}, out)
+	}
+	if r.Ultra.On() {
+		out(fmt.Sprintf("worker: ultracode mode: --attempts %s --reviews %s, lanes from %s", cmp.Or(c.Attempts, "1"), cmp.Or(c.Reviews, "0"), cmp.Or(c.LanesHealth, "nowhere (auto runs one attempt and one reviewer)")))
+	}
 	out(fmt.Sprintf("worker: key-proxy routes %s (%s); %d model records name a harness, %s for a model without one",
 		cmp.Or(strings.Join(proxy.RouteNames(), ","), "none"), recs.from, len(recs.Harnesses), cmp.Or(c.Harness, DefaultHarnessName)))
 	return r.ServeRow(ctx, c.Row, cmp.Or(c.Harness, DefaultHarnessName))
