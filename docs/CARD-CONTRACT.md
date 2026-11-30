@@ -156,31 +156,54 @@ worker's restart, a withdraw and a late report are all decided on the head;
 when nothing scoreable exists the attempt is a fail ("trial attempt failed,
 nothing scoreable: ..."). There is no void, and no fault or hold after the
 start. Every started attempt counts toward the card's attempts, and no
-attempt is ever dealt again with a fresh deadline.
+attempt is ever dealt again with a fresh deadline. A wall that fails after
+its command was executed (the sandbox, the reaper or the reset failing once
+the harness ran) is no fault either: the attempt started, so it is scored,
+a fail when nothing scoreable is left.
+
+**The start is store-visible.** After every pre-start check (staging, the
+referee's configuration, the provider gate, free disk, a trial user's slot)
+and just before it launches the harness, the worker marks the attempt
+started twice: its job record (`TrialStarted`), then the store's
+`trial-start:<epoch>:<consumer>` cursor (`nova-sprint trial start
+<card>@<gen>`, the holder's verb). Either write failing is no start
+(nothing is launched, a fault before the start). The store keys everything
+on that cursor: a withdraw, release or unhook before it gives the card back
+with nothing spent; after it, scores the attempt; an invalidation's window
+covers the attempt by the cursor's time.
 
 - **Restart.** A worker that restarts with an attempt started scores it on
   the head it collected (the judging goes on from the harvested record), or
   fails it when none was collected. Its own unhook at the restart keeps the
-  trial attempt in its hand ("trial attempts kept for their worker to
-  score"); if the worker does not come back, the run's tick withdraws it,
-  scored a fail. A worker that cannot go on with one (`releaseNoBlame`)
+  started attempt in its hand ("trial attempts kept for their worker to
+  score"), and the run's tick leaves it there while the row's only cause is
+  that it is not hooked in; if the worker never comes back, its deadline,
+  or its row gone silent or down, withdraws it, scored a fail. A started
+  trial attempt is never preempted. A worker that cannot go on with one (`releaseNoBlame`)
   reports it a fail, never a release.
-- **Withdraw.** Any withdraw of a trial work consumer its row took (the
-  coordinator's hold, drop or `release` of another row's card, its deadline
-  passing with no report, its row gone) records the attempt as a fail: the
+- **Withdraw.** Any withdraw of a started trial attempt (the coordinator's
+  hold, drop or `release`, its own worker's `release`, its deadline passing
+  with no report, its row silent or down) records it as a fail: the
   consumer done, result fail, its reason "trial attempt withdrawn, scored a
-  fail:" and the note, one bounce spent, the producer back for its next
-  attempt. Only the worker that holds it may `release` a trial card, before
-  its attempt starts (its provider down at the take, too little disk).
+  fail:" and the note (e.g. "its row r1 (down)"), one bounce spent, the
+  producer back for its next attempt. Before the start the worker gives a
+  card back with `release` (its provider down at the take, too little
+  disk, its trial users all at work), nothing spent.
+- **No escalation or repeat hold.** A trial measures its card's tier and
+  model: its producer is never escalated to another tier by its bounces,
+  and a fail that repeats the last one's line, or refutes the brief, is
+  that attempt's score, never a hold.
 - **Invalidation is the operator's alone.** `nova-sprint trial invalidate
-  --stream <s> --since <time> [--until <time>] --reason <why>` (the
-  coordinator's verb) excludes from scoring every attempt of the stream
-  scored in the window, for a whole-run cause; it is recorded as a data
+  --stream <s> (--since <time> [--until <time>] | --consumers <id,...>)
+  --reason <why>` (the coordinator's verb) excludes from scoring every
+  attempt of the stream that started in the window (by its trial-start
+  cursor's time, never when its score was recorded, which an attempt can
+  move), and the attempts it names, for a whole-run cause; it is recorded as a data
   version `trial-invalid:<s>` with who, when and why, changes no card and
   never deals anything again. Nothing a worker or an attempt sends reaches
   it. `nova-sprint trial show --stream <s>` lists the invalidations and
-  each scored attempt, ok or fail at the time the store recorded it, and the
-  invalidation that excludes it.
+  each scored attempt, ok or fail, when it started and when the store
+  recorded it, and the invalidation that excludes it.
 - **Configuration before the start.** What a configuration gets wrong is
   found at staging, before the harness launches, as a route fault
   (`trial-config`) that holds the card with no attempt spent: a deadline
@@ -216,13 +239,22 @@ of its own beside the passes, so a provider that hangs never stalls the
 worker); without one it never probes, and a provider is down when the
 worker's requests to it from every job (the key proxy's upstream answers)
 failed 3 times in a row (402, 429, 5xx, no answer), the last within 5
-minutes, until one is answered. A trial card's model must name one of the
+minutes, until one is answered; a trial run's own traffic never counts,
+and with a health key only its probe decides. A trial user's slot the
+bench's other trials hold is waited for (polling, up to the reserve wait,
+out of the step's own bound), and the worker takes no more trial cards at
+once than it has trial users. A trial card's model must name one of the
 worker's provider routes exactly (`<route>/<model>`), else staging refuses
 it as a `trial-config` route fault.
 
 **The proxy.** Each trial run gets its own key proxy listener on a random
 port and a random token, `<consumer>.<random>`, in its wall's environment
 and the proxy's binding alone (bound by the whole identity, dots and all).
+It serves only the card's own route, and a request whose body's `model` is
+not the card's model (by its full name or its part after the route) is
+refused, so an attempt cannot switch models through it; and it caps the
+run at 5000 requests and 200,000,000 tokens (the usage its responses
+report), refusing every request after.
 A request without the bound token is refused with a 403 (no placeholder
 fallback); so is anything but the inference endpoints by POST
 (`/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`): files,
@@ -315,8 +347,9 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    are read with openat2 (`RESOLVE_NO_SYMLINKS|RESOLVE_BENEATH`,
    `O_NOFOLLOW|O_NONBLOCK`), each checked on its own descriptor (a directory
    or a regular file owned by `trialK`; a link, a FIFO, a device or another
-   owner's is left), each file within 64 MiB and at most 100000 entries
-   (counted as each directory is read, in chunks), and copied into the
+   owner's is left), each file within 64 MiB, 4 GiB in all and at most
+   100000 entries (counted as each directory is read, in chunks), with 5
+   GiB free where the copy goes, and copied into the
    worker's tree. Of the attempt's repo only PATHS are read: a directory
    that holds none of them (a node_modules, a target/) is never opened, and
    a link inside PATHS is recorded as a link (its target read with
@@ -324,7 +357,9 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    within PATHS. Outputs not read whole (a cap passed, the kill-only or the
    copy failing) are noted beside the copy and nothing of them is
    committed, never a missing file as a deletion: over a cap the collect is
-   refused as the tree's, else as the worker's.
+   refused as the tree's, else as the worker's. A finished trial's audit
+   trees (`<root>/trial/<consumer>`) and referee log are kept 14 days after
+   its job directory is retired, then pruned.
    The probe requires the users, their groups, the two programs and the
    sudo rules (`sudo -n -l`), and refuses every trial wall without them, and
    checks 5 GiB free where the attempt is staged.
@@ -386,10 +421,15 @@ driver's ledger. Only the worker carries bytes between them. Each phase gets
    `NOVA-REFEREE-PASS <nonce>` as its last line, the nonce a random one the
    worker wrote at `NOVA_SPRINT_NONCE_FILE` for this run.
 
-The referee has its own budget, 30 minutes (twice with the base's run),
-reserved out of the card's deadline before the attempt: the harness and the
-DONE-WHENs never spend it. The plan must fit it at its bounds (the build, every
-case, five minutes for the judge), else it is the referee's fault. A
+The referee has its own budget, 30 minutes, reserved out of the card's
+deadline before the attempt: the harness and the DONE-WHENs never spend it.
+The plan must fit it at its bounds (the build, every case's bound and a
+per-case overhead beside it, five minutes for the judge): the overhead is
+what each case took at the base's run (where the candidate answers
+nothing, so it is the wall's own cost), at least 3 seconds. The fit is
+checked at staging, before the start (the driver's stage and plan, or the
+base's whole run with `--referee-base-red yes`): a plan that does not fit
+is a `trial-config` hold. A
 candidate's case output is capped at 1 MiB (512 KiB of stdout and of
 stderr, truncated and marked), every case's together at 64 MiB, over which it
 is red. Green is the DONE-WHENs green and that line from a judge that exited
@@ -454,8 +494,19 @@ SkipReset, the layers beneath the reset); NoPeek by RefereeEarly and
 LeakReason; GreenIsBoth by ExcuseAtBase, NoNonceCheck and
 SkipMissingReferee; GreenNeedsBaseRed (the base's run, opt-in, at staging)
 by BaseNoTimePasses; ExpectedNeverInCandidate (the candidate's actual
-grants) by CandidateInDriver; reach checks NeverOk, NeverHeld,
-NeverExcluded and NeverWithdrawn.
+grants) by CandidateInDriver; ModelFixed (every attempt measures the card's
+model) by EscalateTrial and ProxyAnyModel; ExclusionByStart (the operator's
+window covers attempts by their start) by KeyOnScore; FailOnlyStarted (a
+fail only for an attempt whose start cursor was written) by KeyOnAck;
+HeadKeptOnRestart (the tick leaves an unhooked row's started attempt for
+its worker) by HoldsWithdrawUnhooked; reach checks NeverOk, NeverHeld,
+NeverExcluded, NeverWithdrawn and NeverOkAfterRestart. The store-visible
+start (the record's and the cursor's marks), the worker's restart (unhook,
+the run's tick, rehook) and the pre-start withdraw are in every
+configuration, so NoRetryFromAttempt holds on the real paths, not only
+behind its switches. Checked with TLC 1.8.0 (tla/ci-tlc.sh): the main
+configuration passes every invariant; every witness and reach check is
+violated on its own invariant.
 
 ## What the brief tells the worker
 

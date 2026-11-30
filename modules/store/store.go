@@ -184,7 +184,7 @@ type Stream struct {
 	// an after-image carries it, so a fold drops the stream.
 	Removed bool `json:"removed,omitempty"`
 	// Isolation, Referee, RefereeDir and RefereeBaseRed are the stream's
-	// trial setting (round 34, SetStreamIsolation; CARD-CONTRACT "Trial
+	// trial setting (round 35, SetStreamIsolation; CARD-CONTRACT "Trial
 	// isolation"): Isolation "trial" stages each work attempt a plain tree of
 	// its start head (no .git, no history, no other branch) in a wall that
 	// reaches only the model proxy, and collects the attempt outside it; ""
