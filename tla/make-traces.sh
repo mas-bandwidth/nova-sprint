@@ -113,7 +113,7 @@ trap 'rm -rf "$WORK"' EXIT
 for d in "$OUT"/*/; do
     name="$(basename "$d")"
     case "$name" in store-*) model=Store g=store ;; card-*) model=CardMachine g=card ;; policy-*) model=Policy g=policy ;; steps-walk-pre-*) model=Steps g=steps-pre ;; steps-walk-deal-*) model=Steps g=steps-deal ;;
-        steps-walk-land-*) model=Steps g=steps-land ;; steps-walk-burst-*) model=Steps g=steps-burst ;; steps-*) model=Steps g=steps-fixtures ;;
+        steps-walk-land-*|steps-walk-landbase-*) model=Steps g=steps-land ;; steps-walk-burst-*) model=Steps g=steps-burst ;; steps-*) model=Steps g=steps-fixtures ;;
         landedge-*) model=LandEdge g=edge ;; runner-*) model=Runner g=edge ;; hook-*) model=Hook g=hook ;; verbfence-*) model=VerbFence g=verbs ;; basered-*) model=BaseRed g=base-red ;; answeredquiet-*) model=AnsweredQuiet g=answered-quiet ;; mergenag-*) model=MergeNag g=steps-fixtures ;; judgementid-*) model=JudgementId g=steps-fixtures ;; *) continue ;; esac
 
     on "$g" || continue

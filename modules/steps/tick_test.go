@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -116,6 +117,101 @@ func TestTickLandedMeansMain(t *testing.T) {
 		s.requireState(p, "landed")
 		assert.Equal(t, "landed on main at "+sha(60), s.card(p).Reason)
 	}
+}
+
+// trialStream is a stream on a long-lived trial branch (port/c2) that
+// never merges into main, as the sprint registers one for a trial port
+// (Emma, 2026-11-30: --base port/<lang> --forge github), landed where land
+// says (store.StreamLandMain, the default, or StreamLandBase).
+func (s *sim) trialStream(name, land string) {
+	s.t.Helper()
+	s.must("stream", store.PutStream{Name: name, Repo: "mas-bandwidth/trial", Base: "port/c2", Pos: len(s.v.Streams) + 1, Forge: "github"})
+	if land != store.StreamLandMain {
+		s.must("land", store.SetStreamLand{Stream: name, Land: land})
+	}
+}
+
+// mergedOnce brings p1 of stream st to merging and its land request's
+// landed result onto the base (not main) at sha(50): the request it was.
+func (s *sim) mergedOnce(st string) EdgeRequest {
+	s.t.Helper()
+	s.row("r1", 2, "pro")
+	s.row("r2", 1, "pro", "heavy")
+	s.producer("p1", st, "pro", "a/x")
+	s.run(2)
+	s.take("p1.w1")
+	s.report("p1.w1", "ok", sha(1), "done")
+	s.tick()
+	s.take("p1.r1.1")
+	s.report("p1.r1.1", "ok", sha(1), "fine")
+	s.tick()
+	s.requireState("p1", "merging")
+	s.tick()
+	req := s.request("land", st)
+	s.landWith(req, InboxItem{Kind: "land", Request: req.ID, Outcome: "landed", Landed: req.Heads, Merge: sha(50)})
+	s.tick()
+	require.Empty(s.t, s.rejected)
+	return req
+}
+
+// TestTickTrialBaseWaitsForMain reproduces the report (Emma, 2026-11-30):
+// a stream on a trial branch that lands on main (the default) has its card
+// merged onto port/c2 and then held merging, on base, with a promotion
+// port/c2 -> main asked for it; port/c2 never merges into main, so the card
+// never lands. That is Landed means on main working as designed for a
+// workstream base; a trial base needs land base (the next test).
+func TestTickTrialBaseWaitsForMain(t *testing.T) {
+	t.Parallel()
+	s := newSim(t)
+	s.trialStream("c2", store.StreamLandMain)
+	s.mergedOnce("c2")
+	s.requireState("p1", "merging")
+	assert.Equal(t, "on base "+sha(50)+": merged onto port/c2; landed when that merge is on main", s.card("p1").Reason)
+	s.tick()
+	prom := s.request("promote", "c2")
+	assert.Equal(t, []string{"p1"}, prom.Cards, "the card waits for port/c2 to merge into main")
+}
+
+// TestTickLandsOnItsBase: a stream that lands on its base (--land base)
+// records its card landed when the merge is on that base, with no
+// promotion (LANDING.md, "A stream that lands on its base"); and a stream
+// set to land on its base after its card went on base lands that card at
+// the landing's next pass, which finds its head on base.
+func TestTickLandsOnItsBase(t *testing.T) {
+	t.Parallel()
+	t.Run("from the start", func(t *testing.T) {
+		t.Parallel()
+		s := newSim(t)
+		s.trialStream("c2", store.StreamLandBase)
+		s.mergedOnce("c2")
+		s.requireState("p1", "landed")
+		assert.Equal(t, "landed on base port/c2 at "+sha(50), s.card("p1").Reason)
+		merge, ok := store.LandedMerge(s.card("p1").Reason)
+		assert.True(t, ok)
+		assert.Equal(t, sha(50), merge, "the base watch reads the merge as the sprint's own")
+		p := s.tick()
+		assert.False(t, slices.ContainsFunc(p.Edges, func(r EdgeRequest) bool { return r.Kind == "promote" }), "nothing is promoted")
+		assert.Empty(t, s.openJudgements("engine"))
+	})
+	t.Run("set after the merge", func(t *testing.T) {
+		t.Parallel()
+		s := newSim(t)
+		s.trialStream("c2", store.StreamLandMain)
+		s.mergedOnce("c2")
+		s.requireState("p1", "merging")
+		s.must("land", store.SetStreamLand{Stream: "c2", Land: store.StreamLandBase})
+		p := s.tick()
+		assert.False(t, slices.ContainsFunc(p.Edges, func(r EdgeRequest) bool { return r.Kind == "promote" }), "a card on base no longer waits for main")
+		assert.Empty(t, s.openJudgements("engine"), "the card on base is asked to land")
+		req := s.request("land", "c2")
+		assert.Equal(t, []string{"p1"}, req.Cards)
+		// LandPass finds every head already on base: landed at base's tip
+		s.landWith(req, InboxItem{Kind: "land", Request: req.ID, Outcome: "landed", Landed: req.Heads, Merge: sha(70)})
+		s.tick()
+		require.Empty(t, s.rejected)
+		s.requireState("p1", "landed")
+		assert.Equal(t, "landed on base port/c2 at "+sha(70), s.card("p1").Reason)
+	})
 }
 
 // TestTickFixPath: a read says fix; the producer goes back to ready with

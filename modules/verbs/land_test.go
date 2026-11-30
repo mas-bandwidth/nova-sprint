@@ -160,3 +160,58 @@ func TestStreamSetAdmitsAsAddDoes(t *testing.T) {
 		t.Fatalf("a refused set wrote the forge: %+v", s)
 	}
 }
+
+// A stream that lands on its base (--land base, a trial branch such as
+// port/c2 that never merges into main; Emma, 2026-11-30): stream add and
+// stream set write it, a bad value is refused, and a hand landing records
+// the card landed on the base at once, never on base waiting for main.
+func TestStreamLandsOnItsBase(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	want(t, w.do("carol", "stream", "add", "t", "--repo", "o/r", "--forge", "github", "--land", "base"), 0, "STREAM t repo=o/r base=main mode=auto forge=github land=base applied at seq")
+	if s := w.snap(t).Streams["t"]; s.Land != store.StreamLandBase {
+		t.Fatalf("stream %+v", s)
+	}
+	want(t, w.do("carol", "stream", "set", "t", "--land", "main"), 0, "STREAM t mode=auto forge=github applied at seq")
+	if s := w.snap(t).Streams["t"]; s.Land != store.StreamLandMain {
+		t.Fatalf("stream %+v", s)
+	}
+	want(t, w.do("carol", "stream", "set", "t", "--land", "main"), 0, "unchanged")
+	want(t, w.do("carol", "stream", "set", "t", "--land", "dev"), 2, "--land is main", "or base")
+
+	s := sprint()
+	landJudged2(&s)
+	w = worldFrom(t, s)
+	w.lander.offMain = true
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "land=base applied")
+	merge := strings.Repeat("e", 40)
+	want(t, w.do("carol", "land", "p2", "--reason", "looked"), 0, "LANDED p2 head="+head+" merge="+merge+" on "+w.snap(t).Streams["s"].Base+" by hand")
+	snap := w.snap(t)
+	if c := snap.Cards["p2"]; c.State != "landed" || c.Reason != store.LandedOnBaseReason+snap.Streams["s"].Base+" at "+merge+": by hand: looked" {
+		t.Fatalf("p2 %+v", c)
+	}
+	if j := snap.Judgements["land.p2.1"]; j.State == "open" || j.Answer != "land" {
+		t.Fatalf("judgement %+v", j)
+	}
+}
+
+// A card left on base waiting for main when its stream is set to land on
+// its base: set base is not refused for it, and a hand landing records it
+// landed on the base with no second merge.
+func TestLandOnBaseAfterTheSwitch(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	landJudged2(&s)
+	w := worldFrom(t, s)
+	w.lander.offMain = true
+	merge := strings.Repeat("e", 40)
+	want(t, w.do("carol", "land", "p2", "--reason", "looked"), 0, "ON BASE p2")
+	want(t, w.do("carol", "stream", "set", "s", "--land", "base"), 0, "land=base applied")
+	want(t, w.do("carol", "land", "p2", "--reason", "a trial base"), 0, "LANDED p2 head="+head+" merge="+merge)
+	if c := w.snap(t).Cards["p2"]; c.State != "landed" || !strings.HasPrefix(c.Reason, store.LandedOnBaseReason) {
+		t.Fatalf("p2 %+v", c)
+	}
+	if got := w.lander.landed; len(got) != 1 {
+		t.Fatalf("merged %v, want one merge", got)
+	}
+}

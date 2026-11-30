@@ -57,7 +57,10 @@ func (t *tick) request(id string) (EdgeRequest, bool) {
 // sha when the merge is on main (a promotion's, or a landing onto a main
 // base), else OnBase: the merge onto a base that is not main is recorded
 // and the card stays merging until a promotion finds it on main
-// (LANDING.md, "Landed means on main").
+// (LANDING.md, "Landed means on main"). On a stream that lands on its base
+// (store.StreamLandBase) the merge onto its base is the landing: Landed on
+// that base, and nothing is promoted (LANDING.md, "A stream that lands on
+// its base").
 func (t *tick) landGroup(it InboxItem, req EdgeRequest) {
 	var moves []move
 	about := ""
@@ -71,7 +74,10 @@ func (t *tick) landGroup(it InboxItem, req EdgeRequest) {
 			continue
 		}
 		var e card.Event = card.Landed{Head: c.Head, Merge: it.Merge, Reason: it.Reason}
-		if req.Kind == "land" && !it.Main {
+		switch {
+		case req.Kind == "land" && !it.Main && t.landsOnBase(req.Stream):
+			e = card.Landed{Head: c.Head, Merge: it.Merge, Reason: it.Reason, Base: t.v.Streams[req.Stream].Base}
+		case req.Kind == "land" && !it.Main:
 			e = card.OnBase{Head: c.Head, Merge: it.Merge, Base: t.v.Streams[req.Stream].Base}
 		}
 		moves = append(moves, t.producerMove(p, e))
@@ -263,6 +269,21 @@ func onBase(c store.Card) bool {
 	return ok && c.State == "merging"
 }
 
+// promoted is whether c waits for a promotion: on base (onBase) on a stream
+// that lands on main. On a stream that lands on its base (store.StreamLandBase)
+// an on-base record (made before the stream was set to land on its base) is
+// no wait: the card is asked to land again, finds its head on base and
+// lands there (LANDING.md, "A stream that lands on its base").
+func (t *tick) promoted(c store.Card) bool {
+	return onBase(c) && !t.landsOnBase(c.Stream)
+}
+
+// landsOnBase is whether stream s lands its producers on its base, never
+// promoting them to main (store.StreamLandBase).
+func (t *tick) landsOnBase(s string) bool {
+	return t.v.Streams[s].Land == store.StreamLandBase
+}
+
 // landRequests is the land requests step (LAYER-3 "Land"; LANDING.md "The
 // ladder"; the model's LandPicks; AfterKept, AfterNeverHolds): per stream
 // with no land request in flight, the merging producers not on base and not
@@ -286,13 +307,13 @@ func (t *tick) landRequests() {
 	byLane := map[string][]laneCandidate{}
 	for _, s := range sortedKeys(t.v.Streams) {
 		queued := slices.DeleteFunc(t.queued(s), func(c store.Card) bool { return t.judged(c.ID) })
-		if based := slices.DeleteFunc(slices.Clone(queued), func(c store.Card) bool { return !onBase(c) }); len(based) > 0 {
+		if based := slices.DeleteFunc(slices.Clone(queued), func(c store.Card) bool { return !t.promoted(c) }); len(based) > 0 {
 			if lane := t.laneOf(s, "promote"); !t.laneBusy(lane) && !t.lanePlanned(lane) {
 				l := t.o.landing(t.streamFacts(s))
 				byLane[lane] = append(byLane[lane], laneCandidate{kind: "promote", stream: s, lane: lane, cards: based, landing: l, since: t.earliestMerging(based)})
 			}
 		}
-		picks := t.eligible(slices.DeleteFunc(queued, onBase))
+		picks := t.eligible(slices.DeleteFunc(queued, t.promoted))
 		if len(picks) == 0 {
 			continue
 		}
@@ -357,7 +378,7 @@ func (t *tick) earliestMerging(cards []store.Card) time.Time {
 func (t *tick) unlanded() {
 	for _, p := range t.v.Producers("merging") {
 		c, kind := t.v.Cards[p], "land"
-		if onBase(c) {
+		if t.promoted(c) {
 			kind = "promote"
 		}
 		lane := t.laneOf(c.Stream, kind)

@@ -770,6 +770,9 @@ func (m *mover) landed(e Landed) *Refusal {
 	}
 	m.state(m.p.ID, LandedState)
 	why := store.LandedReason
+	if e.Base != "" {
+		why = store.LandedOnBaseReason + e.Base
+	}
 	if e.Merge != "" {
 		why += " at " + e.Merge
 	}

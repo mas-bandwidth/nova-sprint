@@ -73,7 +73,11 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 			return "", RefusalOr(err, broken("the hand landing of "+id+" failed: "+errText(err), "fix what it names, then nova-sprint land "+id+" --reason \"<why>\" again"))
 		}
 	}
-	// landed means on main: a merge onto another base is recorded on base
+	// landed means on main: a merge onto another base is recorded on base;
+	// on a stream that lands on its base the merge onto it is the landing
+	if s.Land == store.StreamLandBase {
+		return e.handLandOnBase(ctx, in, snap, c, s, merge, reason, judgement)
+	}
 	on, err := e.Lander.OnMain(ctx, s, cmp.Or(merge, c.Head))
 	if err != nil {
 		return "", RefusalOr(err, broken("reading whether "+id+" is on main failed: "+errText(err), "make "+s.Repo+" readable from this host, then nova-sprint land "+id+" --reason \"<why>\" again"))
@@ -100,6 +104,26 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 		return fmt.Sprintf("ON BASE %s head=%s merge=%s by hand (landed when %s is on main): %s", id, c.Head, merge, s.Base, line), nil
 	}
 	return fmt.Sprintf("LANDED %s head=%s merge=%s by hand: %s", id, c.Head, merge, line), nil
+}
+
+// handLandOnBase records producer c, merged onto s's base at merge (its
+// head when "": a card already on base with no merge recorded), landed on
+// that base: s lands on its base (store.StreamLandBase), so nothing waits
+// for main (LANDING.md, "A stream that lands on its base").
+func (e *Engine) handLandOnBase(ctx context.Context, in *input, snap store.Snapshot, c store.Card, s store.Stream, merge, reason, judgement string) (string, error) {
+	if judgement == "" {
+		judgement = openLand(snap, c.ID)
+	}
+	merge = cmp.Or(merge, c.Head)
+	r := steps.Request{Card: c.ID, Event: card.Landed{Head: c.Head, Merge: merge, Reason: "by hand: " + reason, Base: s.Base}, Judgement: judgement}
+	if judgement != "" {
+		r.Answer = "land"
+	}
+	line, err := e.move(ctx, in, snap, fixed(r), c.ID)
+	if err != nil {
+		return "", RefusalOr(err, broken("merged at "+merge+" but not recorded: "+errText(err), "nova-sprint land "+c.ID+" --reason \"<why>\" again (the head is on base, so it records at once)"))
+	}
+	return fmt.Sprintf("LANDED %s head=%s merge=%s on %s by hand: %s", c.ID, c.Head, merge, s.Base, line), nil
 }
 
 // branchOf is producer c's branch: its latest work consumer's (a producer

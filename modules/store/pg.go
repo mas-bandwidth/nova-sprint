@@ -129,6 +129,13 @@ const round31Hash = "c66a2c0674ff709923dcca09806a832982353c50726adbf85e7ab4305db
 // stream no card names is removed), then the new hash is recorded.
 const round32Hash = "be93f30090944b90de4d539e04ce15497ec426b2d07c0a0d7136ab02dc8a4c54"
 
+// round33Hash is the schema hash of round 33's schema.sql
+// (testdata/schema-round33.sql): its streams have no land column. Running
+// schema.sql on it adds streams.land, empty (landed on main) on every stream
+// (round 34: a stream may land its producers on its base), then the new
+// hash is recorded.
+const round33Hash = "2290f9236111cbbb97e01d98a2aa169a11b3faadf0c59b69f8d5e73d2c17127a"
+
 // schemaHash is the sha256, in hex, of the schema the binary carries with
 // comments, indentation and blank lines stripped, so editing a comment does
 // not refuse every store.
@@ -400,7 +407,8 @@ func migrateBlocked(ctx context.Context, tx pgx.Tx) error {
 
 // migrateLanded moves every producer of the current epoch recorded landed
 // before landed meant on main (Glenn, 2026-11-08: "to me landed means on
-// main"; its reason does not start with LandedReason, the v1 import's
+// main"; its reason does not start with LandedReason, the v1 import's and
+// those landed on a base their stream lands on, LandedOnBaseReason,
 // excluded) back to merging, on base at the merge its reason names
 // ("landed at <merge>"; none named: on base with none, and the promotion
 // checks its head), through one op of the protocol (actor store-migrate),
@@ -414,8 +422,8 @@ func migrateLanded(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `SELECT c.id, c.reason, s.base FROM sprint.cards c
 		JOIN sprint.streams s ON s.epoch = c.epoch AND s.name = c.stream
 		JOIN sprint.epoch e ON e.id = 1 AND e.n = c.epoch
-		WHERE c.kind = 'producer' AND c.state = 'landed' AND c.reason NOT LIKE $1 AND c.reason NOT LIKE $2
-		ORDER BY c.id`, LandedReason+"%", ImportedReason+"%")
+		WHERE c.kind = 'producer' AND c.state = 'landed' AND c.reason NOT LIKE $1 AND c.reason NOT LIKE $2 AND c.reason NOT LIKE $3
+		ORDER BY c.id`, LandedReason+"%", ImportedReason+"%", LandedOnBaseReason+"%")
 	if err != nil {
 		return fmt.Errorf("store: migrate: reading the producers recorded landed off main: %w", err)
 	}

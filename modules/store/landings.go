@@ -11,11 +11,18 @@ import (
 // as landed: it landed before this run, so it is no landing of the sprint.
 const ImportedReason = "its producer landed in v1"
 
-// LandedReason starts the reason of every producer recorded landed: its
-// merge is on main (LANDING.md, "Landed means on main"). A landed producer
-// whose reason does not start with it was recorded before landed meant on
-// main, and Migrate moves it back to merging (migrateLanded).
+// LandedReason starts the reason of every producer recorded landed on a
+// stream that lands on main: its merge is on main (LANDING.md, "Landed
+// means on main"). A landed producer whose reason starts with neither it
+// nor LandedOnBaseReason was recorded before landed meant on main, and
+// Migrate moves it back to merging (migrateLanded).
 const LandedReason = "landed on main"
+
+// LandedOnBaseReason starts the reason of a producer recorded landed on a
+// stream that lands on its base (Stream.Land base): its merge is on that
+// base, which is never promoted to main ("landed on base <base> at
+// <merge>"). Migrate leaves it landed.
+const LandedOnBaseReason = "landed on base "
 
 // OnBasePrefix starts the reason of a merging producer whose head is merged
 // onto its stream's base, a branch that is not main: the base merge is
@@ -46,6 +53,24 @@ func BaseMerge(reason string) (string, bool) {
 		merge = ""
 	}
 	return merge, true
+}
+
+// LandedMerge is the merge a landed producer's reason records ("landed on
+// main at <merge>", or "landed on base <base> at <merge>"), and whether it
+// records one.
+func LandedMerge(reason string) (string, bool) {
+	rest, ok := strings.CutPrefix(reason, LandedReason+" at ")
+	if !ok {
+		var after string
+		if after, ok = strings.CutPrefix(reason, LandedOnBaseReason); ok {
+			_, rest, ok = strings.Cut(after, " at ")
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	merge, _, _ := strings.Cut(rest, ":")
+	return merge, merge != ""
 }
 
 // LandedIn is how many producers an accepted event moved to landed (the

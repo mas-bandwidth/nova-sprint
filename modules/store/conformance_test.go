@@ -58,6 +58,7 @@ func RunConformance(t *testing.T, newStore func(t *testing.T) Store) {
 		"identity":                identity,
 		"stream settings":         streamSettings,
 		"stream gates":            streamGates,
+		"stream land":             streamLand,
 		"lesson columns":          lessonColumns,
 		"review and row reason":   reviewAndRowReason,
 		"finding":                 finding,
@@ -703,6 +704,33 @@ func streamGates(h *harness) {
 	var old Stream
 	require.NoError(h.t, json.Unmarshal([]byte(`{"name":"s1","repo":"r","base":"main","held":false,"pos":1,"mode":"auto","forge":""}`), &old))
 	assert.Nil(h.t, old.Gates, "an image from before round 31 has no gates")
+}
+
+// Round 34: where a stream's producers are landed is stream state. A
+// stream lands on main ("") by default; set land takes base or main,
+// refused when unchanged or out of the closed set; a put stream keeps it
+// (a removed stream comes back landing on main); the images carry it, and
+// an image logged before round 34 reads as main.
+func streamLand(h *harness) {
+	h.seed()
+	assert.Equal(h.t, StreamLandMain, h.snap().Streams["s1"].Land, "main by default")
+	r := h.ok(h.op("base", nil, SetStreamLand{"s1", StreamLandBase}))
+	assert.Equal(h.t, StreamLandBase, r.After.Streams["s1"].Land)
+	h.refused(h.op("again", nil, SetStreamLand{"s1", StreamLandBase}), `stream s1's land is already "base"`)
+	h.refused(h.op("none", nil, SetStreamLand{"s9", StreamLandBase}), "stream s9 does not exist")
+	h.ok(h.op("put keeps it", nil, PutStream{Name: "s1", Repo: s1.Repo, Base: "port/c2", Pos: 1}))
+	assert.Equal(h.t, StreamLandBase, h.snap().Streams["s1"].Land, "a put stream keeps its land")
+	assert.Equal(h.t, h.snap(), Rebuild(h.events()), "the images carry the land")
+	h.ok(h.op("main", nil, SetStreamLand{"s1", StreamLandMain}))
+	assert.Equal(h.t, StreamLandMain, h.snap().Streams["s1"].Land)
+	assert.Equal(h.t, h.snap(), Rebuild(h.events()))
+	h.invalid(map[string]Op{
+		"unknown land": h.op("x", nil, SetStreamLand{"s1", "dev"}),
+		"land twice":   h.op("x", nil, SetStreamLand{"s1", StreamLandBase}, SetStreamLand{"s1", StreamLandMain}),
+	})
+	var old Stream
+	require.NoError(h.t, json.Unmarshal([]byte(`{"name":"s1","repo":"r","base":"main","held":false,"pos":1,"mode":"auto","forge":""}`), &old))
+	assert.Equal(h.t, StreamLandMain, old.Land, "an image from before round 34 lands on main")
 }
 
 // Round 22: a row's width and tiers are configuration, the roster's, read

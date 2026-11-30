@@ -632,6 +632,39 @@ func TestFunctionalMigrateRound32(t *testing.T) {
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
 }
 
+// TestFunctionalMigrateRound33 is a round 33 store upgraded in place: its
+// streams gain land, main (”) on each, and a stream then lands on its
+// base; a producer recorded landed on its base is not moved back to
+// merging by a later Migrate.
+func TestFunctionalMigrateRound33(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round33.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round33Hash + "' WHERE id = 1",
+		"INSERT INTO sprint.streams (name, repo, base, epoch) VALUES ('s1', 'o/r', 'port/c2', 1)"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round33Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 33}, id)
+	p := openPG(t, dsn) // Migrate
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	assert.Equal(t, StreamLandMain, h.snap().Streams["s1"].Land, "a migrated stream lands on main")
+	h.ok(h.op("base", nil, SetStreamLand{"s1", StreamLandBase}))
+	h.ok(h.op("card", nil, PutCard{ID: "p1", Kind: "producer", Stream: "s1", Tier: "pro", Brief: "b"}))
+	h.ok(h.op("landed", nil, SetCardState{"p1", "landed"}, SetCardReason{"p1", LandedOnBaseReason + "port/c2 at abc"}))
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
+	got := h.snap().Cards["p1"]
+	assert.Equal(t, []string{"landed", "landed on base port/c2 at abc"}, []string{got.State, got.Reason}, "Migrate leaves a card landed on its base landed")
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
 // columns is every sprint table's columns in their order, the order a
 // positional INSERT (pg_dump --inserts) fills them in.
 func columns(t *testing.T, c *pgx.Conn) map[string][]string {
@@ -1255,42 +1288,42 @@ func TestFunctionalSchemaEnforces(t *testing.T) {
 		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, holder, epoch) VALUES ('k3', 'work', 'pro', 'c1', 's9', 'ready', 'w1', 1)`:           "cards_consumer_stream_check",
 		"INSERT INTO sprint.judgements (id, kind, state, opened_at, closed_at, epoch) VALUES ('j1', 'red', 'answered', now(), now() - interval '1 hour', 1)": "judgements_order_check",
 		// the cards_fixed trigger: kind, of and stream never change, and of names a producer
-		`UPDATE sprint.cards SET "of" = NULL WHERE id = 'u1'`:                                                                                                        "cards_fixed_check",
-		`UPDATE sprint.cards SET "of" = 'c0' WHERE id = 'u1'`:                                                                                                        "cards_fixed_check",
-		`UPDATE sprint.cards SET "of" = 'c9' WHERE id = 'u1'`:                                                                                                        "cards_fixed_check",
-		"UPDATE sprint.cards SET kind = 'sentinel' WHERE id = 'c1'":                                                                                                  "cards_fixed_check",
-		"UPDATE sprint.cards SET kind = 'read' WHERE id = 'u1'":                                                                                                      "cards_fixed_check",
-		"UPDATE sprint.cards SET stream = 's9' WHERE id = 'c1'":                                                                                                      "cards_fixed_check",
-		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('k3', 'read', 'pro', 'u1', 's1', 'ready', 1)`:                                 "cards_of_producer_check",
-		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('k3', 'read', 'pro', 'c9', 's1', 'ready', 1)`:                                 "cards_of_producer_check",
-		"UPDATE sprint.cards SET needs = '{c1}' WHERE id = 'u1'":                                                                                                     "cards_needs_check",
-		"UPDATE sprint.cards SET priority = 'read' WHERE id = 'c1'":                                                                                                  "cards_priority_check",
-		"UPDATE sprint.cards SET priority = 'high' WHERE id = 'u1'":                                                                                                  "cards_consumer_priority_check",
-		"UPDATE sprint.cards SET prior_head = 'x' WHERE id = 'u2'":                                                                                                   "cards_prior_head_check",
-		"UPDATE sprint.cards SET prior_head = 'x' WHERE id = 'c1'":                                                                                                   "cards_prior_head_check",
-		"UPDATE sprint.cards SET bounces = 1 WHERE id = 'u1'":                                                                                                        "cards_bounces_check",
-		"UPDATE sprint.cards SET cost = 1 WHERE id = 'c1'":                                                                                                           "cards_producer_cost_check",
-		"UPDATE sprint.cards SET priced = true WHERE id = 'c1'":                                                                                                      "cards_producer_cost_check",
-		"UPDATE sprint.cards SET result = 'ok' WHERE id = 'c1'":                                                                                                      "cards_producer_result_check",
-		"UPDATE sprint.cards SET priority = NULL WHERE id = 'c1'":                                                                                                    `"priority"`,
-		"UPDATE sprint.cards SET prior_head = NULL WHERE id = 'u1'":                                                                                                  `"prior_head"`,
-		"UPDATE sprint.cards SET bounces = NULL WHERE id = 'c1'":                                                                                                     `"bounces"`,
-		"UPDATE sprint.cards SET cost = NULL WHERE id = 'u1'":                                                                                                        `"cost"`,
-		"UPDATE sprint.cards SET priced = NULL WHERE id = 'u1'":                                                                                                      `"priced"`,
-		"UPDATE sprint.cards SET after = '{c1}' WHERE id = 'u1'":                                                                                                     "cards_after_check",
-		"UPDATE sprint.cards SET after = NULL WHERE id = 'c1'":                                                                                                       `"after"`,
-		"INSERT INTO sprint.cards (id, kind, tier, stream, state, brief, epoch) VALUES ('g3', 'sentinel', 'pro', 's1', 'ready', 'x', 1)":                             "cards_brief_check",
-		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('g3', 'sentinel', 'pro', 'c1', 's1', 'ready', 1)`:                             "cards_of_check",
-		"INSERT INTO sprint.cards (id, kind, tier, stream, state, holder, epoch) VALUES ('g3', 'sentinel', 'pro', 's1', 'ready', 'w1', 1)":                           "cards_holder_check",
-		"UPDATE sprint.rows SET held = NULL":                                                                                                                         `"held"`,
-		"INSERT INTO sprint.cards (id, kind, tier, stream, state, epoch) VALUES ('c3', 'producer', 'pro', 's9', 'ready', 1)":                                         "cards_epoch_stream_fkey",
-		"INSERT INTO sprint.cards (id, kind, tier, stream, state, epoch) VALUES ('c3', 'producer', 'pro', 's1', 'ready', 2)":                                         "cards_epoch_stream_fkey",
-		"INSERT INTO sprint.cards (id, stream, state, epoch) VALUES ('c3', 's1', 'ready', 1)":                                                                        `"kind"`,
-		"INSERT INTO sprint.rows (name, state, epoch) VALUES ('w2', 'asleep', 1)":                                                                                    "rows_state_check",
-		"UPDATE sprint.rows SET state = 'blocked'":                                                                                                                   "rows_state_check",
-		"UPDATE sprint.rows SET session = NULL":                                                                                                                      `"session"`,
-		"INSERT INTO sprint.epoch (id, n) VALUES (2, 5)":                                                                                                             "epoch_id_check",
-		"INSERT INTO sprint.meta (id, schema) VALUES (2, 1)":                                                                                                         "meta_id_check",
+		`UPDATE sprint.cards SET "of" = NULL WHERE id = 'u1'`:                                                                              "cards_fixed_check",
+		`UPDATE sprint.cards SET "of" = 'c0' WHERE id = 'u1'`:                                                                              "cards_fixed_check",
+		`UPDATE sprint.cards SET "of" = 'c9' WHERE id = 'u1'`:                                                                              "cards_fixed_check",
+		"UPDATE sprint.cards SET kind = 'sentinel' WHERE id = 'c1'":                                                                        "cards_fixed_check",
+		"UPDATE sprint.cards SET kind = 'read' WHERE id = 'u1'":                                                                            "cards_fixed_check",
+		"UPDATE sprint.cards SET stream = 's9' WHERE id = 'c1'":                                                                            "cards_fixed_check",
+		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('k3', 'read', 'pro', 'u1', 's1', 'ready', 1)`:       "cards_of_producer_check",
+		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('k3', 'read', 'pro', 'c9', 's1', 'ready', 1)`:       "cards_of_producer_check",
+		"UPDATE sprint.cards SET needs = '{c1}' WHERE id = 'u1'":                                                                           "cards_needs_check",
+		"UPDATE sprint.cards SET priority = 'read' WHERE id = 'c1'":                                                                        "cards_priority_check",
+		"UPDATE sprint.cards SET priority = 'high' WHERE id = 'u1'":                                                                        "cards_consumer_priority_check",
+		"UPDATE sprint.cards SET prior_head = 'x' WHERE id = 'u2'":                                                                         "cards_prior_head_check",
+		"UPDATE sprint.cards SET prior_head = 'x' WHERE id = 'c1'":                                                                         "cards_prior_head_check",
+		"UPDATE sprint.cards SET bounces = 1 WHERE id = 'u1'":                                                                              "cards_bounces_check",
+		"UPDATE sprint.cards SET cost = 1 WHERE id = 'c1'":                                                                                 "cards_producer_cost_check",
+		"UPDATE sprint.cards SET priced = true WHERE id = 'c1'":                                                                            "cards_producer_cost_check",
+		"UPDATE sprint.cards SET result = 'ok' WHERE id = 'c1'":                                                                            "cards_producer_result_check",
+		"UPDATE sprint.cards SET priority = NULL WHERE id = 'c1'":                                                                          `"priority"`,
+		"UPDATE sprint.cards SET prior_head = NULL WHERE id = 'u1'":                                                                        `"prior_head"`,
+		"UPDATE sprint.cards SET bounces = NULL WHERE id = 'c1'":                                                                           `"bounces"`,
+		"UPDATE sprint.cards SET cost = NULL WHERE id = 'u1'":                                                                              `"cost"`,
+		"UPDATE sprint.cards SET priced = NULL WHERE id = 'u1'":                                                                            `"priced"`,
+		"UPDATE sprint.cards SET after = '{c1}' WHERE id = 'u1'":                                                                           "cards_after_check",
+		"UPDATE sprint.cards SET after = NULL WHERE id = 'c1'":                                                                             `"after"`,
+		"INSERT INTO sprint.cards (id, kind, tier, stream, state, brief, epoch) VALUES ('g3', 'sentinel', 'pro', 's1', 'ready', 'x', 1)":   "cards_brief_check",
+		`INSERT INTO sprint.cards (id, kind, tier, "of", stream, state, epoch) VALUES ('g3', 'sentinel', 'pro', 'c1', 's1', 'ready', 1)`:   "cards_of_check",
+		"INSERT INTO sprint.cards (id, kind, tier, stream, state, holder, epoch) VALUES ('g3', 'sentinel', 'pro', 's1', 'ready', 'w1', 1)": "cards_holder_check",
+		"UPDATE sprint.rows SET held = NULL":                                                                                               `"held"`,
+		"INSERT INTO sprint.cards (id, kind, tier, stream, state, epoch) VALUES ('c3', 'producer', 'pro', 's9', 'ready', 1)":               "cards_epoch_stream_fkey",
+		"INSERT INTO sprint.cards (id, kind, tier, stream, state, epoch) VALUES ('c3', 'producer', 'pro', 's1', 'ready', 2)":               "cards_epoch_stream_fkey",
+		"INSERT INTO sprint.cards (id, stream, state, epoch) VALUES ('c3', 's1', 'ready', 1)":                                              `"kind"`,
+		"INSERT INTO sprint.rows (name, state, epoch) VALUES ('w2', 'asleep', 1)":                                                          "rows_state_check",
+		"UPDATE sprint.rows SET state = 'blocked'":                                                                                         "rows_state_check",
+		"UPDATE sprint.rows SET session = NULL":                                                                                            `"session"`,
+		"INSERT INTO sprint.epoch (id, n) VALUES (2, 5)":                                                                                   "epoch_id_check",
+		"INSERT INTO sprint.meta (id, schema) VALUES (2, 1)":                                                                               "meta_id_check",
 		"INSERT INTO sprint.events (seq, op, actor, kind, accepted, receipt, at, epoch) SELECT 99, op, actor, kind, accepted, receipt, at, epoch FROM sprint.events": "events_op_key",
 		"INSERT INTO sprint.policy (kind, name, body, active, actor, at) VALUES ('data', 'a', '', true, 'x', now()), ('data', 'b', '', true, 'x', now())":            "policy_one_active",
 	} {

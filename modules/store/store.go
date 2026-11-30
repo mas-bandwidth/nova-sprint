@@ -85,6 +85,7 @@ var (
 	PolicyKinds = []string{"script", "data"}
 	Tiers       = []string{"flash", "pro", "heavy", "frontier"} // a card's tier
 	StreamModes = []string{StreamAuto, "group", "hand"}         // how a stream's producers land
+	StreamLands = []string{StreamLandMain, StreamLandBase}      // where a stream's producers are landed
 )
 
 // JoinTiers is tiers as a row's advertised list: the known ones in Tiers'
@@ -111,6 +112,19 @@ func SplitTiers(s string) []string {
 
 // StreamAuto is a stream's mode when none is given.
 const StreamAuto = "auto"
+
+// StreamLandMain and StreamLandBase are where a stream's producers are
+// landed (Stream.Land). Main, the default (stored as ""): a merge onto a
+// base that is not the repository's default branch is recorded on base and
+// the producer lands when a promotion carries it to main (LANDING.md,
+// "Landed means on main"). Base: the producer lands when its merge is on
+// the stream's base, and nothing is promoted (a long-lived branch that
+// never merges into main, e.g. a trial port/<lang>; LANDING.md, "A stream
+// that lands on its base").
+const (
+	StreamLandMain = ""
+	StreamLandBase = "base"
+)
 
 // Op is one operation: conditions that must all hold and writes that all land,
 // or nothing does.
@@ -158,6 +172,9 @@ type Stream struct {
 	Mode  string   `json:"mode"`
 	Forge string   `json:"forge"`
 	Gates []string `json:"gates,omitempty"`
+	// Land is where the stream's producers are landed: StreamLandMain ("",
+	// the default) or StreamLandBase (round 34).
+	Land string `json:"land,omitempty"`
 	// Removed is set by RemoveStream (round 33): no card of the epoch names
 	// the stream and the coordinator removed it (Glenn, 2026-11-15). A
 	// removed stream is in no read (Snapshot, Read, Rebuild and Fold leave

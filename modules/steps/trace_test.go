@@ -35,10 +35,10 @@ func modelDefaults(t *testing.T) {
 	t.Cleanup(func() { Engine.Limits.EscalateAfter = was })
 }
 
-// traceScenarios are the model's four, with the constants its cfgs carry.
+// traceScenarios are the model's five, with the constants its cfgs carry.
 var traceScenarios = map[string]struct {
 	budget, pack int
-}{"pre": {2, 2}, "deal": {2, 2}, "land": {2, 2}, "burst": {1, 1}}
+}{"pre": {2, 2}, "deal": {2, 2}, "land": {2, 2}, "landbase": {2, 2}, "burst": {1, 1}}
 
 // traceWalk is one scenario's world and its trace.
 type traceWalk struct {
@@ -118,13 +118,16 @@ func newTraceWalk(t *testing.T, scen string, seed int64) *traceWalk {
 	w := &traceWalk{sim: newSim(t), scen: scen, sc: TraceScenario{Tiers: []string{"pro", "heavy"}}, rng: rand.New(rand.NewSource(seed)),
 		stamp: map[string]int{}, reqID: map[string]string{}, phase: "idle"}
 	w.ask = traceAsker{w}
-	landLike := scen == "land" || scen == "burst"
+	landLike := scen == "land" || scen == "landbase" || scen == "burst"
 	w.stream("s1")
 	w.stream("s2")
 	if landLike {
 		s2 := w.snap().Streams["s2"]
 		s2.Base = "sprint/s2"
 		w.must("s2 base", store.PutStream{Name: s2.Name, Repo: s2.Repo, Base: s2.Base, Pos: s2.Pos})
+	}
+	if scen == "landbase" { // the model's BaseLands: s2 lands on its base
+		w.must("s2 land", store.SetStreamLand{Stream: "s2", Land: store.StreamLandBase})
 	}
 	w.row("r1", 1, "pro")
 	w.row("r2", 2, "pro", "heavy")
@@ -250,7 +253,7 @@ func (w *traceWalk) step() {
 	if blind || slices.ContainsFunc(w.inflight, func(r EdgeRequest) bool { _, sent := w.sent[r.ID]; return !sent }) {
 		moves = append(moves, w.edgeOne)
 	}
-	if blind || w.scen != "burst" {
+	if blind || w.scen != "burst" && w.scen != "landbase" {
 		moves = append(moves, w.envOne)
 	}
 	if len(w.openLand()) > 0 { // the coordinator answers only what is open
@@ -364,7 +367,7 @@ func (w *traceWalk) admTLA() string {
 // envOne is the scenario's environment: pre lifts s2's hold and flips r2;
 // deal flips r1, takes r2 off the bus and back (D1'), or moves s1's base
 // under p so the re-proof refuses it and admits it again (Refuse, Admit);
-// land holds and lifts s1; burst has none.
+// land holds and lifts s1; landbase and burst have none.
 func (w *traceWalk) envOne() {
 	w.pick()
 	s := w.snap()
@@ -457,7 +460,7 @@ func (w *traceWalk) edgeOne() {
 		if req.Kind == "promote" {
 			it.Landed = req.Merges
 		}
-		if (w.scen == "land" || w.scen == "burst") && w.rng.Intn(2) == 0 {
+		if (w.scen == "land" || w.scen == "landbase" || w.scen == "burst") && w.rng.Intn(2) == 0 {
 			it.Outcome, it.Landed = "red", nil
 		}
 	}
@@ -496,9 +499,12 @@ func (w *traceWalk) answerOne() {
 	c := w.snap().Cards[p]
 	head := c.Head
 	switch choice {
-	case "land": // landed only on main: s1's base, or s2's merged into main by hand (the model's HandOnMain)
+	case "land": // landed only on main: s1's base, or s2's merged into main by hand (the model's HandOnMain); in landbase s2's on its base (HandLands)
 		r.Card, r.Event = p, card.Landed{Head: head, Merge: Sha(90), Reason: "by hand: the walk"}
-		if c.Stream == "s2" && !onBase(c) {
+		switch {
+		case c.Stream == "s2" && w.scen == "landbase":
+			r.Event = card.Landed{Head: head, Merge: Sha(90), Reason: "by hand: the walk", Base: "sprint/s2"}
+		case c.Stream == "s2" && !onBase(c):
 			r.Event = card.OnBase{Head: head, Merge: Sha(90), Base: "sprint/s2"}
 		}
 	case "fix":
@@ -637,7 +643,7 @@ func TestTraceFixtures(t *testing.T) { // unitlint: serial, modelDefaults writes
 	if dir != "" && !filepath.IsAbs(dir) {
 		dir = filepath.Join("..", "..", dir) // relative to the repository root, as CI gives it
 	}
-	for _, scen := range []string{"pre", "deal", "land", "burst"} {
+	for _, scen := range []string{"pre", "deal", "land", "landbase", "burst"} {
 		for seed := int64(1); seed <= 3; seed++ {
 			w := newTraceWalk(t, scen, seed)
 			for i := 0; i < 150; i++ {
