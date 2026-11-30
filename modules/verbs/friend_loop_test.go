@@ -63,3 +63,36 @@ func TestBeatWithoutFlagsSaysItIsABenchs(t *testing.T) {
 	}
 	want(t, w.do("alice", "beat", "--load1", "x", "--cores", "1", "--slots-used", "0", "--slots-total", "1"), 2, "--load1 takes")
 }
+
+// A held worker in a stopped sprint is told the sprint is stopped: the hold
+// is the lesser news, and start is the coordinator's.
+func TestNextHeldInAStoppedSprintKeepsTheStop(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	delete(s.Cards, "p2.r1")
+	bob := s.Rows["bob"]
+	bob.Held, bob.Reason = true, "r"
+	s.Rows["bob"] = bob
+	s.Stopped, s.StopReason = true, "maintenance"
+	w := worldFrom(t, s)
+	activePolicy(t, w)
+	r := w.do("bob", "next")
+	want(t, r, 0, "the sprint is stopped (maintenance)")
+	if strings.Contains(r.Output, "is held") {
+		t.Fatal(r.Output)
+	}
+}
+
+// Inside Nexus, a bus that cannot be asked is the operator's, not a hook the
+// server lacks: the not-on-the-bus wording is for that case alone.
+func TestNexusBusFailureIsNotAMissingHook(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.e.BusOwner = BusOwnerNexus
+	w.bus.err = errText0("redis: connection refused")
+	r := w.do("alice", "take", "p1.w1@1")
+	want(t, r, 2, "nova-bus who failed", "tell the Nexus operator")
+	if strings.Contains(r.Output, "has none running") || strings.Contains(r.Output, "Monitor") {
+		t.Fatal(r.Output)
+	}
+}

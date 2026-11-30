@@ -56,6 +56,11 @@ type Store interface {
 	// with prefix, in name order (none is an empty list), from the policy
 	// table in one read: a friend's sprint settings (friend:<name>).
 	NewestData(ctx context.Context, prefix string) ([]PolicyVersion, error)
+	// Work returns the work board's items (sprint.work, round 36) in id
+	// order: every open one, and each closed one closed at or after since
+	// (a zero since: every one). One read on an index of the open items, so
+	// a read of the open board does not grow with its history.
+	Work(ctx context.Context, since time.Time) ([]WorkItem, error)
 }
 
 // MaxEvents caps one Events call.
@@ -313,6 +318,18 @@ type PolicyVersion struct {
 	At      time.Time `json:"at"`
 }
 
+// WorkItem is one item of the work board (sprint.work, round 36): global,
+// as the policy is (a clear keeps it), outside the snapshot. The store keeps
+// the item's body as the verbs wrote it (modules/verbs workboard.go) and
+// reads none of it; Open says the item is open, claimed or blocked (not done
+// or dropped), and At is when it was last written.
+type WorkItem struct {
+	ID   string    `json:"id"`
+	Body string    `json:"body"`
+	Open bool      `json:"open"`
+	At   time.Time `json:"at"`
+}
+
 // State is a set of full rows by key: the rows an operation touched, before
 // or after it. Epoch is set only on the after-state of a clear: the epoch it
 // opened. Cursors maps a cursor's name to its seq.
@@ -326,6 +343,7 @@ type State struct {
 	Cursors    map[string]int64      `json:"cursors,omitempty"`
 	Stop       *Stop                 `json:"stop,omitempty"`
 	Identity   *Identity             `json:"identity,omitempty"`
+	Work       map[string]WorkItem   `json:"work,omitempty"`
 }
 
 // Stop is the sprint's stop: one value for the whole store, as the epoch

@@ -40,7 +40,8 @@
 #     VerbFenceNever{Retried,Dealt}, beside it, must be violated
 #   WorkBoard.tla with WorkBoard.cfg (the work board: claim, lease, block,
 #     done handing the next item) must pass; its witnesses WorkBoard{DoubleClaim,
-#     Stops} and reach checks WorkBoardNever{Reclaimed,UnblockedClaimed,HandsNext}
+#     Stops} and reach checks WorkBoardNever{Reclaimed,UnblockedClaimed,HandsNext,
+#     Renewed,Woken}
 #     must be violated
 #   Hook.tla with Hook.cfg (the sprint hook bound to the bus hook)
 #                                      must pass            (TLC exit 0);
@@ -334,9 +335,9 @@ done
 # WorkBoard's reversed witnesses (a claim on its stale read: two friends on
 # one item; done and block handing back nothing: a friend stopped at a wall)
 # and reach checks (an item reclaimed after a lease ran out; an unblocked
-# item claimed again; a done or block handing back the next item), each a
-# cfg on WorkBoard.tla.
-for m in DoubleClaim Stops NeverReclaimed NeverUnblockedClaimed NeverHandsNext; do
+# item claimed again; a done or block handing back the next item; a lease
+# renewed; a wake sent), each a cfg on WorkBoard.tla.
+for m in DoubleClaim Stops NeverReclaimed NeverUnblockedClaimed NeverHandsNext NeverRenewed NeverWoken; do
     run "witness-WorkBoard$m" violate . "WorkBoard$m.cfg" WorkBoard.tla 1
 done
 

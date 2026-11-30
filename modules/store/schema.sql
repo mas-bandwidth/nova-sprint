@@ -429,3 +429,19 @@ CREATE TABLE IF NOT EXISTS sprint.cursors (
     name text   PRIMARY KEY,
     seq  bigint NOT NULL CHECK (seq >= 0)
 );
+
+-- Round 36: the work board, a shared list of ad-hoc work between friends
+-- outside the sprint (modules/verbs/workboard.go). Global, as the policy is: a
+-- clear keeps it. The store keeps each item's body as the verbs wrote it and
+-- reads none of it; open is false once the item is done or dropped, and at is
+-- its last write. work_open serves the read of the open board, so a friend's
+-- next does not grow with the board's history; work_at the closed items of a
+-- window (work list --all).
+CREATE TABLE IF NOT EXISTS sprint.work (
+    id   text        PRIMARY KEY CHECK (id <> ''),
+    body text        NOT NULL,
+    open boolean     NOT NULL,
+    at   timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_open ON sprint.work (id) WHERE open;
+CREATE INDEX IF NOT EXISTS work_at ON sprint.work (at) WHERE NOT open;

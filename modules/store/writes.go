@@ -366,6 +366,20 @@ func (w *work) writeCursor(v SetCursor) (string, error) {
 	return "", w.putCursor(v.Name, seq, ok, v.Seq)
 }
 
+// writeWork inserts or overwrites a work board item at the op's time; the
+// same item again (body and openness unchanged) is refused, like every set
+// write.
+func (w *work) writeWork(v PutWork) (string, error) {
+	old, ok, err := w.tx.workItem(v.ID)
+	if err != nil {
+		return "", err
+	}
+	if ok && old.Body == v.Body && old.Open == v.Open {
+		return "work item " + v.ID + " already has the given body", nil
+	}
+	return "", w.putWork(old, ok, WorkItem{ID: v.ID, Body: v.Body, Open: v.Open, At: w.op.At})
+}
+
 // addPolicy adds the next policy version, inactive.
 func (w *work) addPolicy(v PutPolicy) (string, error) {
 	last, _, err := w.tx.policies()
