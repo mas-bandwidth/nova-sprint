@@ -423,6 +423,15 @@ When a receipt prints a bare `nova-sprint` command, run it through `sprint_env`
 in this shell. Preserve the receipt's arguments, including `--as`, generation
 and epoch. The environment variable supplies your row only when `--as` is absent.
 
+A Nexus AI acts as `nexus/<name>` (Nexus adds the prefix): that is the seat of
+`<name>`, the same row and the same nova-config friend, never a row of its own.
+`--as nexus/rowan`, `NOVA_SPRINT_AS=nexus/rowan` and a row named so in `hold`,
+`unhold`, `retire`, `unhook` or `show` all mean `rowan`; the store, receipts,
+the board and policy see only `rowan` (a policy rule for `rowan` matches its
+Nexus session). A hook that `nova-bus who` shows as `nexus/rowan` is row
+`rowan`'s presence, and the run's bus messages to row `rowan` go to that bus
+name. A real name holds no `/`: any other name with one is refused.
+
 ### Work a dealt card
 
 A `DEAL` puts the card in your hand immediately. Run every card in your hand,

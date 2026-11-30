@@ -128,8 +128,9 @@ func (e *Engine) Execute(ctx context.Context, args []string) Result {
 	}
 	in, f := parse(v, rest, e.Actor)
 	if f != nil {
-		// a verb that acts as a name refuses an absent name before its usage
-		if in != nil && v.actsAsName() {
+		// a verb that acts as a name refuses an absent name before its usage;
+		// a name with a '/' that is no seat is refused as itself (store.Seat)
+		if _, seat := store.Seat(in.actor); in != nil && seat && v.actsAsName() {
 			if err := e.onBus(ctx, in.actor); err != nil {
 				return failed(v.name, classify(err))
 			}
