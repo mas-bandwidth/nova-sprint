@@ -130,7 +130,7 @@ func (e *Engine) Execute(ctx context.Context, args []string) Result {
 	if f != nil {
 		// a verb that acts as a name refuses an absent name before its usage;
 		// a name with a '/' that is no seat is refused as itself (store.Seat)
-		if _, seat := store.Seat(in.actor); in != nil && seat && v.actsAsName() {
+		if in != nil && v.actsAsName() && seated(in.actor) {
 			if err := e.onBus(ctx, in.actor); err != nil {
 				return failed(v.name, classify(err))
 			}
@@ -167,6 +167,12 @@ func (e *Engine) call(ctx context.Context, v *verb, in *input) (string, error) {
 		return e.withUnseen(ctx, in, out), nil
 	}
 	return v.run(e, ctx, in, store.Snapshot{})
+}
+
+// seated is whether name holds no '/' but a nexus/ prefix (store.Seat).
+func seated(name string) bool {
+	_, ok := store.Seat(name)
+	return ok
 }
 
 func failed(verb string, f *Fail) Result {
