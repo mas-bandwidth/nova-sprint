@@ -38,6 +38,11 @@
 #                                      must pass            (TLC exit 0);
 #     its witnesses VerbFence{OneTry,OneTryCoarse,NoOwn} and reach checks
 #     VerbFenceNever{Retried,Dealt}, beside it, must be violated
+#   AttemptGroup.tla with AttemptGroup.cfg, AttemptGroupSmall.cfg and
+#     AttemptGroupNoReview.cfg (ultracode mode: a worker's attempts and
+#     reviewers on one card) must pass; its witnesses AttemptGroup{LateSibling,
+#     NoQuorum,NoWait,KeepsReviewers,NoSweep} and reach checks
+#     AttemptGroupNever{Submits,Fixes,Drops} must report a violation
 #   Hook.tla with Hook.cfg (the sprint hook bound to the bus hook)
 #                                      must pass            (TLC exit 0);
 #     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole} and reach checks
@@ -235,6 +240,9 @@ run AnsweredQuiet pass . AnsweredQuiet.cfg AnsweredQuiet.tla 2
 run JudgementId pass . JudgementId.cfg JudgementId.tla 2
 run JudgementIdEpisode pass . JudgementIdEpisode.cfg JudgementId.tla 2
 run Hook pass . Hook.cfg Hook.tla 2
+run AttemptGroup pass . AttemptGroup.cfg AttemptGroup.tla 4
+run AttemptGroupSmall pass . AttemptGroupSmall.cfg AttemptGroup.tla 2
+run AttemptGroupNoReview pass . AttemptGroupNoReview.cfg AttemptGroup.tla 2
 
 # Layer 6: the run (chooser, tick, pusher), its clear, setup and install.
 run Run pass . Run.cfg Run.tla 2
@@ -274,6 +282,17 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
          MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1
+done
+
+# AttemptGroup's reversed witnesses (a sibling reports after the winner; a
+# winner without its review quorum; a winner handed on before its siblings
+# end; a deadline that leaves the reviewers running; a restart with no
+# sweep) and reach checks (a submit, a fix round, a drop), each violated.
+for m in LateSibling NoQuorum NoWait KeepsReviewers NoSweep; do
+    run "witness-AttemptGroup$m" violate . "AttemptGroup$m.cfg" "AttemptGroup$m.tla" 1
+done
+for m in NeverSubmits NeverFixes NeverDrops; do
+    run "reach-AttemptGroup$m" violate . "AttemptGroup$m.cfg" AttemptGroup.tla 1
 done
 
 # VerbFence's reversed witnesses (one try: the old rule, fenced on the gens
