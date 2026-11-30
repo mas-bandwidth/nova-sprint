@@ -54,6 +54,9 @@ type Engine struct {
 	// (worker.BuildEnv), "" when no worker did: beat records it as the row's.
 	WorkerBuild string
 	ToolPin     string // the lowest nova-tools it runs on
+	// Wake sends the work board's one wake to the friend an item is for
+	// (workboard.go wakeFor); nil sends none.
+	Wake Waker
 	// BusOwner is NOVA_SPRINT_BUS_OWNER: BusOwnerNexus when a Nexus server
 	// keeps the caller's bus hook, so a refusal names the fix there.
 	BusOwner string
@@ -62,6 +65,11 @@ type Engine struct {
 // Presence is who is on the bus (edge/bus's Who).
 type Presence interface {
 	Who(ctx context.Context) (map[string]bus.Presence, error)
+}
+
+// Waker sends one bus message from a name (edge/bus's SendAs).
+type Waker interface {
+	SendAs(ctx context.Context, from, to, subject, body string) (string, error)
 }
 
 // Roster reads nova-config at a width cap (run.ConfigRoster).

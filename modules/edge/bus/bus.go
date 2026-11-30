@@ -61,17 +61,25 @@ func New(cfg Config) *Edge {
 // exited 0 and printed `<to> <id>`; anything else is an error and the caller's
 // cursor does not move.
 func (e *Edge) Send(ctx context.Context, to, subject, body string) (string, error) {
-	return e.send(ctx, to, subject, body)
+	return e.send(ctx, e.sender, to, subject, body)
 }
 
-func (e *Edge) send(ctx context.Context, to, subject, body string) (string, error) {
+// SendAs is Send from the name from: a verb's message on behalf of the
+// friend who ran it (the work board's wake, from the friend who added or
+// unblocked the item), so a receiver that delivers only its peers' mail
+// (a Nexus server) delivers it.
+func (e *Edge) SendAs(ctx context.Context, from, to, subject, body string) (string, error) {
+	return e.send(ctx, cmp.Or(from, e.sender), to, subject, body)
+}
+
+func (e *Edge) send(ctx context.Context, sender, to, subject, body string) (string, error) {
 	switch {
 	case strings.TrimSpace(to) == "" || strings.TrimSpace(subject) == "":
 		return "", fmt.Errorf("bus send: recipient and subject are required; pass --to <name> and a non-empty subject")
 	case len(body) > MaxMessageBytes:
 		return "", fmt.Errorf("bus send to %s (%s): body is %d bytes, exceeding the %d-byte cap; truncate before sending", to, subject, len(body), MaxMessageBytes)
 	}
-	argv := []string{e.bin, "send", "--as", e.sender, "--to", to}
+	argv := []string{e.bin, "send", "--as", sender, "--to", to}
 	if e.allowNew {
 		argv = append(argv, "--new")
 	}
@@ -81,7 +89,7 @@ func (e *Edge) send(ctx context.Context, to, subject, body string) (string, erro
 		return "", fmt.Errorf("bus send to %s (%s): %w", to, subject, edge.Failed(cmd, res, err))
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("bus send to %s (%s): %w; verify %s is hooked in (`nova-bus who`)", to, subject, edge.Failed(cmd, res, nil), e.sender)
+		return "", fmt.Errorf("bus send to %s (%s): %w; verify %s is hooked in (`nova-bus who`)", to, subject, edge.Failed(cmd, res, nil), sender)
 	}
 	if msgID, ok := parseSendConfirmation_internal(res.Stdout, to); ok {
 		return msgID, nil

@@ -17,6 +17,9 @@ const (
 	roleCold role = iota
 	roleWorker
 	roleCoordinator
+	// roleFriend is the work board's: any name on the bus, no sprint hook
+	// (workboard.go); the verb checks the bus itself.
+	roleFriend
 )
 
 // actsAsName is a verb that refuses until its acting name is on the bus
@@ -29,7 +32,7 @@ func (v *verb) actsAsName() bool {
 }
 
 func (r role) String() string {
-	return [...]string{"cold (no sprint hook needed)", "worker or coordinator", "coordinator"}[r]
+	return [...]string{"cold (no sprint hook needed)", "worker or coordinator", "coordinator", "any friend on the bus (no sprint hook needed)"}[r]
 }
 
 // verb is one row of the verb table: its name, its usage, its flags (see
@@ -71,13 +74,13 @@ func ownCards(in *input) store.Scope {
 }
 
 // groups is the help index's order.
-var groups = []string{"start", "work", "coordinate", "operate"}
+var groups = []string{"start", "work", "coordinate", "operate", "work board"}
 
 // table is every verb. Nothing else is a verb (LAYER-6 "v1 verbs dropped").
 var table []*verb
 
 func init() {
-	table = append(append(append(append(table, startVerbs()...), workVerbs()...), coordinateVerbs()...), operateVerbs()...)
+	table = append(append(append(append(append(table, startVerbs()...), workVerbs()...), coordinateVerbs()...), operateVerbs()...), workBoardVerbs()...)
 }
 
 // lookup is the verb args name (one word, or two for a verb with
