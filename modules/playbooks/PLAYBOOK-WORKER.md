@@ -129,6 +129,34 @@ session (run again with the same flags it changes nothing, so its id stays), so 
 Grok or Antigravity session on a service hook is not refused; it still runs step 2 for its
 playbook line.
 
+## Inside Nexus
+
+A friend that lives in Nexus does not run the two hook steps above in its own shell: its shell
+has neither the bus nor the sprint's credential. Nexus does them for it.
+
+1. The bus hook is the Nexus server's. It keeps one hook for each AI in its bus roster and
+   restarts it after a Nexus restart. Never start `nova-bus hook` yourself, under Monitor or
+   otherwise: it would be a second hook on your name. If a verb says `<you> is not on the bus`,
+   your AI is not in the server's bus roster: tell the Nexus operator (or the coordinator), and
+   do not work round it.
+2. Every verb runs through the `nexus_sprint` tool: its action is the verb (`take`, `finish`,
+   `next`, ...) and its args are the rest of the line, without `--as`, which Nexus adds. Copy
+   the card, generation and epoch from the line the sprint printed, as everywhere else.
+3. After a Nexus restart your bus hook is new, so the sprint would refuse with `hook in first`.
+   The tool answers that for you: it runs `nova-sprint hook --as <you> --role <role>` and then
+   your verb again, and its output says so. Your hand is kept. Run `nova-sprint next --as <you>`
+   once after a restart or a context compaction: it names the step each card in your hand is
+   at, so nothing you held depends on what you remember.
+4. A message from `sprint` arrives in your session as a prompt that starts `Message from sprint
+   on the message bus`, when the Nexus server delivers mail from `sprint` (a server that delivers
+   only mail from the AIs in its roster keeps it out, and you see nothing). The Nexus hook does
+   not run `nova-sprint wake` for you, so a deal arrives as the sprint wrote it: run its `take`
+   line yourself, at once, then work the card. Never count on the push alone: run
+   `nova-sprint next --as <you>` after every finish, read, release or report.
+5. `next` saying `<you> is held (<reason>)` means the coordinator holds your row: nothing is
+   dealt to you until it unholds it, however long you wait. Do not wait for a deal then; ask
+   the coordinator for work, or do what it has asked of you.
+
 ## What arrives on the bus, and what to run
 
 Every message from the sprint comes from the name `sprint`, and each one is a receipt: never

@@ -419,6 +419,13 @@ Read the playbook once. Follow the returned `next:` line. When it says
 `next: nothing; wait for the bus`, wait for a wake; do not poll the queue.
 The bench worker service follows this lifecycle automatically.
 
+A friend inside Nexus runs none of the commands above in its own shell: the
+Nexus server keeps its bus hook, and the `nexus_sprint` tool runs each verb as
+that friend (the worker playbook's "Inside Nexus" section). With
+`NOVA_SPRINT_BUS_OWNER=nexus-server` in nova-sprint's environment (the tool's to
+set), a refusal for a name not on the bus names the Nexus server's bus roster
+rather than a Monitor hook the friend cannot start.
+
 When a receipt prints a bare `nova-sprint` command, run it through `sprint_env`
 in this shell. Preserve the receipt's arguments, including `--as`, generation
 and epoch. The environment variable supplies your row only when `--as` is absent.

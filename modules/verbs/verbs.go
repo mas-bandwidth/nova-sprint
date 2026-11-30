@@ -54,6 +54,9 @@ type Engine struct {
 	// (worker.BuildEnv), "" when no worker did: beat records it as the row's.
 	WorkerBuild string
 	ToolPin     string // the lowest nova-tools it runs on
+	// BusOwner is NOVA_SPRINT_BUS_OWNER: BusOwnerNexus when a Nexus server
+	// keeps the caller's bus hook, so a refusal names the fix there.
+	BusOwner string
 }
 
 // Presence is who is on the bus (edge/bus's Who).
