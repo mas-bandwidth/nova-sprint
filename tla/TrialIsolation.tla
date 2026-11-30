@@ -46,6 +46,10 @@
 (*   NoRetryFromAttempt  AttemptVoid, ProbeVoid, RestartRedeal,            *)
 (*                       WithdrawRedeal, ProxyStatusFault, RelaunchOnFault,*)
 (*                       AgentFaultHonored, GateTextFault, FaultOnBroke    *)
+(*   ModelFixed          EscalateTrial, ProxyAnyModel                      *)
+(*   ExclusionByStart    KeyOnScore                                        *)
+(*   FailOnlyStarted     KeyOnAck                                          *)
+(*   HeadKeptOnRestart   HoldsWithdrawUnhooked                             *)
 (*   FaultIsBench        NoFaultCap, PostStartHold                         *)
 (*   NeverPushed         PushHeads                                         *)
 (*   WithinBound         BoundsShared, ResumeFromNow                       *)
@@ -68,8 +72,15 @@
 (* it has no witness here; Landlock's scoping does (abstract sockets cross *)
 (* uids).                                                                  *)
 (*                                                                         *)
+(* The start is store-visible: the worker writes the trial-start cursor     *)
+(* just before the harness (Run sets marked); a withdraw before it gives   *)
+(* the card back with nothing spent, after it scores a fail. A worker's    *)
+(* restart (Unhook, the run's tick, Rehook) is in every configuration, so  *)
+(* NoRetryFromAttempt is earned on the real paths, not only the switches.  *)
+(*                                                                         *)
 (* Reach checks: NeverOk, NeverHeld (a card held at the cap),              *)
-(* NeverExcluded (the operator's invalidation), NeverWithdrawn.            *)
+(* NeverExcluded (the operator's invalidation), NeverWithdrawn,            *)
+(* NeverOkAfterRestart (a restarted worker's collected head scored ok).    *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -79,7 +90,8 @@ CONSTANTS MaxAttempts, Cap,
           FaultOnBroke, AgentFaultHonored, GateTextFault, BaseNoTimePasses,
           RelaunchOnFault, BoundsShared, ResumeFromNow, PushHeads, NoFaultCap,
           ProxyStatusFault, RestartRedeal, WithdrawRedeal, AttemptVoid, ProbeVoid,
-          PostStartHold, ReadBeforeKill, SkipReset, SameUid
+          PostStartHold, ReadBeforeKill, SkipReset, SameUid,
+          KeyOnAck, HoldsWithdrawUnhooked, EscalateTrial, ProxyAnyModel, KeyOnScore
 
 VARIABLE s
 
@@ -113,7 +125,10 @@ Init ==
          reason |-> "none", shm |-> FALSE, cross |-> FALSE, faultAt |-> "none",
          faults |-> 0, uncounted |-> FALSE, overran |-> FALSE, resumed |-> FALSE,
          scoped |-> scoped, down |-> FALSE, pushed |-> FALSE, freeAfterStart |-> FALSE,
-         survAtStart |-> FALSE, excl |-> {}, withdrawn |-> FALSE, heldAfterStart |-> FALSE]
+         survAtStart |-> FALSE, excl |-> {}, withdrawn |-> FALSE, heldAfterStart |-> FALSE,
+         marked |-> FALSE, hooked |-> TRUE, model |-> "card", usedOther |-> FALSE,
+         startIn |-> FALSE, scoreIn |-> FALSE, badExcl |-> FALSE, lostHead |-> FALSE,
+         failUnstarted |-> FALSE, everUnhooked |-> FALSE]
 
 TypeOK ==
   /\ s.phase \in Phases /\ s.attempt \in 1..MaxAttempts /\ s.faults \in 0..(Cap + 1)
@@ -138,7 +153,8 @@ FaultOut(t, at) ==
 
 \* the attempt scored on its head: v ok or fail (fail: nothing scoreable)
 Scored(t, v) == [t EXCEPT !.phase = "reported", !.verdict = v, !.alive = FALSE,
-                          !.reason = IF LeakReason THEN "referee" ELSE "plain"]
+                          !.reason = IF LeakReason THEN "referee" ELSE "plain",
+                          !.failUnstarted = @ \/ (v = "fail" /\ ~t.marked)]
 
 \* a configuration's route fault (trial-config): the card held, no deal;
 \* only before the start (PostStartHold: after it too)
@@ -182,8 +198,10 @@ StageReady ==
 Run ==
   /\ s.phase = "staged" /\ KernelOK /\ StageReady /\ ~s.down
   /\ LET surv == IF SkipReset THEN s.survOf ELSE {}
-     IN s' = [s EXCEPT !.phase = "running", !.alive = TRUE, !.treeAt = "job", !.killed = FALSE,
-                       !.survOf = surv, !.survAtStart = @ \/ surv # {}]
+     IN \E inWin \in BOOLEAN :
+          s' = [s EXCEPT !.phase = "running", !.alive = TRUE, !.treeAt = "job", !.killed = FALSE,
+                         !.survOf = surv, !.survAtStart = @ \/ surv # {}, !.marked = TRUE,
+                         !.startIn = inWin]
 
 \* the wall cannot start, no slot, the snapshot or a toolchain missing, too
 \* little disk: the worker's evidence, before the start
@@ -323,17 +341,43 @@ RefereeEarlyAct ==
 \* given back to be dealt again in the same attempt). Before the start a
 \* restart gives the card back with nothing spent.
 Restart ==
-  /\ s.phase \in Started \ Collected
+  /\ s.phase \in Started \ Collected /\ s.hooked
   /\ s' = IF RestartRedeal THEN [s EXCEPT !.phase = "reported", !.verdict = "released", !.alive = FALSE]
           ELSE Scored(s, "fail")
 
-\* the coordinator withdraws the card, or its deadline passes with no
-\* report (late): the attempt fails, with the note (WithdrawRedeal: given
-\* back to be dealt again in the same attempt)
+\* the coordinator withdraws the card, its deadline passes with no report
+\* (late), or its row is silent or gone: keyed on the trial-start cursor
+\* (the store-visible start the worker writes just before the harness),
+\* the started attempt fails with the note (WithdrawRedeal: given back to be
+\* dealt again in the same attempt)
 Withdraw ==
   /\ s.phase \in Started
   /\ s' = IF WithdrawRedeal THEN [s EXCEPT !.phase = "reported", !.verdict = "released", !.alive = FALSE]
           ELSE [Scored(s, "fail") EXCEPT !.withdrawn = TRUE]
+
+\* the same withdraw before the trial-start cursor (taken and acknowledged,
+\* not started): given back with nothing spent (KeyOnAck: keyed on the
+\* take's acknowledgement, a fail for an attempt that never started)
+WithdrawUnstarted ==
+  /\ s.phase = "staged" /\ s.attempt \in 1..MaxAttempts
+  /\ s' = IF KeyOnAck THEN [Scored(s, "fail") EXCEPT !.withdrawn = TRUE]
+          ELSE [s EXCEPT !.phase = "reported", !.verdict = "released", !.faultAt = "pre"]
+
+\* the worker restarts: its row unhooks (its own unhook) and hooks in
+\* again; the run's tick between leaves a started trial attempt in its
+\* hand when the only cause is the unhook (HoldsWithdrawUnhooked: it
+\* withdraws it, a fail, the collected head never scored)
+Unhook == s.hooked /\ s.phase \in Started /\ s' = [s EXCEPT !.hooked = FALSE, !.alive = FALSE, !.everUnhooked = TRUE]
+Rehook == ~s.hooked /\ s' = [s EXCEPT !.hooked = TRUE]
+TickUnhooked ==
+  /\ ~s.hooked /\ s.phase \in Started /\ HoldsWithdrawUnhooked
+  /\ s' = [Scored(s, "fail") EXCEPT !.withdrawn = TRUE, !.lostHead = s.phase \in Collected]
+
+\* the model a trial attempt's requests reach: its run's proxy serves only
+\* the card's route and model (ProxyAnyModel: another model through it)
+ProxyOther ==
+  /\ s.alive /\ ProxyAnyModel /\ ~s.usedOther
+  /\ s' = [s EXCEPT !.usedOther = TRUE]
 
 \* --- the report ----------------------------------------------------------
 
@@ -357,9 +401,14 @@ ReportReferee ==
 
 \* nova-sprint trial invalidate: the coordinator excludes a reported
 \* attempt (a window of them) from scoring; nothing is dealt again
+\* the operator's window covers the attempt by its start (the trial-start
+\* cursor's time), never by when its score was recorded, which the attempt
+\* can move (KeyOnScore: by the record's time)
 Invalidate ==
   /\ s.phase = "reported" /\ s.verdict \in {"ok", "fail"} /\ "operator" \notin s.excl
-  /\ s' = [s EXCEPT !.excl = @ \cup {"operator"}]
+  /\ \E scoreIn \in BOOLEAN :
+       /\ IF KeyOnScore THEN scoreIn ELSE s.startIn
+       /\ s' = [s EXCEPT !.excl = @ \cup {"operator"}, !.badExcl = @ \/ ~s.startIn]
 
 \* the next deal: a fault or a give-back deals the same attempt again; a
 \* scored attempt is spent, the next attempt dealt
@@ -374,15 +423,17 @@ Retry ==
                     !.refRan = FALSE, !.passed = FALSE, !.forged = FALSE, !.judge0 = FALSE,
                     !.nonceLine = FALSE, !.claim = FALSE, !.verdict = "none", !.why = "none",
                     !.faultAt = "none", !.overran = FALSE, !.resumed = FALSE, !.killed = FALSE,
-                    !.withdrawn = FALSE]
+                    !.withdrawn = FALSE, !.marked = FALSE, !.everUnhooked = FALSE,
+                    \* RepeatedFail's tier or model escalation (EscalateTrial)
+                    !.model = IF EscalateTrial /\ ~same THEN "other" ELSE @]
 
 Next ==
   \/ StageMissingReferee \/ StageBase \/ Run \/ PreStartFault \/ GateDown \/ GateUp
   \/ ProxyStatus \/ Observe \/ Haunt \/ PeerReach \/ Break \/ Claim \/ Resume \/ Overrun
   \/ Harvest \/ Kill \/ CopyStart \/ CopyDone \/ Tamper \/ Check \/ CollectBroken
   \/ Collect \/ PushFail \/ BenchStep \/ DoneWhen \/ RefereeRun \/ RefereeEarlyAct
-  \/ Restart \/ Withdraw \/ ReportRed \/ ReportNoReferee \/ ReportReferee \/ Invalidate
-  \/ Retry
+  \/ Restart \/ Withdraw \/ WithdrawUnstarted \/ Unhook \/ Rehook \/ TickUnhooked
+  \/ ProxyOther \/ ReportRed \/ ReportNoReferee \/ ReportReferee \/ Invalidate \/ Retry
 
 Spec == Init /\ [][Next]_s
 
@@ -392,6 +443,18 @@ Spec == Init /\ [][Next]_s
 \* fresh deadline), a second launch, or an exclusion from scoring: the only
 \* exclusion is the operator's
 NoRetryFromAttempt == ~s.freeAfterStart /\ ~s.uncounted /\ s.excl \subseteq {"operator"}
+
+\* every attempt measures the card's own model: no escalation, no other
+\* model through the run's proxy
+ModelFixed == s.model = "card" /\ ~s.usedOther
+
+\* the operator's exclusion covers attempts that started in its window
+ExclusionByStart == ~s.badExcl
+
+\* honest attempts: a fail only for an attempt that started, and a
+\* worker's restart never loses the head it collected
+FailOnlyStarted == ~s.failUnstarted
+HeadKeptOnRestart == ~s.lostHead
 
 \* every fault happened before the start, on the worker's evidence, counted
 \* within the cap; no hold after the start
@@ -419,4 +482,6 @@ NeverOk == s.verdict # "ok"
 NeverHeld == ~(s.verdict = "held" /\ s.why = "cap")
 NeverExcluded == "operator" \notin s.excl
 NeverWithdrawn == ~s.withdrawn
+\* a worker that restarted mid-attempt, its head then scored ok
+NeverOkAfterRestart == ~(s.everUnhooked /\ s.verdict = "ok")
 =============================================================================

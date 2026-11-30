@@ -22,7 +22,7 @@
 #     exclusion; the kill before the outputs are read; two trials under two
 #     uids; the two-tier referee and its nonce) must pass; its witnesses,
 #     one cfg on it per design switch (TrialIsolation<Switch>.cfg), and
-#     reach checks TrialIsolationNever{Ok,Held,Excluded,Withdrawn} must be
+#     reach checks TrialIsolationNever{Ok,Held,Excluded,Withdrawn,OkAfterRestart} must be
 #     violated
 #   AnsweredQuiet.tla with AnsweredQuiet.cfg (an answered watch judgement's
 #     quiet) must pass; its witnesses AnsweredQuiet{Reopens,Swallows} and
@@ -311,14 +311,15 @@ for m in NeverOpens NeverReplaced; do
 done
 # TrialIsolation's reach checks and witnesses: each a cfg on the one model,
 # a design switch turned on (the module's header names each one's invariant).
-for m in NeverOk NeverHeld NeverExcluded NeverWithdrawn; do
+for m in NeverOk NeverHeld NeverExcluded NeverWithdrawn NeverOkAfterRestart; do
     run "reach-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 for m in RefereeEarly LeakReason ExcuseAtBase NoNonceCheck SkipMissingReferee \
          CandidateInDriver SamePath SharedShm SkipLandlockCheck FaultOnBroke \
          AgentFaultHonored GateTextFault BaseNoTimePasses RelaunchOnFault \
          BoundsShared ResumeFromNow PushHeads NoFaultCap ProxyStatusFault RestartRedeal \
-         WithdrawRedeal AttemptVoid ProbeVoid PostStartHold ReadBeforeKill SkipReset SameUid; do
+         WithdrawRedeal AttemptVoid ProbeVoid PostStartHold ReadBeforeKill SkipReset SameUid \
+         KeyOnAck HoldsWithdrawUnhooked EscalateTrial ProxyAnyModel KeyOnScore; do
     run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1
