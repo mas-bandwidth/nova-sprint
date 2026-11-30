@@ -58,9 +58,8 @@ func TestStreamIsolationRefusals(t *testing.T) {
 	runCases(t, []tcase{
 		{name: "unknown isolation", as: "carol", args: []string{"stream", "set", "s", "--isolation", "strict"}, exit: 2, want: []string{"--isolation is trial, or none"}},
 		{name: "referee off trial", as: "carol", args: []string{"stream", "set", "s", "--referee", "./dispatch", "--referee-dir", refDir}, exit: 2, want: []string{"a referee runs only on a trial stream"}},
-		{name: "referee under a system root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/nova/schema-referee"}, exit: 1, want: []string{"lies under /opt, a nova-sandbox system root", "--referee-dir ~/schema-referee"}},
-		{name: "referee under macOS's", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/Library/referee"}, exit: 1, want: []string{"lies under /Library"}},
-		{name: "trial read under a system root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--trial-read", "/usr/local/go"}, exit: 1, want: []string{"lies under /usr"}},
+		{name: "referee under a minimal root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/usr/share/schema-referee"}, exit: 1, want: []string{"lies under /usr, a root every trial wall reads", "--referee-dir ~/schema-referee"}},
+		{name: "trial read under a minimal root", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--trial-read", "/usr/local/go"}, exit: 1, want: []string{"lies under /usr"}},
 		{name: "relative dir", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "referee"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
 		{name: "referee a pipe", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./a | tee b", "--referee-dir", refDir}, exit: 1, want: []string{"referee ./a | tee b is not one command"}},
 		{name: "home-relative escape", as: "carol", args: []string{"stream", "set", "s", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/r:~/../x"}, exit: 2, want: []string{"--referee-dir is the referee's directory on every bench"}},
@@ -342,4 +341,14 @@ func TestTrialInvalidationKeysOnStart(t *testing.T) {
 	if !(trialInvalidation{Consumers: []string{"c"}}).covers(trialAttempt{Consumer: "c"}) {
 		t.Error("named: not covered")
 	}
+}
+
+// /opt is no root a trial wall reads (minimal roots drop it): a toolchain
+// in the SDK root (/opt/nova/sdk/<toolchain>) is granted by --trial-read,
+// and a referee there is read by no attempt. The rehearsal's stream add.
+func TestTrialReadUnderOpt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	want(t, w.do("carol", "stream", "add", "t", "--repo", "o/r", "--isolation", "trial", "--referee", "./dispatch", "--referee-dir", "/opt/nova/schema-referee",
+		"--trial-read", "/opt/nova/sdk/go1.26.10:/opt/nova/sdk/zig-0.17.1:/opt/nova/sdk/gomodcache-schema"), 0, "trial_read=/opt/nova/sdk/go1.26.10:/opt/nova/sdk/zig-0.17.1:/opt/nova/sdk/gomodcache-schema", "referee_dir=/opt/nova/schema-referee")
 }

@@ -522,7 +522,7 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 			return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. "+DefaultRefereeDir)
 		}
 		if root := systemRootOf(d); root != "" {
-			return t, refuse("--referee-dir "+d+" lies under "+root+", a nova-sandbox system root every wall reads, so every trial attempt would read the referee", "deploy the referee in the bench worker's home: --referee-dir "+DefaultRefereeDir)
+			return t, refuse("--referee-dir "+d+" lies under "+root+", a root every trial wall reads (nova-sandbox's minimal roots), so every trial attempt would read the referee", "deploy the referee in the bench worker's home: --referee-dir "+DefaultRefereeDir)
 		}
 		t.RefereeDir = d
 	} else if t.Referee != "" && t.RefereeDir == "" {
@@ -535,7 +535,7 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 		} else if !benchPaths(d) {
 			return t, misuse(in.verb, "--trial-read is the toolchain directories a trial's walls read: absolute, clean paths or ~/ paths, ':'-separated, each a toolchain's own directory (e.g. ~/sdk/bin:~/sdk/zig-0.17.1), or none")
 		} else if root := systemRootOf(d); root != "" {
-			return t, refuse("--trial-read "+d+" lies under "+root+", a nova-sandbox system root every wall reads already", "name only toolchain directories outside the system roots, e.g. ~/sdk/zig-0.17.1")
+			return t, refuse("--trial-read "+d+" lies under "+root+", a root every trial wall reads already (nova-sandbox's minimal roots)", "name only toolchain directories outside them, e.g. /opt/nova/sdk/zig-0.17.1")
 		}
 		t.TrialRead = d
 	}
@@ -596,18 +596,19 @@ func benchPaths(d string) bool {
 // the bench worker's home, which no nova-sandbox system root holds.
 const DefaultRefereeDir = "~/schema-referee"
 
-// systemRootOf is the nova-sandbox system root (Linux's or macOS's) an
-// absolute entry of the ':'-separated d lies under, "" for none; a ~/
-// entry lies in a bench's home, under none.
+// systemRootOf is the root every trial wall reads (Linux's nova-sandbox
+// minimal roots: trials run on Linux alone) that an absolute entry of the
+// ':'-separated d lies under, "" for none; a ~/ entry lies in a bench's
+// home, under none. /opt is none of them: minimal roots drop it, so
+// /opt/nova/sdk/<toolchain> is granted by --trial-read and a referee there
+// is read by no attempt.
 func systemRootOf(d string) string {
 	for _, e := range strings.Split(d, ":") {
 		if strings.HasPrefix(e, "~/") {
 			continue
 		}
-		for _, goos := range []string{"linux", "darwin"} {
-			if root := worker.SystemRootOf(goos, e); root != "" {
-				return root
-			}
+		if root := worker.TrialRootOf(e); root != "" {
+			return root
 		}
 	}
 	return ""

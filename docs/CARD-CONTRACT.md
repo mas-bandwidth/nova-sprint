@@ -118,10 +118,11 @@ flags):
 lists are ':'-separated, each entry absolute or `~/` (the bench worker's
 home); a bench uses the first referee directory that exists there.
 `--referee-dir` defaults to `~/schema-referee`. A referee directory or read
-entry under a nova-sandbox system root (Linux: /usr /bin /sbin /lib /lib64
-/etc /opt /dev /proc /run/systemd/resolve; macOS: /System /usr /bin /sbin
-/opt/homebrew /opt/local /Library /private/etc /private/var/select
-/private/var/db/timezone /dev) is refused: every wall reads those.
+entry under a root every trial wall reads (Linux's nova-sandbox minimal
+roots: /usr /bin /sbin /lib /lib64 /etc /dev /proc /run/systemd/resolve)
+is refused: every attempt reads those. /opt is none of them (minimal roots
+drop it), so `--trial-read /opt/nova/sdk/<toolchain>` is the grant a trial
+needs, and a referee under /opt is read by no attempt.
 
 **Who takes it.** Trials are Linux-only for now (a subreaper, Landlock's
 signal scoping, a closed /dev/shm; macOS's nova-sandbox grants /dev whole).

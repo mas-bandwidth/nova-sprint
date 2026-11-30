@@ -42,6 +42,18 @@ func minimalRootOf(goos string, roots []string, p string) string {
 	return ""
 }
 
+// trialMinimalRoots are the roots every trial wall reads on Linux, the
+// only OS trials run on: nova-sandbox --system-roots minimal (nova-tools
+// #6527), which drops /opt (the SDK root, the trial users' bin), so what
+// lies there is read only by a grant.
+var trialMinimalRoots = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/run/systemd/resolve"}
+
+// TrialRootOf is the root of a trial wall's (Linux's minimal roots) that p
+// lies under, "" for none.
+func TrialRootOf(p string) string {
+	return minimalRootOf("linux", trialMinimalRoots, p)
+}
+
 // SystemRootOf is the nova-sandbox system root of goos that p lies under
 // ("" for none): what is there every wall reads.
 func SystemRootOf(goos, p string) string {
