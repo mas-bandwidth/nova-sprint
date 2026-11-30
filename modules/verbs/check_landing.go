@@ -145,7 +145,7 @@ func (e *Engine) checkLanding(ctx context.Context, r *checkReport, snap store.Sn
 	what := fmt.Sprintf("landing %s: %d merging (%s)", s.Name, len(ids), firstN(ids, 5))
 	onBase := 0
 	for _, id := range ids {
-		if _, ok := store.BaseMerge(snap.Cards[id].Reason); ok {
+		if _, ok := store.BaseMerge(snap.Cards[id].Reason); ok && s.Land != store.StreamLandBase { // on a stream that lands on its base none waits for main
 			onBase++
 		}
 	}

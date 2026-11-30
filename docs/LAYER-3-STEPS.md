@@ -244,7 +244,10 @@ high, normal, low; within a rung, policy's order.
   land again: per stream with any, not judged, and no promotion in flight,
   one `promote` request carries their merges (`EdgeRequest.Merges`); its
   landed result is `Landed` for each card whose merge it lists, and
-  anything else is the same `land` judgement per card.
+  anything else is the same `land` judgement per card. On a stream that
+  lands on its base (`Stream.Land` base; LANDING.md, "A stream that lands
+  on its base") a land result off main is `Landed` on that base, and an
+  on-base record is no wait: the card is asked to land again, and lands.
 - The mechanics (PR, group branch, gate, merge) are layer 4's; there is no
   bisection and no blame. Request ids hash epoch, stream, base, cards,
   heads and reviews, so a restart reissues the same request (LPM R22).

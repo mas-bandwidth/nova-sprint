@@ -494,6 +494,78 @@ for base -> main); a base merge later reverted on base is still reachable
 and lands; a base that moves faster than its CI restarts the promotion's
 gate each time.
 
+## A stream that lands on its base (2026-11-30)
+
+Emma, 2026-11-30: a stream on a trial branch (`--base port/c2`, `port/go2`,
+...) that never merges into main had its cards merged onto `port/<lang>` and
+then held `merging`, on base, waiting for a promotion `port/<lang>` -> main
+that never comes, so no card finished; the workaround was `--mode hand
+--forge none` and `nova-sprint land` card by card. Landed means on main is
+the rule for a workstream base that main does take; for a base that main
+never takes there was no way to say so.
+
+- **`--land main|base`** (`stream add`, `stream set`; store
+  `Stream.Land`, `SetStreamLand`, column `sprint.streams.land`, round 34):
+  `main`, the default (stored as `''`), is the rule above, unchanged.
+  `base`: a card is **landed when its merge is on the stream's base**.
+- **On a stream that lands on its base** a land result that is not on main
+  is `Landed{Head, Merge, Base}`, never `OnBase`; the reason reads `landed on
+  base <base> at <merge>` (`store.LandedOnBaseReason`; Migrate leaves it
+  landed, and the base watch counts the merge as the sprint's own). No
+  promote request is ever asked for it.
+- **A hand landing** on such a stream merges onto the base as before and
+  records the card landed there at once. A card already on base (recorded
+  before the switch) is not merged again: its recorded merge is checked on
+  the base the stream has now, through the git edge (`Lander.OnBase`),
+  never trusted from the record, and refused when it is not there.
+- **One spelling for main**: a merge that is on main (a stream that lands
+  on its base whose base is the default branch) is recorded `landed on main
+  at <merge>`, by the landing and by hand alike.
+- **Switching an existing stream to `--land base`** is refused while a
+  promotion of its base to main is in flight or due: any merging card of
+  the stream on base with no open land judgement (`steps.PromotionDue`).
+  The coordinator sets it again once that settles (the promotion lands the
+  cards on main, or a land judgement stops it). The edge also reads the
+  stream's land before every pass of a promotion and abandons one whose
+  stream now lands on its base (`abandoned`, a land judgement on each
+  card), so a promotion never merges a trial base into main after the
+  switch.
+- **After the switch** the stream's cards on base no longer wait for main:
+  the next tick asks each a land request as for any merging card. Each is
+  recorded landed on the base at **its own recorded merge**, not the base's
+  tip, so the base watch still tells the sprint's merges from foreign
+  pushes. A request whose cards are all on base already merges nothing and
+  pushes no new gate (`LandPass` finds every head on the base); one that
+  also carries cards not yet on base builds and gates the group as any
+  landing does, CI included, and the switched cards ride in it unchanged.
+- **Changing the base** of a stream with cards recorded on base is refused
+  whatever its land (`stream set --base`): they would otherwise be landed
+  on a base they were never merged onto. Land them first.
+- **Switching back to `--land main`**: cards landed on the base stay
+  landed, under the rule in force when they landed; their reason keeps
+  `landed on base <base> at <merge>`, and nothing promotes them. Only cards
+  still merging follow the main rule from then on: one recorded on base
+  waits for a promotion again.
+- **Modelled** in `tla/Steps.tla`: the store's `w.bl` (the streams that
+  land on their base) and `w.lb` (the producers landed on their base), the
+  coordinator's `SetLand` in the `landbase` scenario (`StepsLandBase.cfg`)
+  with the verb's refusal (`SetLandOK`), and the edge's abandoned
+  promotion. `LandedOnMain` admits a producer landed on its base;
+  `BaseLandsNeverWait` (a tick check: no tick records a producer of a
+  stream its view says lands on its base on base) and
+  `NeverPromotedOffItsLand` (no promotion merges into main for a stream
+  that lands on its base). Reversed witnesses: `StepsBaseLandWaitsForMain`
+  (the stream's land ignored), `StepsPromoteAfterSetLand` (the switch taken
+  while a promotion is in flight and the edge not reading the land again:
+  the review of 2026-11-30); reach checks `StepsNeverLandedOnItsBase` and
+  `StepsNeverLandSwitched`. With the verb's refusal in place no promotion
+  is in flight at a switch, so the edge's abandon is a second line the
+  model does not reach on its own. The steps trace walk plays `landbase`
+  (`steps-walk-landbase-<seed>`, group steps-land), driving `stream set
+  --land` and `land` through the verbs layer itself. Not modelled: the
+  merges themselves (a card's own merge, the base's tip) and a base
+  change.
+
 ## Kept from the first design
 
 - **Conflicts are stitched, not prevented.** Every card declares its paths

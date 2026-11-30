@@ -133,6 +133,11 @@ func (e *Edges) fault(what string, err error) {
 	}
 }
 
+// OutcomeAbandoned is a promotion the edge let go because its stream was
+// set to land on its base while it was in flight: nothing merged, and the
+// tick opens a land judgement on each of its cards.
+const OutcomeAbandoned = "abandoned"
+
 // land runs LandPass (PromotePass for a promote request) until it is not
 // pending (LANDING.md). A stream that lands by hand (mode hand, or no
 // forge) is answered at once with outcome hand: its cards are the
@@ -169,8 +174,16 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 	reruns, rerunGate := 0, ""
 	for {
 		if e.Streams != nil {
-			if cur, ok := e.Streams()[r.Stream]; ok && cur.Base != "" && cur.Base != s.Base {
+			cur, ok := e.Streams()[r.Stream]
+			if ok && cur.Base != "" && cur.Base != s.Base {
 				s.Base, gate = cur.Base, git.Gate{} // the base changed (stream set --base): a gate built on the old one is let go
+			}
+			if ok && r.Kind == "promote" && cur.Land == store.StreamLandBase {
+				// the stream now lands on its base (stream set --land base):
+				// its base is never merged into main (tla/Steps.tla EdgeResult)
+				e.result(steps.InboxItem{Kind: "land", Request: r.ID, Outcome: OutcomeAbandoned,
+					Reason: "stream " + r.Stream + " now lands on its base " + s.Base + " (stream set --land base): its promotion to main is abandoned; land: records it landed on " + s.Base})
+				return
 			}
 		}
 		res, err := pass()

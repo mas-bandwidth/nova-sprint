@@ -33,7 +33,7 @@
 (* absent. A Tick's offered field, when present, is every row the code's  *)
 (* rows questions offered, as <<producer, kind, row>>: it must be the     *)
 (* model's OfferedTo(snap), the deal's own list (OfferedIsAccepted).      *)
-(* The Go walk logs w in parts: ps, up, sh, tko, ob whole, cs as          *)
+(* The Go walk logs w in parts: ps, up, sh, tko, ob, bl, lb whole, cs as  *)
 (* the slots that are not "none" (every other slot must be "none"), so a   *)
 (* record stays small whatever K is; a record may log w instead (each of *)
 (* its fields, so a field added to w later is left to the model). rg     *)
@@ -49,7 +49,7 @@ VARIABLE l
 traceVars == <<vars, l>>
 
 TraceActions == {"Init", "Snap", "Tick", "Report", "Hold", "Unhold", "Gone", "Seen",
-                 "Leave", "Return", "Refuse", "Admit", "EnvMove", "EdgeResult", "Answer"}
+                 "Leave", "Return", "Refuse", "Admit", "SetLand", "EnvMove", "EdgeResult", "Answer"}
 
 Has(r, f) == f \in DOMAIN r
 
@@ -61,6 +61,8 @@ Parts(W, r) ==
   /\ Has(r, "sh")  => W.sh = r.sh
   /\ Has(r, "tko") => W.tko = r.tko
   /\ Has(r, "ob")  => W.ob = r.ob
+  /\ Has(r, "bl")  => W.bl = r.bl
+  /\ Has(r, "lb")  => W.lb = r.lb
   /\ Has(r, "cs")  => /\ \A c \in DOMAIN r.cs : c \in CIds /\ W.cs[c] = r.cs[c]
                       /\ \A c \in CIds \ DOMAIN r.cs : W.cs[c].st = "none"
 
@@ -100,6 +102,7 @@ EnvKind(r) ==
     [] r.action = "Return" -> \E x \in Rows : ~bus[x] /\ bus'[x]
     [] r.action = "Refuse" -> \E p \in Prods : admitted[p] /\ ~admitted'[p]   \* the base moved: admission refused
     [] r.action = "Admit"  -> \E p \in Prods : ~admitted[p] /\ admitted'[p]
+    [] r.action = "SetLand" -> w'.bl # w.bl   \* stream set --land
     [] OTHER               -> TRUE
 
 \* The model action a record names, with its arguments.
@@ -110,7 +113,7 @@ StepAs(r) ==
                                     /\ Has(r, "offered") => r.offered = OfferedTo(snap)   \* what the code's questions offered
                                     /\ Tick(a, due)
     [] r.action = "Report"     -> Report(r.card, r.res)
-    [] r.action \in {"Hold", "Unhold", "Gone", "Seen", "Leave", "Return", "Refuse", "Admit", "EnvMove"} -> EnvMove /\ EnvKind(r)
+    [] r.action \in {"Hold", "Unhold", "Gone", "Seen", "Leave", "Return", "Refuse", "Admit", "SetLand", "EnvMove"} -> EnvMove /\ EnvKind(r)
     [] r.action = "EdgeResult" -> \E f \in inflight : f.id = r.id /\ EdgeResult(f, r.out, r.n)
     [] r.action = "Answer"     -> Answer(r.p, r.choice)
     [] OTHER                   -> FALSE

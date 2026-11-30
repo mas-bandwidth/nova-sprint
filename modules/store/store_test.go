@@ -361,6 +361,21 @@ func TestRound32Hash(t *testing.T) {
 	assert.True(t, knownOlder(round32Hash))
 }
 
+// round33Hash is the hash of round 33's schema.sql, kept in testdata: its
+// streams have no land column, which this build's schema adds (round 34: a
+// stream may land its producers on its base). Unit: reads a file in the
+// package, no store.
+func TestRound33Hash(t *testing.T) {
+	t.Parallel()
+	old, err := os.ReadFile("testdata/schema-round33.sql")
+	require.NoError(t, err)
+	assert.Equal(t, round33Hash, hashSchema(string(old)))
+	assert.NotEqual(t, round33Hash, schemaHash)
+	assert.NotContains(t, string(old), "land text")
+	assert.Contains(t, schemaSQL, "ADD COLUMN IF NOT EXISTS land")
+	assert.True(t, knownOlder(round33Hash))
+}
+
 // PoliciesNamed is the newest versions of one kind under one name, newest
 // first and at most max; another name or kind is never among them.
 func TestPoliciesNamedNewestFirst(t *testing.T) {

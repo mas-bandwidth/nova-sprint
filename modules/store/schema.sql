@@ -72,6 +72,11 @@ ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS removed boolean NOT NULL DEF
 -- epoch names (Glenn, 2026-11-15). The record stays, as nothing is deleted, but no
 -- read shows it and no write but PutStream (which brings it back) takes it, so no
 -- card is added to it. Appended last.
+-- Round 34: where a stream's producers are landed: '' on main (a merge onto
+-- another base is promoted to main), 'base' on the stream's base (a
+-- long-lived branch that never merges into main). Added after removed, so a
+-- store Migrate upgrades and a new store have the columns in the same order.
+ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS land text NOT NULL DEFAULT '' CHECK (land IN ('', 'base'));
 
 -- A row is sprint state only (round 22): what a worker or kin is (kind,
 -- width, tiers, model, harness) is configuration, nova-config's, read

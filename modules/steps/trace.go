@@ -77,7 +77,7 @@ func HeadN(head string) int {
 func Sha(n int) string { return fmt.Sprintf("%040x", n) }
 
 // StoreTLA is the model's w projected from the view, as the fields of a
-// trace record (ps, cs, up, sh, tko), joined with ", ".
+// trace record (ps, cs, up, sh, tko, ob, bl, lb), joined with ", ".
 func StoreTLA(v *View, sc TraceScenario) string {
 	var ps, cs, ob []string
 	for _, p := range sortedKeys(v.Cards) {
@@ -105,8 +105,20 @@ func StoreTLA(v *View, sc TraceScenario) string {
 	for _, s := range sortedKeys(v.Streams) {
 		sh = append(sh, fmt.Sprintf("%s |-> %s", s, tlaBool(v.Streams[s].Held)))
 	}
-	return fmt.Sprintf("ps |-> [%s], cs |-> %s, up |-> [%s], rg |-> [%s], sh |-> [%s], tko |-> <<%s>>, ob |-> {%s}",
-		strings.Join(ps, ", "), csTLA, strings.Join(up, ", "), strings.Join(rg, ", "), strings.Join(sh, ", "), strings.Join(takeOrder(v), ", "), strings.Join(ob, ", "))
+	var bl, lb []string
+	for _, s := range sortedKeys(v.Streams) {
+		if v.Streams[s].Land == store.StreamLandBase {
+			bl = append(bl, fmt.Sprintf("%q", s))
+		}
+	}
+	for _, p := range sortedKeys(v.Cards) {
+		if c := v.Cards[p]; !isConsumer(c) && c.State == "landed" && strings.HasPrefix(c.Reason, store.LandedOnBaseReason) {
+			lb = append(lb, fmt.Sprintf("%q", p))
+		}
+	}
+	return fmt.Sprintf("ps |-> [%s], cs |-> %s, up |-> [%s], rg |-> [%s], sh |-> [%s], tko |-> <<%s>>, ob |-> {%s}, bl |-> {%s}, lb |-> {%s}",
+		strings.Join(ps, ", "), csTLA, strings.Join(up, ", "), strings.Join(rg, ", "), strings.Join(sh, ", "), strings.Join(takeOrder(v), ", "), strings.Join(ob, ", "),
+		strings.Join(bl, ", "), strings.Join(lb, ", "))
 }
 
 func producerTLA(v *View, c store.Card) string {

@@ -632,6 +632,39 @@ func TestFunctionalMigrateRound32(t *testing.T) {
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
 }
 
+// TestFunctionalMigrateRound33 is a round 33 store upgraded in place: its
+// streams gain land, main (”) on each, and a stream then lands on its
+// base; a producer recorded landed on its base is not moved back to
+// merging by a later Migrate.
+func TestFunctionalMigrateRound33(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round33.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round33Hash + "' WHERE id = 1",
+		"INSERT INTO sprint.streams (name, repo, base, epoch) VALUES ('s1', 'o/r', 'port/c2', 1)"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round33Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 33}, id)
+	p := openPG(t, dsn) // Migrate
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	assert.Equal(t, StreamLandMain, h.snap().Streams["s1"].Land, "a migrated stream lands on main")
+	h.ok(h.op("base", nil, SetStreamLand{"s1", StreamLandBase}))
+	h.ok(h.op("card", nil, PutCard{ID: "p1", Kind: "producer", Stream: "s1", Tier: "pro", Brief: "b"}))
+	h.ok(h.op("landed", nil, SetCardState{"p1", "landed"}, SetCardReason{"p1", LandedOnBaseReason + "port/c2 at abc"}))
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
+	got := h.snap().Cards["p1"]
+	assert.Equal(t, []string{"landed", "landed on base port/c2 at abc"}, []string{got.State, got.Reason}, "Migrate leaves a card landed on its base landed")
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
 // columns is every sprint table's columns in their order, the order a
 // positional INSERT (pg_dump --inserts) fills them in.
 func columns(t *testing.T, c *pgx.Conn) map[string][]string {
@@ -1208,8 +1241,11 @@ func TestFunctionalSchemaEnforces(t *testing.T) {
 		// rows, judgements, cursors and the events' policy
 		"UPDATE sprint.rows SET role = 'boss'": "rows_role_check",
 		// round 22: a stream's landing settings, the restore's digest
-		"UPDATE sprint.streams SET mode = 'fast'":        "streams_mode_check",
-		"UPDATE sprint.streams SET forge = NULL":         `"forge"`,
+		"UPDATE sprint.streams SET mode = 'fast'": "streams_mode_check",
+		"UPDATE sprint.streams SET forge = NULL":  `"forge"`,
+		// round 34: where a stream lands
+		"UPDATE sprint.streams SET land = 'dev'":         "streams_land_check",
+		"UPDATE sprint.streams SET land = NULL":          `"land"`,
 		"UPDATE sprint.meta SET restored_digest = 'abc'": "meta_restored_digest_check",
 		"UPDATE sprint.rows SET tiers = NULL":            `"tiers"`,
 		"UPDATE sprint.rows SET model = NULL":            `"model"`,

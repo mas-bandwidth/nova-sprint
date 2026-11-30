@@ -147,6 +147,11 @@ type SetStreamGates struct {
 	Gates  []string
 }
 
+// SetStreamLand sets where a stream's producers are landed (one of
+// StreamLands: "" main, "base" its base); refused when it is the stream's
+// already.
+type SetStreamLand struct{ Stream, Land string }
+
 // RemoveStream removes a stream no card of the epoch names (round 33;
 // Glenn, 2026-11-15, the empty rocketnet stream): from then on it is in no
 // read and every write and condition but PutStream refuses it as absent;
@@ -432,6 +437,7 @@ func (SetStreamHeld) isWrite()    {}
 func (SetStreamMode) isWrite()    {}
 func (SetStreamForge) isWrite()   {}
 func (SetStreamGates) isWrite()   {}
+func (SetStreamLand) isWrite()    {}
 func (RemoveStream) isWrite()     {}
 func (PutCard) isWrite()          {}
 func (SetCardState) isWrite()     {}
@@ -522,6 +528,10 @@ func specOf(w Write) spec {
 		})
 	case SetStreamGates:
 		return put("stream", v.Stream, func(c *checker) { c.text(v.Gates...) }, "gates").then(func(w *work) (string, error) { return w.setStreamGates(v) })
+	case SetStreamLand:
+		return put("stream", v.Stream, func(c *checker) { c.oneOf("stream land", v.Land, StreamLands) }, "land").then(func(w *work) (string, error) {
+			return w.setStream(v.Stream, "land", v.Land, func(s *Stream) *string { return &s.Land })
+		})
 	case RemoveStream:
 		return put("stream", v.Stream, nil, "removed").then(func(w *work) (string, error) { return w.removeStream(v) })
 	case PutCard:

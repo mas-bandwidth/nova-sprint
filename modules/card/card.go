@@ -106,8 +106,12 @@ type (
 	// Landed is merging -> landed at Head: its work is on main (LANDING.md,
 	// "Landed means on main"). Merge is the commit main has it in (the
 	// landing's merge, or main's tip), recorded in the producer's reason
-	// with Reason (a hand landing's why).
-	Landed struct{ Head, Merge, Reason string }
+	// with Reason (a hand landing's why). Base, when set, is the stream's
+	// base on a stream that lands on its base (store.StreamLandBase): the
+	// work is on that base, never promoted to main, and Merge is the
+	// commit the base has it in (LANDING.md, "A stream that lands on its
+	// base").
+	Landed struct{ Head, Merge, Reason, Base string }
 	// OnBase records that Head is merged onto Base, the stream's base,
 	// which is not main, at Merge: the producer stays merging, with the
 	// base merge in its reason (store.OnBaseReason), until the merge is on

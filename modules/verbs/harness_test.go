@@ -204,6 +204,7 @@ type fakeLander struct {
 	createErr        error
 	landed, created  []string
 	offMain          bool // OnMain says no
+	offBase          bool // OnBase says no
 }
 
 func (l *fakeLander) Land(_ context.Context, _ store.Stream, branch, head string) (string, error) {
@@ -384,4 +385,8 @@ var errBroken = errors.New("connection refused")
 
 func (l *fakeLander) OnMain(context.Context, store.Stream, string) (bool, error) {
 	return !l.offMain, nil
+}
+
+func (l *fakeLander) OnBase(context.Context, store.Stream, string) (bool, error) {
+	return !l.offBase, nil
 }

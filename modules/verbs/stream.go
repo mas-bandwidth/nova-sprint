@@ -9,6 +9,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -21,6 +22,10 @@ var forges = []string{"", "github"}
 func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	name, repo, base := in.arg(0), in.str("repo"), orWord(in.str("base"), "main")
 	mode, forge, err := streamSettings(in, store.StreamAuto, "")
+	if err != nil {
+		return "", err
+	}
+	land, err := streamLand(in, store.StreamLandMain)
 	if err != nil {
 		return "", err
 	}
@@ -68,6 +73,9 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		if len(gates) > 0 {
 			op.Writes = append(op.Writes, store.SetStreamGates{Stream: name, Gates: gates})
 		}
+		if land != store.StreamLandMain {
+			op.Writes = append(op.Writes, store.SetStreamLand{Stream: name, Land: land})
+		}
 		return op, nil
 	}
 	added := func(_, now store.Snapshot) string {
@@ -80,7 +88,7 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
-	lines := []string{fmt.Sprintf("STREAM %s repo=%s base=%s mode=%s forge=%s applied at seq %d", name, repo, base, mode, orWord(forge, "none"), r.Seq)}
+	lines := []string{fmt.Sprintf("STREAM %s repo=%s base=%s mode=%s forge=%s%s applied at seq %d", name, repo, base, mode, orWord(forge, "none"), landField(land), r.Seq)}
 	if len(gates) > 0 {
 		lines = append(append(lines, gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)
 	}
@@ -133,8 +141,15 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if !ok {
 		return "", refuse("no stream "+name, "nova-sprint stream add "+name+" --repo <org/repo>")
 	}
-	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") {
-		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, or several")
+	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") && !in.has("land") {
+		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, --land, or several")
+	}
+	land, err := streamLand(in, s.Land)
+	if err != nil {
+		return "", err
+	}
+	if err := promotionDue(snap, name, s.Land, land); err != nil {
+		return "", err
 	}
 	oldBase, base := s.Base, orWord(in.str("base"), s.Base)
 	var merging, working []string
@@ -153,7 +168,12 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 				working = append(working, id)
 			}
 		}
-		if len(based) > 0 {
+		switch {
+		case len(based) > 0 && (s.Land == store.StreamLandBase || land == store.StreamLandBase):
+			// a card recorded on the old base would be landed on the new one
+			return "", refuse("stream "+name+" has cards recorded on "+oldBase+" ("+strings.Join(based, ", ")+")",
+				"let the landing land them on "+oldBase+" (its next pass, or nova-sprint land <card> --reason \"<why>\"), then set the base again")
+		case len(based) > 0:
 			return "", refuse("stream "+name+" has cards merged onto "+oldBase+" that wait for their promotion to main ("+strings.Join(based, ", ")+")",
 				"let the promotion land them on main (nova-sprint show "+name+"), then set the base again")
 		}
@@ -178,11 +198,14 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		}
 	}
 	landing := len(ws) > 0
+	if land != s.Land { // after a PutStream, which keeps the stream's land
+		ws = append(ws, store.SetStreamLand{Stream: name, Land: land})
+	}
 	if !slices.Equal(gates, s.Gates) {
 		ws = append(ws, store.SetStreamGates{Stream: name, Gates: gates})
 	}
 	if len(ws) == 0 {
-		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s unchanged", name, mode, orWord(forge, "none"))}, gateLines(gates)...)...), nil
+		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s%s unchanged", name, mode, orWord(forge, "none"), landField(land))}, gateLines(gates)...)...), nil
 	}
 	// the stream it makes is admitted as stream add admits one
 	s.Mode, s.Forge, s.Base = mode, forge, base
@@ -198,8 +221,20 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	// coordinator); another stream, this one's hold, or another row's hook
 	// written between is not its own: it reads again (fenced)
 	plan := func(cur store.Snapshot) (store.Op, error) {
-		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base)
+		if err := promotionDue(cur, name, s.Land, land); err != nil {
+			return store.Op{}, err
+		}
+		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, land)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
+		if land != s.Land && land == store.StreamLandBase {
+			// a card of the stream that goes on base after this read (a land
+			// result) asks a promotion: the switch reads again
+			for _, id := range slices.Sorted(maps.Keys(cur.Cards)) {
+				if c := cur.Cards[id]; c.Kind == "producer" && c.Stream == name && c.State == "merging" {
+					op.Expect = append(op.Expect, store.CardGen{Card: id, Gen: c.Gen})
+				}
+			}
+		}
 		op.Writes = ws
 		return op, nil
 	}
@@ -207,10 +242,10 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
-	line := fmt.Sprintf("STREAM %s mode=%s forge=%s applied at seq %d", name, mode, orWord(forge, "none"), r.Seq)
+	line := fmt.Sprintf("STREAM %s mode=%s forge=%s%s applied at seq %d", name, mode, orWord(forge, "none"), landField(land), r.Seq)
 	var moved []string
 	if base != oldBase {
-		line = fmt.Sprintf("STREAM %s base=%s (was %s) mode=%s forge=%s applied at seq %d", name, base, oldBase, mode, orWord(forge, "none"), r.Seq)
+		line = fmt.Sprintf("STREAM %s base=%s (was %s) mode=%s forge=%s%s applied at seq %d", name, base, oldBase, mode, orWord(forge, "none"), landField(land), r.Seq)
 		if len(merging) > 0 {
 			moved = append(moved, "NOTE cards merging ("+strings.Join(merging, ", ")+"): the landing lets go of any gate built on "+oldBase+" and builds the group on "+base+" at its next pass")
 		}
@@ -284,7 +319,7 @@ func streamEmpty(snap store.Snapshot, name string) error {
 }
 
 // streamChange is stream name's own record changed: what stream set read
-// and admitted (repository, base, mode, forge, gates), or the stream gone.
+// and admitted (repository, base, mode, forge, land, gates), or the stream gone.
 // Its hold and its position are not stream set's.
 func streamChange(name string) func(was, now store.Snapshot) string {
 	return func(was, now store.Snapshot) string {
@@ -292,9 +327,9 @@ func streamChange(name string) func(was, now store.Snapshot) string {
 		if _, ok := now.Streams[name]; !ok {
 			return "stream " + name + " is gone since this verb read it"
 		}
-		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || !slices.Equal(a.Gates, b.Gates) {
-			return fmt.Sprintf("stream %s changed since this verb read it (repo=%s base=%s mode=%s forge=%s gates=%d, now repo=%s base=%s mode=%s forge=%s gates=%d)",
-				name, a.Repo, a.Base, orWord(a.Mode, store.StreamAuto), orWord(a.Forge, "none"), len(a.Gates), b.Repo, b.Base, orWord(b.Mode, store.StreamAuto), orWord(b.Forge, "none"), len(b.Gates))
+		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || a.Land != b.Land || !slices.Equal(a.Gates, b.Gates) {
+			return fmt.Sprintf("stream %s changed since this verb read it (repo=%s base=%s mode=%s forge=%s land=%s gates=%d, now repo=%s base=%s mode=%s forge=%s land=%s gates=%d)",
+				name, a.Repo, a.Base, orWord(a.Mode, store.StreamAuto), orWord(a.Forge, "none"), landWord(a.Land), len(a.Gates), b.Repo, b.Base, orWord(b.Mode, store.StreamAuto), orWord(b.Forge, "none"), landWord(b.Land), len(b.Gates))
 		}
 		return ""
 	}
@@ -348,6 +383,49 @@ func gateLines(gates []string) []string {
 		out = append(out, "GATE "+g)
 	}
 	return out
+}
+
+// promotionDue refuses switching stream name to land on its base (was ->
+// land) while a promotion of its base to main is in flight or due for any
+// of its cards (steps.PromotionDue): it would merge the base into main
+// after the switch. The coordinator retries once it settles: the promotion
+// lands them, or a land judgement on each stops it.
+func promotionDue(snap store.Snapshot, name, was, land string) error {
+	if land != store.StreamLandBase || was == store.StreamLandBase {
+		return nil
+	}
+	due := steps.PromotionDue(snap, name)
+	if len(due) == 0 {
+		return nil
+	}
+	return refuse("stream "+name+" has a promotion to main in flight or due for "+strings.Join(due, ", "),
+		"let it settle (it lands them on main, or opens a land judgement on each: nova-sprint show "+name+"), then set --land base again")
+}
+
+// streamLand is --land over the stream's own: main (stored as "") or base.
+func streamLand(in *input, land string) (string, error) {
+	if !in.has("land") {
+		return land, nil
+	}
+	switch in.str("land") {
+	case "main":
+		return store.StreamLandMain, nil
+	case store.StreamLandBase:
+		return store.StreamLandBase, nil
+	}
+	return "", misuse(in.verb, "--land is main (landed when on the repository's default branch; the default) or base (landed when merged onto the stream's base, never promoted)")
+}
+
+// landWord is a stream's land as the verbs say it: main or base.
+func landWord(land string) string { return orWord(land, "main") }
+
+// landField is a stream's land in a STREAM line: nothing for main (the
+// default, so the line reads as it did before --land), " land=base" else.
+func landField(land string) string {
+	if land == store.StreamLandMain {
+		return ""
+	}
+	return " land=" + land
 }
 
 // streamSettings is --mode and --forge over the stream's own; `--forge

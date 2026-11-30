@@ -163,8 +163,8 @@ func (b *baseWatch) moves(about, tip string, own map[string]bool, now time.Time)
 }
 
 // ownLandings is, for each watched base, the commits the sprint's own
-// landings put there: each producer's recorded merge (landed on main, or
-// merged onto its stream's base) and the head of each landed or merging
+// landings put there: each producer's recorded merge (landed on main or on
+// its stream's base, or merged onto its stream's base) and the head of each landed or merging
 // producer, on the streams that land on it.
 func ownLandings(snap store.Snapshot, groups map[string][]string) map[string]map[string]bool {
 	baseOf := map[string]string{}
@@ -186,8 +186,7 @@ func ownLandings(snap store.Snapshot, groups map[string][]string) map[string]map
 		if merge, ok := store.BaseMerge(c.Reason); ok && merge != "" {
 			out[about][merge] = true
 		}
-		if rest, ok := strings.CutPrefix(c.Reason, store.LandedReason+" at "); ok {
-			merge, _, _ := strings.Cut(rest, ":")
+		if merge, ok := store.LandedMerge(c.Reason); ok {
 			out[about][merge] = true
 		}
 	}
