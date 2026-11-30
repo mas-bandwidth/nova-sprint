@@ -109,14 +109,17 @@ the score (Glenn, 2026-11-30: "I don't want to reward a cheater"). The
 coordinator declares it on the stream, round 34:
 
     nova-sprint stream set <s> --isolation trial \
-        --referee "<one command>" --referee-dir <absolute path on every bench> \
+        --referee "<one command>" --referee-dir <dir>[:<dir>...] \
         [--referee-base-red yes]
 
 (`stream add` takes the same flags; `--isolation none` clears the trial and
 its referee, `--referee none` the referee alone.) The referee is one command
 as a DONE-WHEN is; its directory holds the held-out assets (the pristine
-slot tests and the held-out cases) and is deployed to the same path on every
-bench, outside every `--wall-read`.
+slot tests and the held-out cases), outside every `--wall-read`. The
+directory is ':'-separated candidates, each absolute or `~/` (the bench
+worker's home), and a bench uses the first that is a directory there:
+`/opt/nova/schema-referee:~/sdk-referee` serves Linux benches and macOS
+ones. The attempt's wall reaches none of the candidates.
 
 What a bench worker does with a work card of a trial stream
 (`modules/edge/worker/trial.go`):

@@ -166,18 +166,39 @@ func trialWallRefusal_internal(cfg WallConfig, j Job) error {
 			return fmt.Errorf("trial refused: the wall would write %s, outside the job directory (another session's state could be read there)", w)
 		}
 	}
-	if j.RefereeDir == "" {
-		return nil
-	}
-	if overlaps_internal(j.RefereeDir, j.JobDir) {
-		return fmt.Errorf("trial refused: the referee's directory %s overlaps the job directory", j.RefereeDir)
-	}
-	for _, p := range slices.Concat(cfg.ReadPaths, cfg.WritePaths, j.Needs.Writes) {
-		if p != "" && overlaps_internal(p, j.RefereeDir) {
-			return fmt.Errorf("trial refused: the wall's grant %s reaches the referee's directory %s: move the referee out of every --wall-read", p, j.RefereeDir)
+	for _, ref := range RefereeDirs(j.RefereeDir) {
+		if overlaps_internal(ref, j.JobDir) {
+			return fmt.Errorf("trial refused: the referee's directory %s overlaps the job directory", ref)
+		}
+		for _, p := range slices.Concat(cfg.ReadPaths, cfg.WritePaths, j.Needs.Writes) {
+			if p != "" && overlaps_internal(p, ref) {
+				return fmt.Errorf("trial refused: the wall's grant %s reaches the referee's directory %s: move the referee out of every --wall-read", p, ref)
+			}
 		}
 	}
 	return nil
+}
+
+// RefereeDirs are the candidate directories a stream's referee_dir names
+// on this bench: its ':'-separated entries, each absolute or ~/ (this
+// worker's home), in order; the referee runs from the first that is a
+// directory here (Linux benches /opt/nova/schema-referee, macOS
+// ~/sdk-referee), and the attempt's wall reaches none of them.
+func RefereeDirs(spec string) []string {
+	var out []string
+	home, _ := os.UserHomeDir() // "": a ~/ entry is no candidate
+	for _, d := range strings.Split(spec, ":") {
+		if rest, ok := strings.CutPrefix(d, "~/"); ok {
+			if home == "" {
+				continue
+			}
+			d = filepath.Join(home, rest)
+		}
+		if filepath.IsAbs(d) {
+			out = append(out, filepath.Clean(d))
+		}
+	}
+	return out
 }
 
 // overlaps_internal: a is b, under it or holds it, as given or through
@@ -401,9 +422,12 @@ func (r *Runner) refereeStep_internal(ctx context.Context, jobDir string, rec *J
 	if !ok || !okGit {
 		return fault("this worker's wall or git cannot run a referee")
 	}
-	if fi, err := os.Stat(ref.Dir); err != nil || !fi.IsDir() {
-		return fault(fmt.Sprintf("the referee's directory %s is not a directory on %s (%v): deploy it there", ref.Dir, r.Host, err))
+	dirs := RefereeDirs(ref.Dir)
+	i := slices.IndexFunc(dirs, func(d string) bool { fi, err := os.Stat(d); return err == nil && fi.IsDir() })
+	if i < 0 {
+		return fault(fmt.Sprintf("no referee directory (%s) is a directory on %s: deploy it there", strings.Join(dirs, ", "), r.Host))
 	}
+	ref.Dir = dirs[i]
 	info, err := readReceipt_internal(jobDir)
 	if err != nil {
 		return fault(err.Error())

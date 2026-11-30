@@ -149,7 +149,8 @@ func TestTrialRefereeRunsAfterDoneWhenOutsideTheJob(t *testing.T) {
 	refDir := t.TempDir()
 	w := &refereeWall_internal{}
 	w.at = "head"
-	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: refDir})
+	// the first candidate that is a directory on this bench is the referee's
+	r, id := trialRunner_internal(t, w, Referee{Command: "./dispatch", Dir: filepath.Join(refDir, "absent") + ":" + refDir})
 	rec := trialStep_internal(t, r, id, []string{"go test ./go"})
 	if rec.Outcome.Result != "ok" || rec.RefereeExit == nil || *rec.RefereeExit != 0 || !strings.Contains(rec.Outcome.Reason, "referee green") {
 		t.Fatalf("green DONE-WHEN and referee: want ok with the referee's exit 0 recorded, got %+v exit=%v", rec.Outcome, rec.RefereeExit)
@@ -356,7 +357,9 @@ func TestTrialAgentWallNeverReadsTheRefereeDir(t *testing.T) {
 	if !strings.Contains(argv, "--read "+sdk) || !strings.Contains(argv, "--net-deny --net-allow 127.0.0.1:7777") {
 		t.Fatalf("the agent's wall argv %s: want the toolchain read and only the proxy open", argv)
 	}
-	for _, grant := range []string{home, refDir, filepath.Join(refDir, "go")} {
+	// every candidate directory of the stream's referee_dir is out of reach
+	j.RefereeDir = "/opt/nova/schema-referee:" + refDir
+	for _, grant := range []string{home, refDir, filepath.Join(refDir, "go"), "/opt/nova"} {
 		fx := &trialExec_internal{}
 		w := &OSReserveWall{Exec: fx, LookPath: look, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox", ReadPaths: []string{grant}}}
 		if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "referee") || len(fx.cmds) != 0 {

@@ -427,8 +427,11 @@ func streamIsolation(in *input, s store.Stream) (store.SetStreamIsolation, error
 	}
 	if in.has("referee-dir") {
 		d := in.str("referee-dir")
-		if !filepath.IsAbs(d) || filepath.Clean(d) != d || d == "/" {
-			return t, misuse(in.verb, "--referee-dir is an absolute, clean path to the referee's directory on every bench, e.g. /opt/nova/schema-referee")
+		for _, e := range strings.Split(d, ":") {
+			p := strings.TrimPrefix(e, "~/")
+			if bad := p == "" || filepath.Clean(p) != p || p == "/" || p == "."; bad || (p == e && !filepath.IsAbs(e)) || (p != e && (filepath.IsAbs(p) || strings.HasPrefix(p, ".."))) {
+				return t, misuse(in.verb, "--referee-dir is the referee's directory on every bench: absolute, clean paths or ~/ paths (the bench worker's home), ':'-separated, the first that exists on a bench used, e.g. /opt/nova/schema-referee:~/sdk-referee")
+			}
 		}
 		t.RefereeDir = d
 	}
