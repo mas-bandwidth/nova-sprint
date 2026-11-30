@@ -72,6 +72,7 @@ func TestFunctionalTrialUserWall(t *testing.T) {
 			t.Skipf("%s is not searchable by the trial users", d)
 		}
 	}
+	w.TrialUsers.HarnessBin = hdir // the bench's pinned opencode is not this test's harness
 	run := func(t *testing.T, name string) (WallRunResult, string, error) {
 		jobDir := t.TempDir()
 		repo := filepath.Join(jobDir, "repo")

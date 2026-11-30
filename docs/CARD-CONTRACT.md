@@ -316,8 +316,12 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    `~/sdk/bin` to a toolchain not granted) refuses the run as a
    `trial-config` route fault; another language's tool on the bench (a
    distro's java beside a zig trial) is none of the trial's. The harness is
-   run by the absolute path whose directory is granted, never looked up
-   again inside the wall. Of the bench SDK's env.sh exports a trial wall
+   the bench's pinned, root-owned trial copy in `/opt/nova/trial/bin`
+   (`opencode`, a wrapper running `opencode.bin` beside it: nova-tools
+   #6537), run by that absolute path with `--read /opt/nova/trial/bin`
+   (minimal roots drop /opt): never the login's `~/.local/bin` copy, never
+   a PATH lookup; a bench without it refuses the trial as a `trial-config`
+   route fault. Of the bench SDK's env.sh exports a trial wall
    keeps only those naming its grants. The brief never rides the harness's
    command line (where `ps` shows it to every user of the bench): it is in
    `PROMPT.md` in the slot, which the command names. A refusal of the

@@ -1674,7 +1674,7 @@ func fakeTrialUsers_internal(t *testing.T) *TrialUsers {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"nova-sandbox", "nova-trial-reset"} {
+	for _, f := range []string{"nova-sandbox", "nova-trial-reset", "opencode"} {
 		if err := os.WriteFile(filepath.Join(tu.Bin, f), nil, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1792,12 +1792,15 @@ func TestTrialUserWall(t *testing.T) {
 	t.Parallel()
 	fx := &trialExec_internal{}
 	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
-	hbin := t.TempDir() // outside the home, as a bench's /opt/nova harness
+	tu := w.TrialUsers
+	hbin := tu.Bin // the bench's pinned trial harness (nova-tools #6537)
 	if err := os.WriteFile(filepath.Join(hbin, "opencode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	w.LookPath = func(string) (string, error) { return filepath.Join(hbin, "opencode"), nil }
-	tu := w.TrialUsers
+	w.LookPath = func(name string) (string, error) {
+		t.Errorf("a trial looked the harness %s up on PATH", name)
+		return "", errors.New("no lookup")
+	}
 	var order []string
 	tu.CopyOut = func(out, dst string, uid int, names []string, keep map[string][]string) error {
 		order = append(order, fmt.Sprintf("copy after %d sudo", len(fx.sudo)))
@@ -1830,8 +1833,8 @@ func TestTrialUserWall(t *testing.T) {
 		t.Fatalf("argv %q: want sudo -n -u trial1 <bin>/nova-sandbox --system-roots minimal --net-deny first", argv)
 	}
 	joined := strings.Join(argv, " ")
-	if !strings.Contains(joined, " -- "+filepath.Join(hbin, "opencode")+" run ") {
-		t.Fatalf("argv %s: want the harness by the absolute path whose directory is granted", joined)
+	if !strings.Contains(joined, " -- "+filepath.Join(hbin, "opencode")+" run ") || !strings.Contains(joined, "--read "+hbin+" ") {
+		t.Fatalf("argv %s: want the trial bin's pinned harness by its absolute path, and --read %s (minimal roots drop /opt)", joined, hbin)
 	}
 	if strings.Count(joined, "--net-allow") != 1 || !strings.Contains(joined, "--net-allow 127.0.0.1:41234 --read "+in+" --write "+slot+" --write "+filepath.Join(tu.Root, "out", "slot1")) {
 		t.Fatalf("argv %s: want exactly one --net-allow, the run's proxy, then the slot's grants", joined)
@@ -1874,20 +1877,20 @@ func TestTrialUserWall(t *testing.T) {
 	if n, ok := readTrialIncomplete_internal(j.TrialOutDir); !ok || !n.Cap || !slices.Equal(gotKeep["repo"], []string{"go/slot3.go"}) {
 		t.Fatalf("a copy over its cap: note %+v %v, keep %v", n, ok, gotKeep)
 	}
-	// reversed: a harness under the login's home is refused before the start
+	// reversed: a login's copy is never run, a harness the trial bin lacks
+	// is a configuration's refusal before the start
 	{
 		hb := filepath.Join(tu.Home, ".local", "bin")
 		if err := os.MkdirAll(hb, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(hb, "opencode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(hb, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		w.LookPath = func(string) (string, error) { return filepath.Join(hb, "opencode"), nil }
-		_, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
+		_, err := w.RunHarness(context.Background(), j, []string{filepath.Join(hb, "claude"), "run"}, []string{"PATH=/nonexistent"}, time.Minute)
 		var ce *TrialConfigError
-		if !errors.Is(err, ErrBeforeStart) || !errors.As(err, &ce) {
-			t.Fatalf("a harness under the home: %v, want a configuration's refusal before the start", err)
+		if !errors.Is(err, ErrBeforeStart) || !errors.As(err, &ce) || !strings.Contains(ce.Why, filepath.Join(tu.Bin, "claude")) {
+			t.Fatalf("a harness the trial bin lacks: %v, want a configuration's refusal naming %s", err, filepath.Join(tu.Bin, "claude"))
 		}
 	}
 	if !strings.Contains(string(env), "export HOME='"+filepath.Join(slot, "home")+"'") || !strings.Contains(string(env), "export NOVA_WORKER_NONCE=") || strings.Contains(string(md), jobDir) || !strings.Contains(string(md), slot) {

@@ -61,6 +61,9 @@ type TrialUsers struct {
 	// FreeBytes is the space free on a path's file system
 	// (freeBytes_internal; a unit test's own).
 	FreeBytes func(path string) (uint64, error)
+	// HarnessBin is where a trial's harness is run from ("": Bin, the
+	// bench's pinned copy; a functional test's own)
+	HarnessBin string
 	// Sleep waits for a slot's next poll (nil: a timer; a test's fake)
 	Sleep func(ctx context.Context, d time.Duration) error
 	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by

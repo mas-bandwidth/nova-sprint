@@ -748,6 +748,21 @@ func (r *Runner) markTrialStart_internal(ctx context.Context, job Job, rec *JobR
 	return nil
 }
 
+// trialHarness_internal is the trial harness named (by its base name) in
+// the trial users' bin, which must be a regular executable file there: the
+// bench's pinned copy (nova-tools #6537), else a TrialConfigError.
+func (w *OSReserveWall) trialHarness_internal(name string) (string, error) {
+	bin := TrialUsersBin
+	if w.TrialUsers != nil {
+		bin = cmp.Or(w.TrialUsers.HarnessBin, w.TrialUsers.Bin)
+	}
+	p := filepath.Join(bin, filepath.Base(name))
+	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+		return "", &TrialConfigError{Why: fmt.Sprintf("trial refused: no trial harness %s at %s (%v): install the bench's pinned one (nova-fleet trial-users)", filepath.Base(name), p, err)}
+	}
+	return p, nil
+}
+
 // trialBenchConfig_internal is a trial wall's refusal before the start as
 // what it is: the bench's configuration (the harness's location, a read,
 // the trial's PATH, the minimal roots, a toolchain the bench lacks), the
@@ -2602,15 +2617,19 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 		if lookPath == nil {
 			lookPath = exec.LookPath
 		}
-		dirs := HarnessDirs(argv[0], lookPath)
-		// a trial wall runs the binary whose directory it grants: a bare
-		// name would be looked up again inside, on the trial's own PATH
-		if j.Trial && !filepath.IsAbs(argv[0]) {
-			if p, err := lookPath(argv[0]); err == nil {
-				if abs, err := filepath.Abs(p); err == nil {
-					argv = append([]string{abs}, argv[1:]...)
-				}
+		var dirs []string
+		if j.Trial {
+			// a trial runs the bench's pinned, root-owned harness in the
+			// trial users' bin (nova-tools #6537: /opt/nova/trial/bin/
+			// opencode, beside opencode.bin), by its absolute path, that
+			// directory granted: never the login's copy, never a PATH lookup
+			hp, err := w.trialHarness_internal(argv[0])
+			if err != nil {
+				return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 			}
+			argv, dirs = append([]string{hp}, argv[1:]...), []string{filepath.Dir(hp)}
+		} else {
+			dirs = HarnessDirs(argv[0], lookPath)
 		}
 		if j.Trial {
 			tc, err := w.trialConfig_internal(ctx)
