@@ -15,7 +15,7 @@ import (
 // events run from seq 1 to the last with no gap; each event's receipt is its
 // own (op, seq, kind, actor, accepted and time agree with the row); each event
 // is in the epoch the log is in at that point (1, then each accepted clear's
-// new epoch) and the epoch row is the log's last; the policy versions stored
+// new epoch) and the epoch row is the log's last; the work items and the policy versions stored
 // are exactly the ones the log wrote, each equal to its last image there, and
 // the active one is the log's last activation; every cursor is at or below
 // the last seq; and Rebuild over the events is the snapshot (checkRebuild).
@@ -48,11 +48,16 @@ func validateHistory(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	work, err := all(ctx, tx, scanWork, func(i WorkItem) string { return i.ID }, "SELECT "+workCols+" FROM sprint.work")
+	if err != nil {
+		return err
+	}
 	for _, check := range []func() error{
 		func() error { return checkSeqs(events) },
 		func() error { return checkReceipts(events) },
 		func() error { return checkEpochs(events, snap.Epoch) },
 		func() error { return checkPolicies(events, stored) },
+		func() error { return checkWork(events, work) },
 		func() error { return checkCursors(snap.Cursors, snap.Seq) },
 		func() error { return checkRebuild(snap, events) },
 	} {
@@ -98,6 +103,32 @@ func checkEpochs(events []Event, epoch int) error {
 	}
 	if epoch != in {
 		return fmt.Errorf("the epoch row is %d, but the log's last epoch is %d", epoch, in)
+	}
+	return nil
+}
+
+// checkWork: the work board's stored items are the ones the log wrote, each
+// equal to its last after-image there.
+func checkWork(events []Event, stored map[string]WorkItem) error {
+	logged := map[string]WorkItem{}
+	for _, e := range events {
+		if e.Accepted && e.After != nil {
+			maps.Copy(logged, e.After.Work)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(stored)) {
+		i, ok := logged[id]
+		switch {
+		case !ok:
+			return fmt.Errorf("work item %s is stored, but no event in the log wrote it", id)
+		case !reflect.DeepEqual(i, stored[id]):
+			return fmt.Errorf("work item %s is not as the log last wrote it", id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(logged)) {
+		if _, ok := stored[id]; !ok {
+			return fmt.Errorf("the log wrote work item %s, but it is not stored", id)
+		}
 	}
 	return nil
 }

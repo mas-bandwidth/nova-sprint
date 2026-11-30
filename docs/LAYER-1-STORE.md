@@ -142,6 +142,16 @@ through pgx; no ORM. The schema file is embedded in the binary and applied with
   2026-11-06). Condition: judgement `J` is open. Layer 3 opens them, layer 6
   answers them. Judgements belong to their epoch and are not carried across
   a clear.
+- `sprint.work` (round 36): `id text` (primary key), `body text`, `open
+  boolean`, `at timestamptz`. The work board's items (modules/verbs
+  workboard.go, `tla/WorkBoard.tla`): write `PutWork{ID, Body, Open}`, at the
+  op's time; the same body and openness again is refused. The store reads
+  nothing of the body. `Work(ctx, since)` reads every open item (index
+  `work_open`) and each closed one at or after since (`work_at`), so the read
+  of the open board does not grow with its history. `UnchangedSince.Work`
+  fences an op on the board alone, so a board write refuses no policy, setup
+  or friend write. Global, as the policy is: a clear keeps it. The history
+  check holds each stored item to the log's last image of it.
 - `sprint.cursors`: `name text` (primary key), `seq bigint`. A subscriber's
   place in the event log (the run loop's push cursor per row, the
   dashboard's feed cursor), saved so a restart can resume where it stopped.

@@ -196,6 +196,10 @@ func (s *lazyStore) PoliciesNamed(ctx context.Context, kind, name string, max in
 	return with(s, ctx, func(p *store.PG) ([]store.PolicyVersion, error) { return p.PoliciesNamed(ctx, kind, name, max) })
 }
 
+func (s *lazyStore) Work(ctx context.Context, since time.Time) ([]store.WorkItem, error) {
+	return with(s, ctx, func(p *store.PG) ([]store.WorkItem, error) { return p.Work(ctx, since) })
+}
+
 func (s *lazyStore) NewestData(ctx context.Context, prefix string) ([]store.PolicyVersion, error) {
 	return with(s, ctx, func(p *store.PG) ([]store.PolicyVersion, error) { return p.NewestData(ctx, prefix) })
 }

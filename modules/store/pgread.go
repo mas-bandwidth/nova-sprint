@@ -19,6 +19,7 @@ const (
 	rowCols    = "name, state, session, role, flaps, held, gen, reason, load1_centi, cores, slots_used, slots_total, tiers, cpu_peak_deci, version, retired"
 	judgeCols  = "id, kind, about, question, command, group_key, state, deadline, answer, actor, opened_at, closed_at"
 	policyCols = "version, kind, name, body, active, actor, at"
+	workCols   = "id, body, open, at"
 )
 
 func scanStream(r pgx.Row) (Stream, error) {
@@ -68,6 +69,13 @@ func scanPolicy(r pgx.Row) (PolicyVersion, error) {
 	err := r.Scan(&p.Version, &p.Kind, &p.Name, &p.Body, &p.Active, &p.Actor, &p.At)
 	p.At = at(p.At)
 	return p, err
+}
+
+func scanWork(r pgx.Row) (WorkItem, error) {
+	var i WorkItem
+	err := r.Scan(&i.ID, &i.Body, &i.Open, &i.At)
+	i.At = at(i.At)
+	return i, err
 }
 
 // one reads at most one row: false when there is none.
@@ -412,6 +420,16 @@ func (t *pgTx) cursor(name string) (int64, bool, error) {
 func (t *pgTx) putCursor(name string, seq int64) error {
 	_, err := t.tx.Exec(t.ctx, `INSERT INTO sprint.cursors (name, seq) VALUES ($1, $2)
 		ON CONFLICT (name) DO UPDATE SET seq = EXCLUDED.seq`, name, seq)
+	return err
+}
+
+func (t *pgTx) workItem(id string) (WorkItem, bool, error) {
+	return one(t.tx.QueryRow(t.ctx, "SELECT "+workCols+" FROM sprint.work WHERE id = $1", id), scanWork)
+}
+
+func (t *pgTx) putWork(i WorkItem) error {
+	_, err := t.tx.Exec(t.ctx, `INSERT INTO sprint.work (id, body, open, at) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body, open = EXCLUDED.open, at = EXCLUDED.at`, i.ID, i.Body, i.Open, i.At)
 	return err
 }
 

@@ -89,7 +89,7 @@ func TestFunctionalMigrateTwice(t *testing.T) {
 	assert.Equal(t, 1, rows)
 	assert.Equal(t, SchemaVersion, version)
 	require.NoError(t, c.QueryRow(context.Background(), "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'sprint'").Scan(&tables))
-	assert.Equal(t, 10, tables, "nine and round 25's sprint.balances")
+	assert.Equal(t, 11, tables, "nine, round 25's sprint.balances and round 36's sprint.work")
 	s, err := p.Snapshot(context.Background())
 	require.NoError(t, err)
 	want := emptySnapshot(1)
@@ -660,6 +660,48 @@ func TestFunctionalMigrateRound33(t *testing.T) {
 	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
 	got := h.snap().Cards["p1"]
 	assert.Equal(t, []string{"landed", "landed on base port/c2 at abc"}, []string{got.State, got.Reason}, "Migrate leaves a card landed on its base landed")
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
+// TestFunctionalMigrateRound34 is a round 34 store upgraded in place: it
+// gains sprint.work, empty; an item is put, read open, closed and pruned
+// from a later window's read, and the history check holds it to the log.
+func TestFunctionalMigrateRound34(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round34.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round34Hash + "' WHERE id = 1"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round34Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 34}, id)
+	p := openPG(t, dsn) // Migrate
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	items, err := p.Work(ctx, time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, items, "a migrated store's board is empty")
+	h.ok(h.op("add", nil, PutWork{ID: "w1", Body: `{"id":"w1"}`, Open: true}))
+	h.ok(h.op("other", nil, PutWork{ID: "w2", Body: `{"id":"w2"}`, Open: true}))
+	h.ok(h.op("done", nil, PutWork{ID: "w1", Body: `{"id":"w1","state":"done"}`, Open: false}))
+	items, err = p.Work(ctx, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	items, err = p.Work(ctx, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, items, 1, "a closed item before the window is pruned from the read")
+	assert.Equal(t, "w2", items[0].ID)
+	tx, err := c.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, ValidateHistory(ctx, tx), "the history check holds the board to the log")
+	require.NoError(t, tx.Rollback(ctx))
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
 	fresh := newDatabase(t, dsn, "fresh")
 	openPG(t, fresh)
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")

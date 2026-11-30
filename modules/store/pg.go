@@ -136,6 +136,13 @@ const round32Hash = "be93f30090944b90de4d539e04ce15497ec426b2d07c0a0d7136ab02dc8
 // hash is recorded.
 const round33Hash = "2290f9236111cbbb97e01d98a2aa169a11b3faadf0c59b69f8d5e73d2c17127a"
 
+// round34Hash is the schema hash of round 34's schema.sql
+// (testdata/schema-round34.sql): it has no sprint.work. Running schema.sql on
+// it adds the work board's table, empty (round 36: the work board; round 35
+// is trial-isolation's, unmerged when this was written), then the new hash
+// is recorded.
+const round34Hash = "620136bba6e3f29f4152abd73d05a3593a6cce2001095d7a319c1e0474260249"
+
 // schemaHash is the sha256, in hex, of the schema the binary carries with
 // comments, indentation and blank lines stripped, so editing a comment does
 // not refuse every store.
@@ -767,6 +774,24 @@ func (p *PG) PoliciesNamed(ctx context.Context, kind, name string, max int) ([]P
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (PolicyVersion, error) { return scanPolicy(r) })
 	if err != nil {
 		return nil, fmt.Errorf("store: policies named: %w", err)
+	}
+	return out, nil
+}
+
+// workSQL is Work's one read: the open items on the partial index
+// work_open, and the closed ones at or after $1 on work_at.
+const workSQL = "SELECT " + workCols + " FROM sprint.work WHERE open UNION ALL SELECT " + workCols + " FROM sprint.work WHERE NOT open AND at >= $1 ORDER BY id"
+
+// Work reads every open work board item and each closed one at or after
+// since, in id order.
+func (p *PG) Work(ctx context.Context, since time.Time) ([]WorkItem, error) {
+	rows, err := p.pool.Query(ctx, workSQL, at(since))
+	if err != nil {
+		return nil, fmt.Errorf("store: work: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (WorkItem, error) { return scanWork(r) })
+	if err != nil {
+		return nil, fmt.Errorf("store: work: %w", err)
 	}
 	return out, nil
 }

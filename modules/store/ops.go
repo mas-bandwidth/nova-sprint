@@ -87,11 +87,12 @@ type RowsOnlySince struct{ Seq int64 }
 // at Seq is fenced on them, and a worker's beat, a tick's card move or any
 // other write after Seq leaves it standing. Streams, Cards, Policies (any
 // version, script or data, and the active flag), Judgements, Stop and
-// Identity are those tables; Hooks is a row's session or role (PutRow), not
-// its state, flaps, hold or heartbeat. At least one part is named.
+// Identity are those tables, Work the work board's items (round 36); Hooks
+// is a row's session or role (PutRow), not its state, flaps, hold or
+// heartbeat. At least one part is named.
 type UnchangedSince struct {
-	Seq                                                         int64
-	Streams, Cards, Policies, Judgements, Stop, Identity, Hooks bool
+	Seq                                                               int64
+	Streams, Cards, Policies, Judgements, Stop, Identity, Hooks, Work bool
 }
 
 func (CardGen) isExpect()       {}
@@ -416,6 +417,14 @@ type RetireRow struct{ Row, Reason string }
 // PutPolicy adds the next policy version, inactive; actor and at come from the op.
 type PutPolicy struct{ Kind, Name, Body string }
 
+// PutWork inserts or overwrites one work board item (round 36); At is the
+// op's. The store checks its id and body as text and reads nothing of the
+// body: the verbs own the item's states.
+type PutWork struct {
+	ID, Body string
+	Open     bool
+}
+
 // SetStopped stops the sprint or starts it again, with the reason. Refused
 // when the sprint is already in that state, like every set write.
 type SetStopped struct {
@@ -477,6 +486,7 @@ func (PutJudgement) isWrite()     {}
 func (AnswerJudgement) isWrite()  {}
 func (ExpireJudgement) isWrite()  {}
 func (SetCursor) isWrite()        {}
+func (PutWork) isWrite()          {}
 
 func (SetCardBounceBase) isWrite() {}
 
@@ -555,6 +565,8 @@ func specOf(w Write) spec {
 		})
 	case SetCursor:
 		return put("cursor", v.Name, func(c *checker) { c.num64("cursor seq", v.Seq) }, "seq").then(func(w *work) (string, error) { return w.writeCursor(v) })
+	case PutWork:
+		return put("work", v.ID, func(c *checker) { c.text(v.Body) }, "body").then(func(w *work) (string, error) { return w.writeWork(v) })
 	case PutPolicy:
 		return spec{check: func(c *checker) { c.name(v.Name).text(v.Body).oneOf("policy kind", v.Kind, PolicyKinds) }}.then(func(w *work) (string, error) { return w.addPolicy(v) })
 	case SetStopped:

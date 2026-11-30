@@ -108,29 +108,38 @@ func (e *Engine) look(ctx context.Context, v *nextView, epoch int, inventory boo
 	if row.Session == "" || row.Session != live.Session { // never hooked, or its bus hook was started since (hooked.go)
 		v.Unhooked = true
 		v.Message, v.Next = v.Row+" is not hooked in to the sprint", "nova-sprint hook --as "+v.Row+" --role "+cmp.Or(row.Role, "worker")
-		if n := e.claimableFor(ctx, v.Row); n > 0 { // a friend outside the sprint is told of the work board
-			v.Message += fmt.Sprintf(" (outside the sprint, the work board has %d item(s) you can claim: nova-sprint work next --as %s)", n, v.Row)
+		if n := e.boardHint(ctx, v.Row, inventory); n > 0 { // a friend outside the sprint is told of the work board
+			v.Message += fmt.Sprintf(" (outside the sprint, the work board has %d item(s) you hold or can claim: nova-sprint work next --as %s)", n, v.Row)
 		}
 		return nil
 	}
 	fillInventory(v, snap)
 	answer(v, snap, func() *Fail { return e.unmet(ctx, snap, v.Role == "coordinator") })
-	heldAnswer(v, row)
+	heldAnswer(v, row, snap.Stopped)
 	if v.Next == waitNext { // nothing in the sprint: the work board's next item, so a friend never idles
-		if n := e.claimableFor(ctx, v.Row); n > 0 {
-			v.Message += fmt.Sprintf("; the work board has %d item(s) you can claim", n)
+		if n := e.boardHint(ctx, v.Row, inventory); n > 0 {
+			v.Message += fmt.Sprintf("; the work board has %d item(s) you hold or can claim", n)
 			v.Next = "nova-sprint work next --as " + v.Row
 		}
 	}
 	return nil
 }
 
+// boardHint is boardFor for next, and 0 for next --json: a bench's worker
+// asks next --json every pass and works no board, so its pass reads none.
+func (e *Engine) boardHint(ctx context.Context, row string, inventory bool) int {
+	if inventory {
+		return 0
+	}
+	return e.boardFor(ctx, row)
+}
+
 // heldAnswer tells a held worker with nothing in hand that it is held: the
 // run deals a held row nothing, so "wait for the bus" would wait for ever.
 // Its hand (cards it still holds) and a coordinator's seat answer first.
-func heldAnswer(v *nextView, row store.Row) {
-	if !row.Held || v.Role == "coordinator" || len(v.Working)+len(v.Ready) > 0 || v.Next != waitNext {
-		return
+func heldAnswer(v *nextView, row store.Row, stopped bool) {
+	if !row.Held || stopped || v.Role == "coordinator" || len(v.Working)+len(v.Ready) > 0 || v.Next != waitNext {
+		return // a stopped sprint's answer stands: it is the coordinator's to start
 	}
 	v.Message = v.Row + " is held (" + orWord(row.Reason, "no reason given") + "): the sprint deals it nothing until the coordinator unholds it, so no deal will reach it"
 }
