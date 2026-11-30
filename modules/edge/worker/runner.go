@@ -2595,9 +2595,9 @@ func (w *OSReserveWall) RunHarness(ctx context.Context, j Job, argv, env []strin
 			lookPath = exec.LookPath
 		}
 		dirs := HarnessDirs(argv[0], lookPath)
-		// the wall runs the binary whose directory it grants: a bare name
-		// would be looked up again inside, on another PATH
-		if !filepath.IsAbs(argv[0]) {
+		// a trial wall runs the binary whose directory it grants: a bare
+		// name would be looked up again inside, on the trial's own PATH
+		if j.Trial && !filepath.IsAbs(argv[0]) {
 			if p, err := lookPath(argv[0]); err == nil {
 				if abs, err := filepath.Abs(p); err == nil {
 					argv = append([]string{abs}, argv[1:]...)
