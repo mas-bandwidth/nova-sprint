@@ -456,7 +456,8 @@ func TestShowAndQueue(t *testing.T) {
 	// bus, with no --as / NOVA_SPRINT_AS (e.g. sprint-landwatch), or with Bus nil.
 	want(t, w.do("", "show", "p1"), 0, `"id": "p1"`, "next: nova-sprint next --as <you>")
 	want(t, w.do("", "queue"), 0, "p1 stream=s state=working", "next: nova-sprint show <card>")
-	want(t, w.do("erin", "show"), 0, `"Seq": 10`, "next: nova-sprint next --as erin")
+	want(t, w.do("erin", "show", "--all"), 0, `"Seq": 10`, "next: nova-sprint next --as erin")
+	want(t, w.do("erin", "show"), 0, `"seq": 10`, "next: nova-sprint next --as erin")
 	want(t, w.do("dave", "queue", "--stream", "s"), 0, "p1 stream=s")
 	w.e.Bus = nil
 	want(t, w.do("", "show", "p1"), 0, `"id": "p1"`)
