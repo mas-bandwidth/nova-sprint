@@ -319,7 +319,8 @@ for m in RefereeEarly LeakReason ExcuseAtBase NoNonceCheck SkipMissingReferee \
          AgentFaultHonored GateTextFault BaseNoTimePasses RelaunchOnFault \
          BoundsShared ResumeFromNow PushHeads NoFaultCap ProxyStatusFault RestartRedeal \
          WithdrawRedeal AttemptVoid ProbeVoid PostStartHold ReadBeforeKill SkipReset SameUid \
-         KeyOnAck HoldsWithdrawUnhooked EscalateTrial ProxyAnyModel KeyOnScore; do
+         KeyOnAck HoldsWithdrawUnhooked EscalateTrial ProxyAnyModel KeyOnScore \
+         ForwardRaw NoCursorFence CursorEarly; do
     run "witness-TrialIsolation$m" violate . "TrialIsolation$m.cfg" TrialIsolation.tla 1
 done
 run reach-AnsweredQuietNeverReopens violate . AnsweredQuietNeverReopens.cfg AnsweredQuiet.tla 1

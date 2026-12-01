@@ -45,8 +45,9 @@
 (*                                                                         *)
 (*   NoRetryFromAttempt  AttemptVoid, ProbeVoid, RestartRedeal,            *)
 (*                       WithdrawRedeal, ProxyStatusFault, RelaunchOnFault,*)
-(*                       AgentFaultHonored, GateTextFault, FaultOnBroke    *)
-(*   ModelFixed          EscalateTrial, ProxyAnyModel                      *)
+(*                       AgentFaultHonored, GateTextFault, FaultOnBroke,   *)
+(*                       NoCursorFence, CursorEarly                        *)
+(*   ModelFixed          EscalateTrial, ProxyAnyModel, ForwardRaw          *)
 (*   ExclusionByStart    KeyOnScore                                        *)
 (*   FailOnlyStarted     KeyOnAck                                          *)
 (*   HeadKeptOnRestart   HoldsWithdrawUnhooked                             *)
@@ -91,7 +92,8 @@ CONSTANTS MaxAttempts, Cap,
           RelaunchOnFault, BoundsShared, ResumeFromNow, PushHeads, NoFaultCap,
           ProxyStatusFault, RestartRedeal, WithdrawRedeal, AttemptVoid, ProbeVoid,
           PostStartHold, ReadBeforeKill, SkipReset, SameUid,
-          KeyOnAck, HoldsWithdrawUnhooked, EscalateTrial, ProxyAnyModel, KeyOnScore
+          KeyOnAck, HoldsWithdrawUnhooked, EscalateTrial, ProxyAnyModel, KeyOnScore,
+          ForwardRaw, NoCursorFence, CursorEarly
 
 VARIABLE s
 
@@ -112,7 +114,7 @@ PathOf(a) == IF SamePath THEN 1 ELSE a
 Started == {"running", "harvested", "copying", "moved", "checked", "collected", "tested", "refereed"}
 \* the phases with the head collected (a restart scores on it)
 Collected == {"collected", "tested", "refereed"}
-Phases == Started \cup {"staged", "reported", "held"}
+Phases == Started \cup {"staged", "marked", "reported", "held"}
 
 Init ==
   \E kept, baseRedOn, scoped \in BOOLEAN :
@@ -195,13 +197,28 @@ StageReady ==
 
 \* the full reset, then the wall: the attempt starts, never while the
 \* worker's gate has the provider down
-Run ==
+\* every pre-start check passed (the harness, the reads, the PATH, the
+\* probe, the slot, the reset, the copy-in): the record's start, then the
+\* store's trial-start cursor, at the last instant before the exec
+\* (CursorEarly: the cursor before the checks, a check then failing as a
+\* fault after the store's start)
+MarkStart ==
   /\ s.phase = "staged" /\ KernelOK /\ StageReady /\ ~s.down
+  /\ \E inWin \in BOOLEAN :
+       s' = [s EXCEPT !.phase = "marked", !.marked = TRUE, !.startIn = inWin]
+
+\* a pre-start check failing after an early cursor (CursorEarly): a fault
+\* re-dealt with the store's start written
+LateCheckFault ==
+  /\ s.phase = "marked" /\ CursorEarly /\ s.faults <= Cap
+  /\ s' = FaultOut([s EXCEPT !.faultAt = "post"], "post")
+
+\* the exec: the wall's command runs
+Run ==
+  /\ s.phase = "marked"
   /\ LET surv == IF SkipReset THEN s.survOf ELSE {}
-     IN \E inWin \in BOOLEAN :
-          s' = [s EXCEPT !.phase = "running", !.alive = TRUE, !.treeAt = "job", !.killed = FALSE,
-                         !.survOf = surv, !.survAtStart = @ \/ surv # {}, !.marked = TRUE,
-                         !.startIn = inWin]
+     IN s' = [s EXCEPT !.phase = "running", !.alive = TRUE, !.treeAt = "job", !.killed = FALSE,
+                       !.survOf = surv, !.survAtStart = @ \/ surv # {}]
 
 \* the wall cannot start, no slot, the snapshot or a toolchain missing, too
 \* little disk: the worker's evidence, before the start
@@ -341,7 +358,7 @@ RefereeEarlyAct ==
 \* given back to be dealt again in the same attempt). Before the start a
 \* restart gives the card back with nothing spent.
 Restart ==
-  /\ s.phase \in Started \ Collected /\ s.hooked
+  /\ s.phase \in (Started \cup {"marked"}) \ Collected /\ s.hooked
   /\ s' = IF RestartRedeal THEN [s EXCEPT !.phase = "reported", !.verdict = "released", !.alive = FALSE]
           ELSE Scored(s, "fail")
 
@@ -351,13 +368,20 @@ Restart ==
 \* the started attempt fails with the note (WithdrawRedeal: given back to be
 \* dealt again in the same attempt)
 Withdraw ==
-  /\ s.phase \in Started
+  /\ s.phase \in Started \cup {"marked"}
   /\ s' = IF WithdrawRedeal THEN [s EXCEPT !.phase = "reported", !.verdict = "released", !.alive = FALSE]
           ELSE [Scored(s, "fail") EXCEPT !.withdrawn = TRUE]
 
 \* the same withdraw before the trial-start cursor (taken and acknowledged,
 \* not started): given back with nothing spent (KeyOnAck: keyed on the
 \* take's acknowledgement, a fail for an attempt that never started)
+\* a give-back planned before the cursor and committed after it: refused
+\* by its fence on the cursor's absence (NoCursorFence: no fence, the
+\* started attempt given back free, its run going on)
+StaleGiveBack ==
+  /\ s.phase \in Started \cup {"marked"} /\ NoCursorFence
+  /\ s' = [s EXCEPT !.phase = "reported", !.verdict = "released", !.alive = FALSE]
+
 WithdrawUnstarted ==
   /\ s.phase = "staged" /\ s.attempt \in 1..MaxAttempts
   /\ s' = IF KeyOnAck THEN [Scored(s, "fail") EXCEPT !.withdrawn = TRUE]
@@ -373,10 +397,14 @@ TickUnhooked ==
   /\ ~s.hooked /\ s.phase \in Started /\ HoldsWithdrawUnhooked
   /\ s' = [Scored(s, "fail") EXCEPT !.withdrawn = TRUE, !.lostHead = s.phase \in Collected]
 
-\* the model a trial attempt's requests reach: its run's proxy serves only
-\* the card's route and model (ProxyAnyModel: another model through it)
+\* the model and capabilities a trial attempt's requests reach: its run's
+\* proxy builds each upstream request itself, a function of the card (its
+\* route, its model) and the allowed fields of the attempt's body, with a
+\* fixed set of headers (ProxyAnyModel: another model through it;
+\* ForwardRaw: the attempt's raw body and headers forwarded, a server-side
+\* tool, a beta header or n choices with them)
 ProxyOther ==
-  /\ s.alive /\ ProxyAnyModel /\ ~s.usedOther
+  /\ s.alive /\ (ProxyAnyModel \/ ForwardRaw) /\ ~s.usedOther
   /\ s' = [s EXCEPT !.usedOther = TRUE]
 
 \* --- the report ----------------------------------------------------------
@@ -428,7 +456,7 @@ Retry ==
                     !.model = IF EscalateTrial /\ ~same THEN "other" ELSE @]
 
 Next ==
-  \/ StageMissingReferee \/ StageBase \/ Run \/ PreStartFault \/ GateDown \/ GateUp
+  \/ StageMissingReferee \/ StageBase \/ MarkStart \/ LateCheckFault \/ StaleGiveBack \/ Run \/ PreStartFault \/ GateDown \/ GateUp
   \/ ProxyStatus \/ Observe \/ Haunt \/ PeerReach \/ Break \/ Claim \/ Resume \/ Overrun
   \/ Harvest \/ Kill \/ CopyStart \/ CopyDone \/ Tamper \/ Check \/ CollectBroken
   \/ Collect \/ PushFail \/ BenchStep \/ DoneWhen \/ RefereeRun \/ RefereeEarlyAct
