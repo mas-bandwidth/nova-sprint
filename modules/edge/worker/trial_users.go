@@ -245,11 +245,16 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	// is killed, and that is the attempt's own fail
 	stopWatch := make(chan struct{})
 	overDisk := make(chan int64, 1)
+	// past the cap the wall itself is ended too: its sudo, stopped when the
+	// kill stops its command (sudo suspends itself with its command), would
+	// hold it to its bound; the reaper, the login's, ends it
+	wallCtx, endWall := context.WithCancel(ctx)
+	defer endWall()
 	var watched sync.WaitGroup
 	if j.TrialOutDir != "" {
-		watched.Go(func() { w.diskWatch_internal(ctx, ex, user, slot, out, stopWatch, overDisk) })
+		watched.Go(func() { w.diskWatch_internal(ctx, ex, user, slot, out, stopWatch, overDisk, endWall) })
 	}
-	res, err := ex.Run(ctx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
+	res, err := ex.Run(wallCtx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
 	// whatever of the trial user outlived its wall (a backgrounded process:
 	// nova-sandbox's death signal reaches its child alone) is killed before
 	// any output is read, so nothing swaps a path as it is read
@@ -559,9 +564,9 @@ func (w *OSReserveWall) diskCap_internal() int64 {
 // DiskEvery while the attempt runs (du as the trial user itself, in a wall
 // of its own, the one command its sudo rule allows: nova-sandbox), and
 // when they pass the attempt's cap sends the size on over and kills the
-// user's processes (nova-trial-reset --kill), ending the wall. It returns
-// when stop closes.
-func (w *OSReserveWall) diskWatch_internal(ctx context.Context, ex edge.Exec, user, slot, out string, stop <-chan struct{}, over chan<- int64) {
+// user's processes (nova-trial-reset --kill) and ends the wall (endWall).
+// It returns when stop closes.
+func (w *OSReserveWall) diskWatch_internal(ctx context.Context, ex edge.Exec, user, slot, out string, stop <-chan struct{}, over chan<- int64, endWall func()) {
 	tu := w.TrialUsers
 	every := cmp.Or(tu.DiskEvery, trialDiskEvery)
 	sleep := tu.Sleep
@@ -591,7 +596,7 @@ func (w *OSReserveWall) diskWatch_internal(ctx context.Context, ex edge.Exec, us
 			return
 		}
 		res, err := ex.Run(wctx, edge.Cmd{Argv: []string{"sudo", "-n", "-u", user, filepath.Join(tu.Bin, "nova-sandbox"), "--system-roots", "minimal", "--net-deny",
-			"--read", slot, "--read", out, "--", "/usr/bin/du", "-sxb", slot, out}, Timeout: time.Minute})
+			"--read", slot, "--read", out, "--", "/usr/bin/du", "-sxb", slot, out}, Dir: out, Timeout: time.Minute}) // a wall's cwd is in it: the outputs' (the login's group reads it)
 		if err != nil || wctx.Err() != nil {
 			continue // a measure that did not run: the next one
 		}
@@ -607,6 +612,7 @@ func (w *OSReserveWall) diskWatch_internal(ctx context.Context, ex edge.Exec, us
 			over <- total
 			_, kerr := ex.Run(context.WithoutCancel(ctx), edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), "--kill", user}, Timeout: time.Minute})
 			reportTo(nil, "killing "+user+" past its disk cap", kerr)
+			endWall()
 			return
 		}
 	}

@@ -88,7 +88,7 @@ func TestFunctionalTrialUserWall(t *testing.T) {
 		// absolute paths: the wall's PATH holds only the trial's toolchains
 		script := `/usr/bin/id -un > go/who.go; /usr/bin/mkdir -p node_modules; echo y > node_modules/z.js; ` +
 			`/usr/bin/ls ` + home + ` >/dev/null 2>&1 && echo LEAKHOME; /usr/bin/cat /etc/shadow >/dev/null 2>&1 && echo LEAKSHADOW; ` +
-			`(/usr/bin/setsid /usr/bin/sleep 300 > /dev/null 2>&1 &); /usr/bin/sleep 1; echo done`
+			`(/usr/bin/setsid /usr/bin/sleep 300 > /dev/null 2>&1 &); /usr/bin/sleep 2; echo done`
 		res, err := w.RunHarness(context.Background(), j, []string{filepath.Join(hdir, "sh"), "-c", script}, []string{"PATH=/nonexistent"}, 2*time.Minute)
 		return res, outDir, err
 	}
@@ -112,6 +112,15 @@ func TestFunctionalTrialUserWall(t *testing.T) {
 	}
 	if out, err := exec.Command("pgrep", "-u", user).Output(); err == nil {
 		t.Fatalf("%s still runs %s after its wall", user, out)
+	}
+	// the disk cap, measured for real (du as the trial user in a wall of
+	// its own) and enforced: a 1-byte cap kills the wall, the attempt's own
+	// fail, its outputs untaken
+	w.TrialUsers.DiskEvery, w.TrialUsers.DiskCap = 200*time.Millisecond, 1
+	_, capped, err := run(t, "p4.w1")
+	w.TrialUsers.DiskEvery, w.TrialUsers.DiskCap = 0, 0
+	if n, ok := readTrialIncomplete_internal(capped); err != nil || !ok || !n.Cap || !strings.Contains(n.Why, "past its") {
+		t.Fatalf("a 1-byte disk cap: %v, note %+v %v: want the wall killed and its outputs untaken", err, n, ok)
 	}
 	// two at once: two trial users
 	var mu sync.Mutex
