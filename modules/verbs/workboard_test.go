@@ -330,8 +330,48 @@ func TestWorkBoardWakesTheFriendItIsFor(t *testing.T) {
 	if len(wk.sent) != 1 {
 		t.Fatal("an item for oneself woke:", wk.sent)
 	}
+	// --for takes a Nexus AI's bus name as its seat, as --as does
+	want(t, w.do("dave", "work", "add", "for the seat", "--for", "nexus/alice"), 0, "WORK ADDED w4 for alice")
+	if len(wk.sent) != 2 || !strings.HasPrefix(wk.sent[1], "dave>alice:") {
+		t.Fatal("--for nexus/alice:", wk.sent)
+	}
+	want(t, w.do("dave", "work", "add", "no seat", "--for", "other/alice"), 2, "not a name the sprint takes")
+	// a title past the cap is refused (its wake would pass the bus's cap)
+	want(t, w.do("dave", "work", "add", strings.Repeat("x", workTitleMax+1)), 2, "over 200: put the detail in --note")
 }
 
 type errText0 string
 
 func (e errText0) Error() string { return string(e) }
+
+// Every work verb as a Nexus AI calls it through nexus_sprint: the verb and
+// its arguments, then --as with its bus name (nexus/<name>) added by Nexus,
+// no actor set beforehand. A lease that runs out leaves the item to the
+// next friend's work next, and the old holder's done is refused.
+func TestWorkVerbsAsNexusCallsThem(t *testing.T) {
+	t.Parallel()
+	w, now := boardWorld(t)
+	nexus := func(name string, args ...string) Result {
+		w.e.Actor = ""
+		return w.e.Execute(context.Background(), append(args, "--as", "nexus/"+name))
+	}
+	want(t, nexus("dave", "work", "add", "first", "--note", "a note"), 0, "WORK ADDED w1 for anyone")
+	want(t, nexus("dave", "work", "add", "second", "--for", "alice"), 0, "WORK ADDED w2 for alice")
+	want(t, nexus("dave", "work", "add", "third"), 0, "WORK ADDED w3 for anyone")
+	want(t, nexus("alice", "work", "next"), 0, "WORK CLAIMED w2 by alice")
+	want(t, nexus("alice", "work", "renew", "w2"), 0, "w2")
+	want(t, nexus("alice", "work", "block", "w2", "--on", "a key from carol"), 0, "w2", "WORK CLAIMED w1 by alice")
+	want(t, nexus("bob", "work", "list", "--blocked"), 0, "w2", "a key from carol")
+	want(t, nexus("carol", "work", "unblock", "w2"), 0, "WORK UNBLOCKED w2")
+	want(t, nexus("bob", "work", "next"), 0, "WORK CLAIMED w3 by bob")
+	want(t, nexus("bob", "work", "done", "w3", "--result", "done it"), 0, "WORK DONE w3 by bob")
+	want(t, nexus("bob", "work", "list", "--all"), 0, "w3 done by bob", "w1 claimed by alice")
+	// alice's lease on w1 runs out: bob's next claims it, and alice's done
+	// is refused
+	*now = now.Add(3 * time.Hour)
+	want(t, nexus("bob", "work", "next"), 0, "WORK CLAIMED w1 by bob")
+	if r := nexus("alice", "work", "done", "w1", "--result", "late"); r.Exit == 0 {
+		t.Fatalf("a done after the lease ran out and bob claimed it: %s", r.Output)
+	}
+	want(t, nexus("dave", "work", "drop", "w2", "--reason", "not needed"), 0, "w2")
+}

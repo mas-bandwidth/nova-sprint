@@ -77,11 +77,13 @@ func (e *Edge) Send(ctx context.Context, to, subject, body string) (string, erro
 // unblocked the item), so a receiver that delivers only its peers' mail
 // (a Nexus server) delivers it.
 func (e *Edge) SendAs(ctx context.Context, from, to, subject, body string) (string, error) {
-	return e.send(ctx, cmp.Or(from, e.sender), e.busName_internal(to), subject, body)
+	return e.send(ctx, e.busName_internal(cmp.Or(from, e.sender)), e.busName_internal(to), subject, body)
 }
 
 // busName_internal is the bus name of row to: the name its hook showed in
-// this edge's last who, else the row's own.
+// this edge's last who (nexus/rowan for row rowan hooked by Nexus), else
+// the row's own. SendAs sends from the sender's bus name too, so a friend
+// hooked by Nexus sends as the name it is hooked in under.
 func (e *Edge) busName_internal(to string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()

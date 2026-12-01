@@ -141,4 +141,14 @@ func TestEdgeSendAs(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nova-bus send --as dave --to alice")
 	assert.Contains(t, err.Error(), "verify dave is hooked in")
+	// after a who that shows both hooked by Nexus, it sends from and to
+	// their bus names
+	fex.Enqueue("nova-bus", edge.FakeOutcome{Stdout: "WHO OK present=2\nnexus/dave\t1m\tnx-d\nnexus/alice\t1m\tnx-a\n"})
+	_, err = b.Who(context.Background())
+	require.NoError(t, err)
+	fex.Enqueue("nova-bus", edge.FakeOutcome{Stdout: "nexus/alice 4-0\n"})
+	_, err = b.SendAs(context.Background(), "dave", "alice", "work w2 for you", "w2")
+	require.NoError(t, err)
+	calls := fex.Calls()
+	assert.Equal(t, []string{"send", "--as", "nexus/dave", "--to", "nexus/alice"}, calls[len(calls)-1].Cmd.Argv[1:6])
 }

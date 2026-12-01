@@ -340,6 +340,10 @@ func noItem(id, actor string) *Fail {
 	return refuse("no work item "+id+" on the board (a done or dropped item leaves it after 7 days)", "nova-sprint work list --all --as "+actor)
 }
 
+// workTitleMax caps an item's title: its wake carries it, within the bus's
+// message cap, and a list line shows it whole.
+const workTitleMax = 200
+
 func runWorkAdd(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (string, error) {
 	title := strings.TrimSpace(strings.Join(in.args, " "))
 	if title == "" {
@@ -349,8 +353,15 @@ func runWorkAdd(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (st
 	if f := cmp.Or(singleLine("work add", "the title", title), singleLine("work add", "--note", note)); f != nil {
 		return "", f
 	}
-	if forName != "" && !validName(forName) {
-		return "", misuse("work add", clip(forName)+" is not a name the sprint takes")
+	if len(title) > workTitleMax {
+		return "", misuse("work add", fmt.Sprintf("the title is %d bytes, over %d: put the detail in --note", len(title), workTitleMax))
+	}
+	if forName != "" {
+		seat, ok := store.Seat(forName) // nexus/<name> is the friend <name>, as --as is
+		if !ok || !validName(seat) {
+			return "", misuse("work add", clip(forName)+" is not a name the sprint takes")
+		}
+		forName = seat
 	}
 	again := fmt.Sprintf("nova-sprint work add %q", title)
 	if note != "" {
@@ -647,10 +658,10 @@ func workBoardVerbs() []*verb {
 			about: "your next item on the work board: one you hold already (the oldest, shown again with the others you hold), else it claims the oldest claimable for you, else the oldest for anyone, and prints it with its done and block commands; a claim holds for a lease of 2 hours (work renew starts it again), and an item whose lease runs out is claimable again by whoever it is for. " + workRule,
 			needs: who},
 		{name: "work done", group: "work board", role: roleFriend, usage: "<id> --result \"<one line>\" --as <you>", flags: "result=", min: 1, max: 1, run: runWorkDone,
-			about: "marks an item you hold done with a one-line result and, in the same step, hands you your next item as work next does (one you hold, else a new claim)",
+			about: "marks an item you hold (or could claim) done with a one-line result and, in the same step, hands you your next item as work next does (one you hold, else a new claim)",
 			needs: append(who, "no --result, or one with a line break: --result \"<one line>\"", "claimed by another friend with its lease running, blocked, or final: the line names it")},
 		{name: "work block", group: "work board", role: roleFriend, usage: "<id> --on \"<what is needed, from whom>\" --as <you>", flags: "on=", min: 1, max: 1, run: runWorkBlock,
-			about: "you hit a wall: gives the item back as blocked, with what it needs and from whom (work list --blocked shows it, for the coordinator or Glenn to clear), and in the same step hands you your next item as work next does. " + workRule,
+			about: "you hit a wall on an item you hold (or could claim): gives it back as blocked, with what it needs and from whom (work list --blocked shows it, for the coordinator or Glenn to clear), and in the same step hands you your next item as work next does. " + workRule,
 			needs: append(who, "no --on, or one with a line break: --on \"<what is needed, from whom>\"", "claimed by another friend with its lease running, blocked, or final: the line names it")},
 		{name: "work unblock", group: "work board", role: roleFriend, usage: "<id> --as <you>", min: 1, max: 1, run: runWorkUnblock,
 			about: "returns a blocked item to the claimable pool once what it needed is met; anyone may. An item for one friend sends that friend one bus message, as work add does",
