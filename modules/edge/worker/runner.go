@@ -2448,7 +2448,8 @@ func resolveToolBin_internal(name string) string {
 func fileExists_internal(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // noSlot_internal: res is nova-reserve's own refusal for want of a slot
-// within --wait (nova-reserve help: exit 1, refused): exit 1 with its first
+// within --wait: exit 75 (EX_TEMPFAIL, nova-tools from the release that
+// gives no slot its own exit) or 1 (every nova-tools before it), with its first
 // stderr line "nova-reserve: no slot within <d>" or "nova-reserve: no
 // exclusive hold within <d>", printed before any HELD, so before the
 // command ran.
@@ -2460,7 +2461,7 @@ func slotHeld_internal(res edge.Result) bool {
 
 func noSlot_internal(res edge.Result) bool {
 	first, _, _ := strings.Cut(strings.TrimLeft(res.Stderr, "\n"), "\n")
-	return res.ExitCode == 1 && (strings.HasPrefix(first, "nova-reserve: no slot within ") || strings.HasPrefix(first, "nova-reserve: no exclusive hold within "))
+	return (res.ExitCode == 75 || res.ExitCode == 1) && (strings.HasPrefix(first, "nova-reserve: no slot within ") || strings.HasPrefix(first, "nova-reserve: no exclusive hold within "))
 }
 
 // reserveFault_internal: nova-reserve exited non-zero on its own error before
