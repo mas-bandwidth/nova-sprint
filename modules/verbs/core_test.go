@@ -84,7 +84,7 @@ func TestCoreRefusals(t *testing.T) {
 		{name: "no name", args: []string{"release", "p1.w1@1", "--reason", "r", "--dry-run"}, exit: 1, want: []string{"no name given", "--as <you>"}},
 		{name: "a bad name", as: "a b", args: []string{"release", "p1.w1@1", "--reason", "r", "--dry-run"}, exit: 1, want: []string{"is not a name the sprint takes"}},
 		{name: "not on the bus", as: "erin", args: []string{"release", "p1.w1@1", "--reason", "r", "--dry-run"}, exit: 1, want: []string{"erin is not on the bus", "nova-bus hook --as erin"}},
-		{name: "on the bus, not hooked", as: "dave", args: []string{"release", "p1.w1@1", "--reason", "r", "--dry-run"}, exit: 1, want: []string{"hook in first", "nova-sprint hook --as dave --role worker"}},
+		{name: "on the bus, not hooked", as: "dave", args: []string{"release", "p1.w1@1", "--reason", "r", "--dry-run"}, exit: 1, want: []string{"dave is not hooked in to the sprint", "nova-sprint hook --as dave --role worker"}},
 		{name: "a worker on a coordinator verb", as: "alice", args: []string{"stop", "--reason", "r"}, exit: 1, want: []string{"stop is the coordinator's, and alice is a worker", "ask carol"}},
 		{name: "a coordinator verb with no coordinator", as: "alice", args: []string{"stop", "--reason", "r"}, exit: 1,
 			snap: setRow("carol", func(r *store.Row) { r.Session, r.Role = "", "" }), want: []string{"the sprint has none"}},

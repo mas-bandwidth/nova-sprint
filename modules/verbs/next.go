@@ -305,7 +305,23 @@ func streamsAnswer(s store.Snapshot) (string, string) {
 	if open == 0 {
 		return "every card is final", waitNext
 	}
+	if held := heldStreams(s); len(held) > 0 {
+		return "nothing needs you; held, so nothing of theirs is dealt until the coordinator unholds them: " + strings.Join(held, ", "), waitNext
+	}
 	return "nothing needs you", waitNext
+}
+
+// heldStreams are the streams the coordinator holds, in name order: a worker
+// told only "nothing needs you" while the stream it works is held would wait
+// for a deal that never comes (Johnny, inside Nexus, 2026-11-30).
+func heldStreams(s store.Snapshot) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(s.Streams)) {
+		if s.Streams[name].Held {
+			out = append(out, "stream "+name)
+		}
+	}
+	return out
 }
 
 // openJudgements are the open judgements, a red base's first (it is fixed

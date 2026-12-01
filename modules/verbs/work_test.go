@@ -446,7 +446,8 @@ func TestShowAndQueue(t *testing.T) {
 	want(t, w.do("alice", "show", "s"), 0, `"repo": "o/r"`)
 	want(t, w.do("alice", "show", "bob"), 0, `"role": "worker"`)
 	want(t, w.do("alice", "show", "run"), 0, `"studio"`)
-	want(t, w.do("alice", "show"), 0, `"Seq": 10`)
+	want(t, w.do("alice", "show", "--all"), 0, `"Seq": 10`)
+	want(t, w.do("alice", "show"), 0, `"seq": 10`, `"name": "s"`)
 	want(t, w.do("carol", "show", "s", "--stitch"), 0, `"diff_range": "origin/main..origin/sprint-group/s"`, `"id": "p2"`)
 	want(t, w.do("alice", "queue"), 0, "p1 stream=s state=working", "holders=alice", "p2 stream=s state=review")
 	want(t, w.do("alice", "queue", "--stream", "s"), 0, "p1 stream=s")
@@ -455,7 +456,8 @@ func TestShowAndQueue(t *testing.T) {
 	// bus, with no --as / NOVA_SPRINT_AS (e.g. sprint-landwatch), or with Bus nil.
 	want(t, w.do("", "show", "p1"), 0, `"id": "p1"`, "next: nova-sprint next --as <you>")
 	want(t, w.do("", "queue"), 0, "p1 stream=s state=working", "next: nova-sprint show <card>")
-	want(t, w.do("erin", "show"), 0, `"Seq": 10`, "next: nova-sprint next --as erin")
+	want(t, w.do("erin", "show", "--all"), 0, `"Seq": 10`, "next: nova-sprint next --as erin")
+	want(t, w.do("erin", "show"), 0, `"seq": 10`, "next: nova-sprint next --as erin")
 	want(t, w.do("dave", "queue", "--stream", "s"), 0, "p1 stream=s")
 	w.e.Bus = nil
 	want(t, w.do("", "show", "p1"), 0, `"id": "p1"`)
@@ -524,7 +526,7 @@ func TestBeatRefusals(t *testing.T) {
 		{name: "slots over the total", as: "alice", args: with("--slots-used", "5"), exit: 2, want: []string{"--slots-used 5 is more than --slots-total 4"}},
 		{name: "an unknown tier", as: "alice", args: append(with("--load1", "1"), "--tiers", "flash,turbo"), exit: 2, want: []string{"--tiers takes a comma list of flash, pro, heavy, frontier"}},
 		{name: "a flag missing", as: "alice", args: []string{"beat", "--load1", "1"}, exit: 2, want: []string{"--cores takes a whole number"}},
-		{name: "not hooked", as: "dave", args: append([]string{"beat"}, good...), exit: 1, want: []string{"hook in first", "nova-sprint hook --as dave --role worker"}},
+		{name: "not hooked", as: "dave", args: append([]string{"beat"}, good...), exit: 1, want: []string{"dave is not hooked in to the sprint", "nova-sprint hook --as dave --role worker"}},
 	})
 }
 

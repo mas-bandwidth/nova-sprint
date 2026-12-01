@@ -52,7 +52,7 @@ func TestShowPrintsBriefOnce(t *testing.T) {
 		s.Cards["p1"] = c
 		return s
 	}())
-	for _, args := range [][]string{{"show", "p1"}, {"show"}} {
+	for _, args := range [][]string{{"show", "p1"}, {"show", "--all"}} {
 		r := w.do("alice", args...)
 		want(t, r, 0, "PATHS: a.go")
 		if n := strings.Count(r.Output, "build the unique thing"); n != 1 {

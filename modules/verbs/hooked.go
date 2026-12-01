@@ -23,6 +23,12 @@ import (
 // session that forgets to hook in is told on its first verb, in the role
 // its row has, and the hook hands it its playbook (tla/Hook.tla,
 // NoStaleVerb; its witness HookAnySession is the gate without this).
+// A row with no hook at all (never hooked, or unhooked) is refused as not
+// hooked in rather than "hook in first": "hook in first" means a hook this
+// row held was replaced by a new bus hook, and a wrapper that answers it
+// for the caller (Nexus's nexus_sprint) must never hook a row in that never
+// chose to be one (a looking verb, policy show, made rowan a dealable worker
+// inside Nexus, 2026-11-30).
 func (e *Engine) hooked(ctx context.Context, in *input, need role, scope store.Scope) (store.Snapshot, error) {
 	live, err := e.busSession(ctx, in.actor)
 	if err != nil {
@@ -33,6 +39,9 @@ func (e *Engine) hooked(ctx context.Context, in *input, need role, scope store.S
 		return snap, err
 	}
 	row := snap.Rows[in.actor]
+	if row.Session == "" { // never hooked, or unhooked: no hook to replace, so the caller hooks in by its own choice
+		return snap, refuse(in.actor+" is not hooked in to the sprint", "nova-sprint hook --as "+in.actor+" --role "+cmp.Or(row.Role, roleWord(need)))
+	}
 	if row.Session != live {
 		return snap, refuse("hook in first", "nova-sprint hook --as "+in.actor+" --role "+cmp.Or(row.Role, roleWord(need)))
 	}
