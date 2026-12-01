@@ -215,3 +215,69 @@ func TestTrialRepeatedFailNotHeld(t *testing.T) {
 		}
 	}
 }
+
+// Sixth review, finding 3: a give-back of a trial attempt planned before its
+// start (its trial-start cursor unwritten) carries a fence on the cursor's
+// absence, so committed after the worker writes the start it is refused:
+// never a free re-deal of an attempt whose run is going on. Reversed:
+// committed before the start, it is taken.
+func TestTrialGiveBackFencedOnTheStart(t *testing.T) {
+	t.Parallel()
+	for _, startBetween := range []bool{true, false} {
+		s := trialSim_internal(t, true, 1)
+		snap := s.snap()
+		c, p := snap.Cards["p1.w1"], snap.Cards["p1"]
+		var cons []card.Card
+		for _, x := range snap.Cards {
+			if x.Of == "p1" {
+				cons = append(cons, card.FromStore(x))
+			}
+		}
+		plan, ref := card.MoveConsumer(card.FromStore(c), card.FromStore(p), cons, s.cardRow(snap.Rows["r1"]),
+			card.Withdraw{Reason: card.ReleasedPrefix + "the bench is going away", Stream: card.StreamFromStore(snap.Streams["s1"]), Unstarted: TrialStartCursor(snap.Epoch, "p1.w1")})
+		if ref != nil {
+			t.Fatal(ref)
+		}
+		if startBetween {
+			startTrial_internal(s, "p1.w1")
+		}
+		r := s.apply("release", plan.Expect, plan.Writes...)
+		if r.Accepted == startBetween {
+			t.Fatalf("start between the plan and its commit %v: accepted %v (%s)", startBetween, r.Accepted, r.Reason)
+		}
+		if startBetween && !strings.Contains(r.Reason, "trial-start:") {
+			t.Fatalf("the refusal %q does not name the start", r.Reason)
+		}
+	}
+}
+
+// Sixth review: the escalation and Refuted exemptions. A trial producer's
+// desired tier stays its own however many bounces; an ordinary one's
+// escalates. A trial attempt's fail that refutes the brief is its score:
+// the producer goes on to its next attempt, never held; an ordinary one's
+// is held.
+func TestTrialNoEscalationNoRefutedHold(t *testing.T) {
+	t.Parallel()
+	for _, trial := range []bool{true, false} {
+		s := trialSim_internal(t, trial, 1)
+		if trial {
+			startTrial_internal(s, "p1.w1")
+		}
+		s.report("p1.w1", "fail", strings.Repeat("1", 40), "refuted: the red test passes at the base")
+		s.fold()
+		p := s.card("p1")
+		held := p.State == "waiting" && strings.HasPrefix(p.Reason, card.HeldPrefix)
+		if held == trial {
+			t.Fatalf("trial %v: a refuted fail left the producer %s %q", trial, p.State, p.Reason)
+		}
+		s.row("r2", 1, "frontier") // a higher tier to escalate to
+		s.fold()
+		tk := newTick(s.v, s.inputs())
+		tk.lim = Engine.Limits
+		c := s.card("p1")
+		c.Bounces = 99
+		if got, base := tk.desired(c, "work"), tierIndex(c.Tier); (got == base) != trial {
+			t.Fatalf("trial %v: desired rank %d at 99 bounces (its tier's %d)", trial, got, base)
+		}
+	}
+}

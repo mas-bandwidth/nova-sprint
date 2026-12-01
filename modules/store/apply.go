@@ -253,6 +253,11 @@ func condOf(e Expect) cond {
 			_, ok, err := w.tx.card(v.Card)
 			return when(ok, "card %s exists", v.Card), err
 		}}
+	case CursorAbsent:
+		return cond{func(c *checker) { c.name(v.Name).given("a cursor's name", v.Name) }, func(w *work) (string, error) {
+			_, ok, err := w.tx.cursor(v.Name)
+			return when(ok, "cursor %s is written", v.Name), err
+		}}
 	case RowIs:
 		return rowCond(v.Row, func(c *checker) { c.oneOf("row state", v.State, RowStates) }, func(r Row) string {
 			return when(r.State != v.State, "row %s is %s, expected %s", v.Row, r.State, v.State)

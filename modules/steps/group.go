@@ -263,7 +263,11 @@ func (t *tick) withdraw(c, reason string) move {
 	if scored {
 		head, reason = "", card.ScoredNote(reason)
 	}
-	return t.consumerMove(c, card.Withdraw{Reason: reason, Head: head, Stream: t.streamOf(cc.Stream), Scored: scored})
+	unstarted := ""
+	if !scored && cc.Kind == "work" && t.v.Streams[cc.Stream].Isolation == store.StreamTrial {
+		unstarted = TrialStartCursor(t.v.Epoch, c) // free only while its start is unwritten
+	}
+	return t.consumerMove(c, card.Withdraw{Reason: reason, Head: head, Stream: t.streamOf(cc.Stream), Scored: scored, Unstarted: unstarted})
 }
 
 func eventName(e card.Event) string { return strings.TrimPrefix(fmt.Sprintf("%T", e), "card.") }

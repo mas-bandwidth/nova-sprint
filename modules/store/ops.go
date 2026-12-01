@@ -67,6 +67,11 @@ type StreamHeld struct {
 // CardAbsent holds when card Card does not exist in the current epoch.
 type CardAbsent struct{ Card string }
 
+// CursorAbsent holds when cursor Name is not written: a trial's give-back
+// planned before its start (its trial-start cursor) fails its fence once
+// the start is written.
+type CursorAbsent struct{ Name string }
+
 // Running holds when the sprint is not stopped: run's tick ops carry it,
 // so a stop that commits between a tick's fold and its apply refuses the
 // tick's ops (Run.tla NoAcceptedTickWhileStopped; Store.tla s23).
@@ -104,6 +109,7 @@ func (RowGen) isExpect()        {}
 func (RowHeld) isExpect()       {}
 func (StreamHeld) isExpect()    {}
 func (CardAbsent) isExpect()    {}
+func (CursorAbsent) isExpect()  {}
 func (AtSeq) isExpect()         {}
 func (RowsOnlySince) isExpect() {}
 func (Running) isExpect()       {}

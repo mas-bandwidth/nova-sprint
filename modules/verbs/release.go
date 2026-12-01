@@ -92,8 +92,11 @@ func withdraw(snap store.Snapshot, cards []store.Card, reason string, scoreTrial
 			head = c.Head
 		}
 		ev := card.Withdraw{Reason: ReleasedPrefix + reason, Head: head, Stream: card.StreamFromStore(snap.Streams[p.Stream])}
-		if scoreTrials && trialTaken(snap, c) {
+		switch {
+		case scoreTrials && trialTaken(snap, c):
 			ev = card.Withdraw{Reason: card.ScoredNote(reason), Stream: ev.Stream, Scored: true}
+		case c.Kind == "work" && snap.Streams[p.Stream].Isolation == store.StreamTrial:
+			ev.Unstarted = steps.TrialStartCursor(snap.Epoch, c.ID) // free only while its start is unwritten
 		}
 		plan, why := card.MoveConsumer(card.FromStore(c), card.FromStore(p), consumersOf(snap, p.ID), card.RowFromStore(snap.Rows[c.Holder], 0, nil), ev)
 		if why != nil {

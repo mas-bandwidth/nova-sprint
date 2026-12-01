@@ -195,6 +195,11 @@ type (
 		// the producer back for its next attempt (CARD-CONTRACT "Trial
 		// isolation": every started attempt is scored).
 		Scored bool
+		// Unstarted names a trial work consumer's trial-start cursor when
+		// the withdraw gives it back free: the plan holds only while the
+		// cursor is unwritten (store.CursorAbsent), so a give-back planned
+		// before the start fails its fence after it.
+		Unstarted string
 	}
 )
 

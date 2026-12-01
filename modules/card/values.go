@@ -107,6 +107,8 @@ func (v *vals) expect(e store.Expect) {
 		}
 	case store.CardRed:
 		v.key("card", x.Card)
+	case store.CursorAbsent:
+		v.key("cursor", x.Name)
 	default:
 		v.fail("condition %T is not one the machine makes", e)
 	}
