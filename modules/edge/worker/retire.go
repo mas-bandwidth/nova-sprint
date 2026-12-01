@@ -96,6 +96,7 @@ func (r *Runner) retireJob_internal(jobDir string, rec JobRecord, why string) {
 		return // retired before: a removal that failed was raised then
 	}
 	r.markGone_internal(rec.Epoch, rec.Consumer, rec.Gen+1)
+	r.markTrialRetired_internal(rec.Consumer)
 	rec.State = JobCleaned
 	r.report("the retired record of "+rec.Consumer+" (its removal may be tried again next pass)", WriteJobRecord(keep, rec))
 	r.endJobTree_internal(jobDir, rec, "retire")

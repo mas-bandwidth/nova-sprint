@@ -162,26 +162,33 @@ its command was executed (the sandbox, the reaper or the reset failing once
 the harness ran) is no fault either: the attempt started, so it is scored,
 a fail when nothing scoreable is left.
 
-**The start is store-visible.** After every pre-start check (staging, the
-referee's configuration, the provider gate, free disk, a trial user's slot)
-and just before it launches the harness, the worker marks the attempt
-started twice: its job record (`TrialStarted`), then the store's
-`trial-start:<epoch>:<consumer>` cursor (`nova-sprint trial start
-<card>@<gen>`, the holder's verb). Either write failing is no start
-(nothing is launched, a fault before the start). The store keys everything
-on that cursor: a withdraw, release or unhook before it gives the card back
-with nothing spent; after it, scores the attempt; an invalidation's window
-covers the attempt by the cursor's time.
+**The start is store-visible.** At the last instant before the wall's
+exec, after every pre-start check (staging, the referee's configuration,
+the provider gate, free disk, the harness and the reads, the PATH, the
+probe, a trial user's slot, the pre-wall reset, the copy-in), the worker
+marks the attempt started twice: its job record (`TrialStarted`), then
+the store's `trial-start:<epoch>:<consumer>` cursor (`nova-sprint trial
+start <card>@<gen>`, the holder's verb). Either write failing is no start
+(nothing is launched, a fault before the start); any check failing before
+it leaves no cursor. The store keys everything on that cursor: a
+withdraw, release or unhook before it gives the card back with nothing
+spent; after it, scores the attempt; an invalidation's window covers the
+attempt by the cursor's time. A give-back planned before the cursor is
+fenced on its absence (`CursorAbsent`), so committed after it, it is
+refused, never a free re-deal of an attempt that runs.
 
 - **Restart.** A worker that restarts with an attempt started scores it on
-  the head it collected (the judging goes on from the harvested record), or
-  fails it when none was collected. Its own unhook at the restart keeps the
+  the head it collected (the judging goes on from the harvested record);
+  with none collected it gives the card to the store (`nova-sprint
+  release`), which scores it a fail when the start's cursor is written and
+  gives it back with nothing spent when not (the worker died between its
+  record and the cursor, so nothing launched). Its own unhook at the restart keeps the
   started attempt in its hand ("trial attempts kept for their worker to
   score"), and the run's tick leaves it there while the row's only cause is
   that it is not hooked in; if the worker never comes back, its deadline,
   or its row gone silent or down, withdraws it, scored a fail. A started
-  trial attempt is never preempted. A worker that cannot go on with one (`releaseNoBlame`)
-  reports it a fail, never a release.
+  trial attempt is never preempted. A worker that cannot go on with one
+  (`releaseNoBlame`) releases it, which the store scores the same way.
 - **Withdraw.** Any withdraw of a started trial attempt (the coordinator's
   hold, drop or `release`, its own worker's `release`, its deadline passing
   with no report, its row silent or down) records it as a fail: the
@@ -241,21 +248,44 @@ worker); without one it never probes, and a provider is down when the
 worker's requests to it from every job (the key proxy's upstream answers)
 failed 3 times in a row (402, 429, 5xx, no answer), the last within 5
 minutes, until one is answered; a trial run's own traffic never counts,
-and with a health key only its probe decides. A trial user's slot the
-bench's other trials hold is waited for (polling, up to the reserve wait,
-out of the step's own bound), and the worker takes no more trial cards at
-once than it has trial users. A trial card's model must name one of the
+and with a health key only its probe decides. A trial user is reserved for a trial card at its take, atomically
+against the worker's other reservations, so however many takes run at
+once the worker holds no more trial cards than it has trial users (a take
+past them is given back before its start); the reservation ends with the
+job. A slot still held by a trial ending is waited for (polling, up to
+the reserve wait), and the wait is never the attempt's: its bound runs
+from the exec. Free disk is checked before a trial card is taken: room
+for every trial the worker holds at its disk cap (4 GiB) beside a 5 GiB
+reserve, so no attempt's copy-out fails for another's use. While an
+attempt runs its slot's scratch and outputs are measured (du as the trial
+user, in a wall of its own) every 15 seconds; past 4 GiB its wall is
+killed and the attempt has failed by its own doing (its outputs not
+taken, noted over a cap). A trial card's model must name one of the
 worker's provider routes exactly (`<route>/<model>`), else staging refuses
 it as a `trial-config` route fault.
 
 **The proxy.** Each trial run gets its own key proxy listener on a random
 port and a random token, `<consumer>.<random>`, in its wall's environment
 and the proxy's binding alone (bound by the whole identity, dots and all).
-It serves only the card's own route, and a request whose body's `model` is
-not the card's model (by its full name or its part after the route) is
-refused, so an attempt cannot switch models through it; and it caps the
-run at 5000 requests and 200,000,000 tokens (the usage its responses
-report), refusing every request after.
+It serves only the card's own route, and never forwards the attempt's
+request: it builds the upstream request itself. The body (at most 4 MiB,
+read as it comes) is parsed strictly: a key given twice, or beside one
+that differs from it only in case, anywhere in it, refuses the request.
+Only the endpoint's fields are kept (chat completions: messages,
+max_tokens, max_completion_tokens, temperature, top_p, stop, stream,
+tools, tool_choice; messages: those with system, top_k and stop_sequences
+for stop; count_tokens: messages, system, tools, tool_choice), so `n`,
+response formats, metadata and every provider option are dropped. Every
+tool must be the attempt's own: an OpenAI function, or an Anthropic
+custom tool; a provider's server tool (web search, web fetch, code
+execution, a computer, a plugin) refuses the request. `model` is set from
+the card whatever the attempt named, and an OpenAI stream is asked for its
+usage (`stream_options.include_usage`). The headers are the proxy's
+alone: the content type, the key it adds, and for Anthropic its version;
+never the attempt's (no `anthropic-beta`). The run is capped at 8
+requests in flight, 5000 requests and 200,000,000 tokens (the usage its
+responses report, parsed from the body or from each streamed event),
+refusing every request after.
 A request without the bound token is refused with a 403 (no placeholder
 fallback); so is anything but the inference endpoints by POST
 (`/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`): files,
@@ -382,7 +412,7 @@ wall's PATH inside the grants), the one place a missing toolchain is a fault
    committed, never a missing file as a deletion: over a cap the collect is
    refused as the tree's, else as the worker's. A finished trial's audit
    trees (`<root>/trial/<consumer>`) and referee log are kept 14 days after
-   its job directory is retired, then pruned.
+   its job is retired (the time `.retired` there records), then pruned.
    The probe requires the users, their groups, the two programs and the
    sudo rules (`sudo -n -l`), and refuses every trial wall without them, and
    checks 5 GiB free where the attempt is staged.
@@ -448,11 +478,13 @@ The referee has its own budget, 30 minutes, reserved out of the card's
 deadline before the attempt: the harness and the DONE-WHENs never spend it.
 The plan must fit it at its bounds (the build, every case's bound and a
 per-case overhead beside it, five minutes for the judge): the overhead is
-what each case took at the base's run (where the candidate answers
-nothing, so it is the wall's own cost), at least 3 seconds. The fit is
-checked at staging, before the start (the driver's stage and plan, or the
-base's whole run with `--referee-base-red yes`): a plan that does not fit
-is a `trial-config` hold. A
+what each case took at the base's run, end to end (the slot, the resets,
+the kill, the copies in and out, the run; at the base the candidate
+answers nothing, so it is the wall's own cost), at least 3 seconds. The
+fit is checked at staging, before the start, against the referee's own
+reserve (the driver's stage and plan, or the base's whole run with
+`--referee-base-red yes`): a plan that does not fit is a `trial-config`
+hold. A
 candidate's case output is capped at 1 MiB (512 KiB of stdout and of
 stderr, truncated and marked), every case's together at 64 MiB, over which it
 is red. Green is the DONE-WHENs green and that line from a judge that exited
@@ -518,7 +550,10 @@ LeakReason; GreenIsBoth by ExcuseAtBase, NoNonceCheck and
 SkipMissingReferee; GreenNeedsBaseRed (the base's run, opt-in, at staging)
 by BaseNoTimePasses; ExpectedNeverInCandidate (the candidate's actual
 grants) by CandidateInDriver; ModelFixed (every attempt measures the card's
-model) by EscalateTrial and ProxyAnyModel; ExclusionByStart (the operator's
+model, and its upstream requests are a function of the card and the
+allowed fields) by EscalateTrial, ProxyAnyModel and ForwardRaw;
+NoRetryFromAttempt also by NoCursorFence (a give-back planned before the
+start committed after it) and CursorEarly (the cursor before the checks); ExclusionByStart (the operator's
 window covers attempts by their start) by KeyOnScore; FailOnlyStarted (a
 fail only for an attempt whose start cursor was written) by KeyOnAck;
 HeadKeptOnRestart (the tick leaves an unhooked row's started attempt for

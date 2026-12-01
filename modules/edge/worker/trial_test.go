@@ -2381,37 +2381,39 @@ type slotsWall_internal struct {
 
 func (w *slotsWall_internal) TrialSlots() int { return w.slots }
 
-// Fifth review, 9b: a finished trial's audit trees and referee log are kept
-// TrialKeepFor after its job directory is retired, then pruned; a trial
-// whose job is still on the bench, and a recent one, are kept. A second
-// prune within pruneEvery does nothing.
+// Sixth review, finding 11: a finished trial's audit trees and referee log
+// are kept TrialKeepFor after its job's retirement (the time
+// TrialRetiredName records), then pruned; a trial not retired, or whose
+// tree is old but was retired recently, is kept. A second prune within
+// pruneEvery does nothing.
 func TestTrialAuditTreesPruned(t *testing.T) {
 	t.Parallel()
 	r, _ := trialRunner_internal(t, newRefereeWall_internal(), Referee{})
 	now := time.Unix(1_800_000_000, 0)
 	r.Now = func() time.Time { return now }
 	old := now.Add(-TrialKeepFor - time.Hour)
-	mk := func(p string, at time.Time, dir bool) {
+	trial := func(c string) string { return filepath.Join(r.RootDir, TrialDir, c) }
+	mk := func(c string, retired time.Time, treeAt time.Time) {
 		t.Helper()
-		var err error
-		if dir {
-			err = os.MkdirAll(filepath.Join(p, "collected"), 0o700)
-		} else {
-			err = errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte("log"), 0o600))
-		}
-		if err != nil {
+		if err := os.MkdirAll(filepath.Join(trial(c), "collected"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(p, at, at); err != nil {
+		if !retired.IsZero() {
+			r.Now = func() time.Time { return retired }
+			r.markTrialRetired_internal(c)
+			r.Now = func() time.Time { return now }
+		}
+		if err := os.Chtimes(trial(c), treeAt, treeAt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	trial := func(c string) string { return filepath.Join(r.RootDir, TrialDir, c) }
-	mk(trial("p1.w1"), old, true)                 // retired, old: pruned
-	mk(trial("p2.w1"), old, true)                 // its job still on the bench: kept
-	mk(trial("p3.w1"), now.Add(-time.Hour), true) // recent: kept
-	mk(filepath.Join(r.RootDir, RefereeLogsDir, "p1.w1@2.log"), old, false)
-	if err := os.MkdirAll(filepath.Join(r.RootDir, "jobs", "p2.w1"), 0o700); err != nil {
+	mk("p1.w1", old, old)                 // retired long ago: pruned
+	mk("p2.w1", time.Time{}, old)         // never retired, an old tree: kept
+	mk("p3.w1", now.Add(-time.Hour), old) // an old tree retired an hour ago: kept
+	if err := os.MkdirAll(filepath.Join(r.RootDir, RefereeLogsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.RootDir, RefereeLogsDir, "p1.w1@2.log"), []byte("log"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.pruneTrials_internal("vision.ds")
@@ -2421,9 +2423,9 @@ func TestTrialAuditTreesPruned(t *testing.T) {
 		}
 	}
 	if fileExists_internal(filepath.Join(r.RootDir, RefereeLogsDir, "p1.w1@2.log")) {
-		t.Error("an old retired trial's referee log kept")
+		t.Error("a pruned trial's referee log kept")
 	}
-	mk(trial("p4.w1"), old, true)
+	mk("p4.w1", old, old)
 	r.pruneTrials_internal("vision.ds")
 	if !fileExists_internal(trial("p4.w1")) {
 		t.Error("a second prune within pruneEvery pruned")

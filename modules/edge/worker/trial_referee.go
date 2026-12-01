@@ -268,7 +268,9 @@ func (r *Runner) refereeRun_internal(ctx context.Context, rec JobRecord, ref Ref
 		// the launch reads nothing beside its inputs: the build's tree and the
 		// request are copied in (TrialInputs), and a read of the worker's
 		// root, under the login's home, is refused on a trial user's wall
+		began := r.Now() // the case's whole cost: the slot, the resets, the kill, the copies in and out, the run
 		res, err := rw.RunWalled(ctx, launch, p.Launch.Argv, nil, []string{"NOVA_SPRINT_REQUEST=" + req, "NOVA_SPRINT_BUILD=" + filepath.Join(run, "repo")}, caseTimeout, maxResp)
+		res.Elapsed = max(res.Elapsed, r.Now().Sub(began))
 		if verdict, done := candidateFault_internal(err); done {
 			return verdict
 		}
@@ -466,7 +468,9 @@ func (r *Runner) refereeStage_internal(ctx context.Context, jobDir string, rec *
 	if !ref.BaseRed || rec.BaseSHA == "" || red {
 		// the plan's fit, at the overhead measured or assumed: the driver's
 		// stage and plan alone, no candidate
-		b := r.refereeRun_internal(ctx, *rec, ref, refDir, cmp.Or(rec.BaseSHA, rec.PriorHead), info.Brief, info.Paths, rw, tg, budget, refereeOpt_internal{overhead: r.caseOverhead_internal(key), planOnly: true})
+		// against the referee's own reserve (the head's budget), not the
+		// time left now
+		b := r.refereeRun_internal(ctx, *rec, ref, refDir, cmp.Or(rec.BaseSHA, rec.PriorHead), info.Brief, info.Paths, rw, tg, TrialRefereeBudget, refereeOpt_internal{overhead: r.caseOverhead_internal(key), planOnly: true})
 		switch {
 		case b.config:
 			return &TrialConfigError{Why: "the referee's plan: " + b.fault}
