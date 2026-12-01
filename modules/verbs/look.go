@@ -290,10 +290,6 @@ type queueEntry struct {
 	Holders  []string `json:"holders"`
 }
 
-func holders(snap store.Snapshot, producer string) string {
-	return strings.Join(holderList(snap, producer), ",")
-}
-
 func holderList(snap store.Snapshot, producer string) []string {
 	out := []string{}
 	for _, c := range consumers(snap, producer) {
