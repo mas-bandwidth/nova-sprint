@@ -101,7 +101,7 @@ func TestShowWithNoNameIsAnIndex(t *testing.T) {
 	want(t, w.do("alice", "show", "--all"), 0, `"Cards"`)
 }
 
-// queue --json is the same producers as one JSON array, and --state narrows
+// queue --json is the same producers as one JSON object, and --state narrows
 // either form to one state (Johnny, inside Nexus, 2026-11-30).
 func TestQueueJSONAndState(t *testing.T) {
 	t.Parallel()
@@ -110,23 +110,21 @@ func TestQueueJSONAndState(t *testing.T) {
 	want(t, text, 0, "p1 stream=s")
 	r := w.do("alice", "queue", "--json")
 	want(t, r, 0, `"id":"p1"`)
-	var got []queueEntry
-	if err := json.Unmarshal([]byte(r.Output), &got); err != nil || len(got) == 0 {
+	var view queueView
+	err := json.Unmarshal([]byte(r.Output), &view)
+	got := view.Producers
+	if err != nil || len(got) == 0 {
 		t.Fatalf("queue --json is not a JSON array of producers: %v\n%s", err, r.Output)
 	}
 	for _, q := range got {
 		if q.Needs == nil || q.Holders == nil {
 			t.Fatalf("null list in %+v", q)
 		}
-		other := map[string]bool{}
-		for _, e := range got {
-			if e.State != q.State {
-				other[e.State] = true
-			}
-		}
 		one := w.do("alice", "queue", "--state", q.State, "--json")
-		var only []queueEntry
-		if err := json.Unmarshal([]byte(one.Output), &only); err != nil || len(only) == 0 {
+		var oneView queueView
+		err := json.Unmarshal([]byte(one.Output), &oneView)
+		only := oneView.Producers
+		if err != nil || len(only) == 0 {
 			t.Fatalf("--state %s: %v\n%s", q.State, err, one.Output)
 		}
 		for _, e := range only {

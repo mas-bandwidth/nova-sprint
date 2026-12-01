@@ -164,7 +164,7 @@ func workVerbs() []*verb {
 			about: "one record as JSON (a row with its worker bench's unit, as check reads it), the chooser (run), or a stream's stitch view; with no name, an index of the names it takes (--all: the whole snapshot)",
 			needs: []string{"an unknown name: nova-sprint show"}},
 		{name: "queue", group: "work", usage: "[--stream <s>] [--state <state>] [--json]", flags: "stream= state= json", max: 0, run: runQueue,
-			about: "the producers not yet final, in deal order (--state: only those in that state; --json: one JSON array)"},
+			about: "the producers not yet final, in deal order (--state: only those in that state; --json: one JSON object)"},
 	}
 }
 

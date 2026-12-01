@@ -234,7 +234,7 @@ func consumers(snap store.Snapshot, producer string) []store.Card {
 
 // runQueue is `queue`: every producer not landed or failed, one line each,
 // in deal order; --state narrows it to one state, --json prints the same
-// producers as one JSON array (next --json, take --json).
+// producers as one JSON object (as next --json and take --json do).
 func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	if snap.Epoch == 0 {
 		var err error
@@ -258,7 +258,7 @@ func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (s
 			Tier: p.Tier, Needs: append([]string{}, p.Needs...), Holders: holderList(snap, p.ID)})
 	}
 	if in.has("json") {
-		b, err := json.Marshal(entries)
+		b, err := json.Marshal(queueView{Epoch: snap.Epoch, Seq: snap.Seq, Producers: entries})
 		return string(b) + "\n", err
 	}
 	var lines []string
@@ -270,6 +270,13 @@ func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (s
 		lines = []string{"the queue is empty"}
 	}
 	return e.withUnseen(ctx, in, done("nova-sprint show <card>", lines...)), nil
+}
+
+// queueView is queue --json: one object, as next --json is.
+type queueView struct {
+	Epoch     int          `json:"epoch"`
+	Seq       int64        `json:"seq"`
+	Producers []queueEntry `json:"producers"`
 }
 
 // queueEntry is one producer as queue --json prints it.
