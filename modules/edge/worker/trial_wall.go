@@ -569,7 +569,7 @@ func (w *OSReserveWall) ProbeTrial(ctx context.Context, j Job) error {
 		return err
 	}
 	// no quota holds a trial: the space it may fill is checked before it starts
-	return w.TrialRoom(j.JobDir)
+	return w.TrialRoom(j.JobDir, 1)
 }
 
 // TrialSlots is how many trials this bench runs at once: its trial users
@@ -582,9 +582,12 @@ func (w *OSReserveWall) TrialSlots() int {
 }
 
 // TrialRoom: the file systems a trial is staged on (dir's, the trial
-// users' root) have trialMinFreeBytes free, else why not. The worker asks
-// it before it takes a trial card (pass.go), and again at staging.
-func (w *OSReserveWall) TrialRoom(dir string) error {
+// users' root) have room for attempts trials at their disk cap each
+// (trialDiskCap) beside trialMinFreeBytes kept in reserve, else why not.
+// The worker asks it before it takes a trial card, counting every trial it
+// holds (pass.go), and again at staging, so no attempt's copy-out fails
+// for another's use.
+func (w *OSReserveWall) TrialRoom(dir string, attempts int) error {
 	free := freeBytes_internal
 	if w.TrialUsers != nil && w.TrialUsers.FreeBytes != nil {
 		free = w.TrialUsers.FreeBytes
@@ -593,9 +596,10 @@ func (w *OSReserveWall) TrialRoom(dir string) error {
 	if w.TrialUsers != nil {
 		paths = append(paths, w.TrialUsers.Root)
 	}
+	need := uint64(trialMinFreeBytes) + uint64(max(attempts, 1))*uint64(trialDiskCap)
 	for _, p := range paths {
-		if n, err := free(p); err != nil || n < trialMinFreeBytes {
-			return fmt.Errorf("trial refused: %d bytes free on %s's file system (%v), under the %d a trial is staged with", n, p, err, trialMinFreeBytes)
+		if n, err := free(p); err != nil || n < need {
+			return fmt.Errorf("trial refused: %d bytes free on %s's file system (%v), under the %d %d trials at their %d-byte cap and the reserve need", n, p, err, need, max(attempts, 1), int64(trialDiskCap))
 		}
 	}
 	return nil

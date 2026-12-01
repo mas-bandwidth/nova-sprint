@@ -1436,7 +1436,7 @@ func TestTrialProbeBeforeTheAttempt(t *testing.T) {
 	if err := full.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true}); err == nil || !strings.Contains(err.Error(), "bytes free") {
 		t.Fatalf("a full disk: %v, want a refusal before staging", err)
 	}
-	full.TrialUsers.FreeBytes = func(string) (uint64, error) { return trialMinFreeBytes, nil }
+	full.TrialUsers.FreeBytes = func(string) (uint64, error) { return trialMinFreeBytes + trialDiskCap, nil }
 	if err := full.ProbeTrial(context.Background(), Job{Consumer: "c1", JobDir: dir, Trial: true}); err != nil {
 		t.Fatalf("room enough: %v", err)
 	}
@@ -2070,7 +2070,7 @@ type roomWall_internal struct {
 	room error
 }
 
-func (w *roomWall_internal) TrialRoom(string) error { return w.room }
+func (w *roomWall_internal) TrialRoom(string, int) error { return w.room }
 
 // Bench health before the deal: a trial card the worker takes while its
 // disk is short is given back before its attempt starts, no report.
@@ -2223,11 +2223,12 @@ func TestTrialRunProxyBoundToItsCard(t *testing.T) {
 	}
 }
 
-// Fifth review, finding 5: a trial user's slot the bench's other trials
-// hold is waited for, polling, up to the reserve wait, and the wait comes
-// out of the step's own bound; none free in it is no slot, before the
-// start. And the worker takes no more trial cards than it has trial users:
-// a take past them is given back before its attempt starts.
+// Fifth and sixth reviews, finding 5: a trial user's slot the bench's other
+// trials hold is waited for, polling, up to the reserve wait (never out of
+// the step's bound, which runs from the exec); none free in it is no slot,
+// before the start. And the worker reserves a trial user at each take,
+// atomically: no more trial cards than trial users, however many takes
+// run at once; a take past them is given back before its attempt starts.
 func TestTrialSlotsWaitedForAndCapped(t *testing.T) {
 	t.Parallel()
 	tu := fakeTrialUsers_internal(t)
@@ -2259,23 +2260,36 @@ func TestTrialSlotsWaitedForAndCapped(t *testing.T) {
 		t.Fatalf("every slot held past the wait: %v after %s, want no slot", err, waited)
 	}
 	release()
-	// the width: one trial user, one trial already running: the next take
-	// is given back
+	// the width, reserved at the take atomically: with 2 trial users, of 8
+	// takes at once exactly 2 hold one, the others given back; a job's end
+	// frees its slot for the next take
 	sp := &trialTakeSprint{cr2Sprint{kind: "work"}}
-	r := cr2Runner_internal(t, sp, &slotsWall_internal{slots: 1}, &cr2Procs{}, time.Unix(1000, 0))
+	r := cr2Runner_internal(t, sp, &slotsWall_internal{slots: 2}, &cr2Procs{}, time.Unix(1000, 0))
 	r.Proxy = NewKeyProxy([]Provider{{Name: "deepseek", Upstream: "https://api.deepseek.com", Host: "api.deepseek.com"}}, func(string) (string, bool) { return "", false })
-	info := TakeInfo{Consumer: "p2.w1", Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}
-	if why := r.trialTakeGate_internal(info); why != "" {
-		t.Fatalf("no trial running: %q", why)
+	var mu sync.Mutex
+	var taken []string
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			info := TakeInfo{Consumer: fmt.Sprintf("p%d.w1", i), Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}
+			if why := r.trialTakeGate_internal(info); why == "" {
+				mu.Lock()
+				taken = append(taken, info.Consumer)
+				mu.Unlock()
+			} else if !strings.Contains(why, "trial users are all at work") {
+				t.Errorf("%s: %q", info.Consumer, why)
+			}
+		})
 	}
-	if err := markTrial_internal(filepath.Join(r.RootDir, "jobs", "p1.w1")); err != nil {
-		t.Fatal(err)
+	wg.Wait()
+	if len(taken) != 2 {
+		t.Fatalf("8 takes at once on 2 trial users: %v reserved, want exactly 2", taken)
 	}
 	r.mu.Lock()
-	r.running["p1.w1"] = func() {}
+	r.releaseTrial_internal(taken[0])
 	r.mu.Unlock()
-	if why := r.trialTakeGate_internal(info); !strings.Contains(why, "trial users are all at work") {
-		t.Fatalf("one trial running on one trial user: %q, want the take given back", why)
+	if why := r.trialTakeGate_internal(TakeInfo{Consumer: "p9.w1", Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}); why != "" {
+		t.Fatalf("a slot freed by a job's end: %q", why)
 	}
 }
 
@@ -2432,4 +2446,66 @@ func (e failResetExec_internal) Run(ctx context.Context, c edge.Cmd) (edge.Resul
 		return edge.Result{ExitCode: 1, Stderr: "trial1 still runs processes after 50 passes"}, nil
 	}
 	return e.trialExec_internal.Run(ctx, c)
+}
+
+// diskExec_internal is a trial exec whose wall runs until the trial user
+// is killed, and whose du says size bytes.
+type diskExec_internal struct {
+	*trialExec_internal
+	size   int64
+	killed chan struct{}
+	once   sync.Once
+}
+
+func (e *diskExec_internal) Run(ctx context.Context, c edge.Cmd) (edge.Result, error) {
+	switch {
+	case slices.Contains(c.Argv, "/usr/bin/du"):
+		return edge.Result{Stdout: fmt.Sprintf("%d\t/slot\n0\t/out\n", e.size)}, nil
+	case len(c.Argv) == 5 && c.Argv[3] == "--kill":
+		e.once.Do(func() { close(e.killed) })
+	case slices.Contains(c.Argv, "-u") && slices.Contains(c.Argv, "nova-reserve"):
+		select { // the wall: until its user is killed
+		case <-e.killed:
+		case <-ctx.Done():
+		}
+	}
+	return e.trialExec_internal.Run(ctx, c)
+}
+
+// Sixth review, finding 9: an attempt's disk use (its slot's scratch and
+// outputs, measured by du as the trial user) past its cap kills its wall,
+// and is its own fail (the outputs not taken, noted over a cap). And the
+// worker deals a trial only with room for every trial it holds at its cap
+// beside the reserve.
+func TestTrialDiskCapKillsTheWall(t *testing.T) {
+	t.Parallel()
+	fx := &diskExec_internal{trialExec_internal: &trialExec_internal{}, size: 5 << 30, killed: make(chan struct{})}
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	w.TrialUsers.DiskEvery, w.TrialUsers.DiskCap = time.Millisecond, 4<<30
+	w.TrialUsers.Sleep = func(context.Context, time.Duration) error { return nil }
+	copied := false
+	w.TrialUsers.CopyOut = func(string, string, int, []string, map[string][]string) error { copied = true; return nil }
+	jobDir := t.TempDir()
+	repo := filepath.Join(jobDir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	j := Job{Consumer: "p1.w1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
+		TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: out, TrialInputs: map[string]string{"repo": repo}}
+	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	n, ok := readTrialIncomplete_internal(out)
+	if !ok || !n.Cap || !strings.Contains(n.Why, "past its") || copied {
+		t.Fatalf("an attempt past its disk cap: note %+v %v, copied %v: want its wall killed, its outputs untaken, over a cap", n, ok, copied)
+	}
+	// room: 3 trials held at a 4 GiB cap beside the 5 GiB reserve need 17 GiB
+	w.TrialUsers.FreeBytes = func(string) (uint64, error) { return 16 << 30, nil }
+	if err := w.TrialRoom(jobDir, 3); err == nil {
+		t.Fatal("room for 3 trials in 16 GiB")
+	}
+	if err := w.TrialRoom(jobDir, 2); err != nil {
+		t.Fatalf("room for 2 trials in 16 GiB: %v", err)
+	}
 }

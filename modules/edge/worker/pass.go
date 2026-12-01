@@ -315,7 +315,7 @@ func (r *Runner) claim_internal(ctx context.Context, c ConsumerSummary, resume *
 	r.running[c.ID] = cancel
 	var once sync.Once
 	done := func() {
-		once.Do(func() { r.mu.Lock(); delete(r.running, c.ID); r.mu.Unlock(); cancel() })
+		once.Do(func() { r.mu.Lock(); delete(r.running, c.ID); r.releaseTrial_internal(c.ID); r.mu.Unlock(); cancel() })
 	}
 	return launch_internal{ctx: runCtx, c: c, resume: resume, done: done}, true
 }

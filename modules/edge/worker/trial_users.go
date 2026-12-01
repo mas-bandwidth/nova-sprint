@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,12 +65,24 @@ type TrialUsers struct {
 	// HarnessBin is where a trial's harness is run from ("": Bin, the
 	// bench's pinned copy; a functional test's own)
 	HarnessBin string
+	// DiskEvery is how often an attempt's disk use is measured (0:
+	// trialDiskEvery); DiskCap its cap (0: trialDiskCap)
+	DiskEvery time.Duration
+	DiskCap   int64
 	// Sleep waits for a slot's next poll (nil: a timer; a test's fake)
 	Sleep func(ctx context.Context, d time.Duration) error
 	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by
 	// openat2, Linux's); a unit test's own off Linux.
 	CopyOut func(out, dst string, uid int, names []string, keep map[string][]string) error
 }
+
+// trialDiskCap is what one trial attempt may hold on disk, its slot's
+// scratch and its outputs together: past it the wall is killed, the
+// attempt's own fail (diskWatch_internal).
+const trialDiskCap = 4 << 30
+
+// trialDiskEvery is how often a trial's disk use is measured.
+const trialDiskEvery = 15 * time.Second
 
 // trialMinFreeBytes is the free space a trial's staging needs on the
 // worker's root and the trial users' root (no quota holds a trial).
@@ -157,9 +170,10 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 	}
 	defer release()
-	// the wait for a slot comes out of the step's own bound
-	if timeout -= waited; timeout <= 0 {
-		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, fmt.Errorf("%w: the wait for a trial user's slot spent the step's bound", ErrNoSlot))
+	// the wait for a slot is never the step's: its bound runs from the exec
+	// (the reaper's --bound); a long wait is said in the worker's log
+	if waited > 0 {
+		reportTo(nil, "waiting for a trial user's slot", fmt.Errorf("%s waited %s for a slot", j.Consumer, waited))
 	}
 	user := "trial" + strconv.Itoa(k)
 	in, slot, out := filepath.Join(tu.Root, "in", "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "slot"+strconv.Itoa(k)), filepath.Join(tu.Root, "out", "slot"+strconv.Itoa(k))
@@ -227,6 +241,14 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
 	}
+	// the attempt's disk use, measured as it runs: past its cap the wall
+	// is killed, and that is the attempt's own fail
+	stopWatch := make(chan struct{})
+	overDisk := make(chan int64, 1)
+	var watched sync.WaitGroup
+	if j.TrialOutDir != "" {
+		watched.Go(func() { w.diskWatch_internal(ctx, ex, user, slot, out, stopWatch, overDisk) })
+	}
 	res, err := ex.Run(ctx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
 	// whatever of the trial user outlived its wall (a backgrounded process:
 	// nova-sandbox's death signal reaches its child alone) is killed before
@@ -238,7 +260,15 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		}
 		return kerr
 	}
+	close(stopWatch)
+	watched.Wait()
 	killErr := killOnly()
+	var diskErr error
+	select {
+	case n := <-overDisk:
+		diskErr = fmt.Errorf("%w: the attempt held %d bytes on disk, past its %d-byte cap: its wall was killed", errTrialOutCap, n, w.diskCap_internal())
+	default:
+	}
 	result := WallRunResult{ExitCode: res.ExitCode, Stdout: []byte(res.Stdout), Stderr: []byte(res.Stderr), Output: []byte(strings.TrimPrefix(res.Stdout+"\n"+res.Stderr, "\n")), Argv: argv, PID: res.PID, Elapsed: res.Duration, Truncated: res.Truncated}
 	// outputs not read whole are noted so (markTrialIncomplete_internal):
 	// the collect then commits nothing of them, never a missing file as a
@@ -247,6 +277,9 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		cerr := fmt.Errorf("killing what %s left before its outputs are read (none read): %w", user, killErr)
 		if killErr == nil {
 			cerr = w.roomToCopy_internal(filepath.Dir(j.TrialOutDir))
+		}
+		if killErr == nil && cerr == nil {
+			cerr = diskErr // over its disk cap: the attempt's own, its outputs not taken
 		}
 		if killErr == nil && cerr == nil {
 			cerr = w.copyOut_internal(out, j.TrialOutDir, uid, j.TrialOutputs, j.TrialKeep)
@@ -512,4 +545,69 @@ func trialPromptFile_internal(j *Job, argv []string) ([]string, error) {
 		j.TrialInputs = inputs
 	}
 	return out, nil
+}
+
+// diskCap_internal is an attempt's disk cap.
+func (w *OSReserveWall) diskCap_internal() int64 {
+	if w.TrialUsers.DiskCap > 0 {
+		return w.TrialUsers.DiskCap
+	}
+	return trialDiskCap
+}
+
+// diskWatch_internal measures user's slot scratch and outputs every
+// DiskEvery while the attempt runs (du as the trial user itself, in a wall
+// of its own, the one command its sudo rule allows: nova-sandbox), and
+// when they pass the attempt's cap sends the size on over and kills the
+// user's processes (nova-trial-reset --kill), ending the wall. It returns
+// when stop closes.
+func (w *OSReserveWall) diskWatch_internal(ctx context.Context, ex edge.Exec, user, slot, out string, stop <-chan struct{}, over chan<- int64) {
+	tu := w.TrialUsers
+	every := cmp.Or(tu.DiskEvery, trialDiskEvery)
+	sleep := tu.Sleep
+	if sleep == nil {
+		sleep = func(c context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-c.Done():
+				return c.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	go func() {
+		select {
+		case <-stop:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	for {
+		if sleep(wctx, every) != nil {
+			return
+		}
+		res, err := ex.Run(wctx, edge.Cmd{Argv: []string{"sudo", "-n", "-u", user, filepath.Join(tu.Bin, "nova-sandbox"), "--system-roots", "minimal", "--net-deny",
+			"--read", slot, "--read", out, "--", "/usr/bin/du", "-sxb", slot, out}, Timeout: time.Minute})
+		if err != nil || wctx.Err() != nil {
+			continue // a measure that did not run: the next one
+		}
+		var total int64
+		for _, line := range strings.Split(res.Stdout, "\n") {
+			if f := strings.Fields(line); len(f) > 0 {
+				if n, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+					total += n
+				}
+			}
+		}
+		if total > w.diskCap_internal() {
+			over <- total
+			_, kerr := ex.Run(context.WithoutCancel(ctx), edge.Cmd{Argv: []string{"sudo", "-n", filepath.Join(tu.Bin, "nova-trial-reset"), "--kill", user}, Timeout: time.Minute})
+			reportTo(nil, "killing "+user+" past its disk cap", kerr)
+			return
+		}
+	}
 }

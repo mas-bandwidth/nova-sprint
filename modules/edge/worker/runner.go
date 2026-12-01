@@ -178,8 +178,11 @@ type Runner struct {
 	Health *ProviderHealth
 	// WriteRecord writes a job record (nil: WriteJobRecord), a test seam
 	// for the trial start's write failing.
-	WriteRecord    func(jobDir string, rec JobRecord) error
-	prunedAt       time.Time // the last prune of finished trials' audit trees (pruneTrials_internal)
+	WriteRecord func(jobDir string, rec JobRecord) error
+	prunedAt    time.Time // the last prune of finished trials' audit trees (pruneTrials_internal)
+	// trialReserved are the consumers holding one of the bench's trial
+	// users, from their take to their job's end (reserveTrial_internal)
+	trialReserved  map[string]bool
 	ProbeProvider  func(ctx context.Context, provider string) error
 	Exec           edge.Exec
 	Harnesses      map[string]Harness

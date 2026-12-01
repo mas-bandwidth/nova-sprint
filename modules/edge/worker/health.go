@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -182,35 +181,46 @@ func (r *Runner) trialTakeGate_internal(info TakeInfo) string {
 	if provider, _ := r.trialProvider_internal(info.Model); r.providerDown_internal(provider) {
 		return "trial not started: provider " + provider + " is down at this worker's gate"
 	}
-	if w, ok := r.Wall.(interface{ TrialSlots() int }); ok {
-		if n := w.TrialSlots(); n > 0 && r.trialsRunning_internal(info.Consumer) >= n {
-			return fmt.Sprintf("trial not started: this bench's %d trial users are all at work", n)
+	if w, ok := r.Wall.(interface{ TrialRoom(string, int) error }); ok {
+		r.mu.Lock()
+		held := len(r.trialReserved)
+		if r.trialReserved[info.Consumer] {
+			held--
+		}
+		r.mu.Unlock()
+		if err := w.TrialRoom(r.RootDir, held+1); err != nil {
+			return "trial not started: " + err.Error()
 		}
 	}
-	if w, ok := r.Wall.(interface{ TrialRoom(string) error }); ok {
-		if err := w.TrialRoom(r.RootDir); err != nil {
-			return "trial not started: " + err.Error()
+	// last, so a take given back for another cause holds no reservation
+	if w, ok := r.Wall.(interface{ TrialSlots() int }); ok {
+		if n := w.TrialSlots(); n > 0 && !r.reserveTrial_internal(info.Consumer, n) {
+			return fmt.Sprintf("trial not started: this bench's %d trial users are all at work", n)
 		}
 	}
 	return ""
 }
 
-// trialsRunning_internal is how many of the worker's jobs in flight, but
-// except, are trials (their kept copies marked).
-func (r *Runner) trialsRunning_internal(except string) int {
+// reserveTrial_internal reserves one of the bench's n trial users for
+// consumer at its take, atomically against the others' reservations (so
+// takes in one pass cannot pass n), and is false when all n are reserved.
+// The reservation ends with the consumer's job (releaseTrial_internal).
+func (r *Runner) reserveTrial_internal(consumer string, n int) bool {
 	r.mu.Lock()
-	ids := make([]string, 0, len(r.running))
-	for id := range r.running {
-		if id != except {
-			ids = append(ids, id)
-		}
+	defer r.mu.Unlock()
+	if r.trialReserved == nil {
+		r.trialReserved = map[string]bool{}
 	}
-	r.mu.Unlock()
-	n := 0
-	for _, id := range ids {
-		if trialKept_internal(filepath.Join(r.RootDir, "jobs", id)) {
-			n++
-		}
+	if r.trialReserved[consumer] {
+		return true
 	}
-	return n
+	if len(r.trialReserved) >= n {
+		return false
+	}
+	r.trialReserved[consumer] = true
+	return true
 }
+
+// releaseTrial_internal ends consumer's trial-user reservation. Called
+// with r.mu held.
+func (r *Runner) releaseTrial_internal(consumer string) { delete(r.trialReserved, consumer) }
