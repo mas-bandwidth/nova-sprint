@@ -1,11 +1,25 @@
 package worker
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"syscall"
 )
+
+// gateName_internal is a gate's file name for slot k, this attempt's
+// alone (random): a reaper orphaned by an earlier holder of the slot,
+// still waiting at its own gate, can never open the next attempt's.
+func gateName_internal(k int) (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("the trial's gate name: %w", err)
+	}
+	return "slot" + strconv.Itoa(k) + "." + hex.EncodeToString(b) + ".gate", nil
+}
 
 // SlotGate holds a trial user's wall at its reaper, inside its
 // nova-reserve slot, until the worker has marked the attempt's start
@@ -54,9 +68,9 @@ func (fifoGate_internal) Await(path string, done <-chan struct{}) (func(bool) er
 	case o = <-at:
 	case <-done:
 		// the wall ended without reaching the gate: a reader of the
-		// worker's own, which never blocks, completes the pending open,
-		// and the writer is closed unwritten
-		rf, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		// worker's own completes the pending open (O_RDWR on a FIFO never
+		// blocks), and the writer is closed unwritten
+		rf, err := os.OpenFile(path, os.O_RDWR, 0)
 		if err != nil {
 			reportTo(nil, "the trial's gate "+path+" could not be closed unreached", err)
 			return nil, false

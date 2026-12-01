@@ -154,6 +154,19 @@ func trialContent_internal(raw json.RawMessage) error {
 				}
 			}
 		case map[string]any:
+			if t, _ := x["type"].(string); t == "tool_use" {
+				// its input is the model's own JSON for the attempt's own
+				// tool, never content the provider fetches: not walked
+				for k, e := range x {
+					if k == "input" {
+						continue
+					}
+					if err := walk(e); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			if _, ok := x["file_id"]; ok {
 				return errors.New("a file_id is refused: a trial's content travels inline")
 			}

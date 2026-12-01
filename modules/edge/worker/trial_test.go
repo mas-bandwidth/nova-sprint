@@ -2279,11 +2279,12 @@ func TestTrialRunProxyBuildsTheRequest(t *testing.T) {
 		"no JSON":               {"deepseek", chat, `model=x`},
 		"two values":            {"deepseek", chat, `{"messages":[]} {"model":"x"}`},
 		// content the provider would fetch for the attempt (seventh review, 3)
-		"an image by URL":    {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x.example/a.png"}}]}]}`},
-		"a document by file": {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"f1"}}]}]}`},
-		"a system by URL":    {"deepseek", "/v1/messages", `{"messages":[],"system":[{"type":"document","source":{"type":"url","url":"https://x.example/d.pdf"}}]}`},
-		"an image_url":       {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x.example/a.png"}}]}]}`},
-		"a file block":       {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file-1"}}]}]}`},
+		"an image by URL":      {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x.example/a.png"}}]}]}`},
+		"a document by file":   {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"f1"}}]}]}`},
+		"a system by URL":      {"deepseek", "/v1/messages", `{"messages":[],"system":[{"type":"document","source":{"type":"url","url":"https://x.example/d.pdf"}}]}`},
+		"an image_url":         {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x.example/a.png"}}]}]}`},
+		"a file block":         {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file-1"}}]}]}`},
+		"a tool_result by URL": {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"url","url":"https://x.example/a.png"}}]}]}]}`},
 	} {
 		if got := do(c.route, c.path, c.body); got != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", name, got)
@@ -2316,6 +2317,11 @@ func TestTrialRunProxyBuildsTheRequest(t *testing.T) {
 	}
 	if got := do("deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}`); got != http.StatusOK {
 		t.Fatalf("an inline base64 image: %d", got)
+	}
+	// a tool_use's input is the model's own JSON for its own tool: a
+	// file_id or a source in it is no content the provider fetches
+	if got := do("deepseek", "/v1/messages", `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"read","input":{"file_id":"x","source":{"type":"git"},"image_url":"https://x.example"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`); got != http.StatusOK {
+		t.Fatalf("a tool_use whose input names a file_id: %d", got)
 	}
 	run, bodies, sent = mainRun, bodies[:1], sent[:1]
 	// the messages endpoint: the card's model, its version header, a custom tool

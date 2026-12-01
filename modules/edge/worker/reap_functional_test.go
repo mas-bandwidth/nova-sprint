@@ -146,8 +146,22 @@ func TestFunctionalReaperGate(t *testing.T) {
 			t.Fatalf("refused at the gate: exit %d, ran %v, stderr %q: want %d, never run", cmd.ProcessState.ExitCode(), serr == nil, stderr.String(), reapGateExit)
 		}
 	}
+	// an orphan's reaper (no worker ever opens its gate) ends at its
+	// --gate-wait, its command never run
+	dir := t.TempDir()
+	gate, ran := filepath.Join(dir, "slot1.orphan.gate"), filepath.Join(dir, "ran")
+	if err := g.Make(gate); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	orphan := exec.CommandContext(ctx, bin, ReapArg, "--bound", "1m", "--gate", gate, "--gate-wait", "1s", "--", "touch", ran)
+	out, err := orphan.CombinedOutput()
+	if _, serr := os.Stat(ran); orphan.ProcessState == nil || orphan.ProcessState.ExitCode() != reapGateExit || serr == nil || !strings.Contains(string(out), "no word at the gate") {
+		t.Fatalf("an orphan at its gate: %v, ran %v, output %q: want exit %d at its --gate-wait, never run", err, serr == nil, out, reapGateExit)
+	}
 	// the wall over before the gate: Await returns, unheld
-	gate := filepath.Join(t.TempDir(), "slot1.gate")
+	gate = filepath.Join(t.TempDir(), "slot1.gate")
 	if err := g.Make(gate); err != nil {
 		t.Fatal(err)
 	}

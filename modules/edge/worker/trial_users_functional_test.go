@@ -86,7 +86,7 @@ func TestFunctionalTrialUserWall(t *testing.T) {
 		j := Job{Consumer: name, Row: "amd-1.ds", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, TrialCwd: "repo", Needs: Needs{Proxy: true}, ProxyAddr: "127.0.0.1:1",
 			TrialOutputs: []string{"repo"}, TrialOutDir: outDir, TrialKeep: map[string][]string{"repo": {"go"}}, TrialInputs: map[string]string{"repo": repo}}
 		// absolute paths: the wall's PATH holds only the trial's toolchains
-		script := `/usr/bin/id -un > go/who.go; /usr/bin/mkdir -p node_modules; echo y > node_modules/z.js; ` +
+		script := `/usr/bin/id -un > go/who.go; (umask 077; echo private > go/private.go); /usr/bin/mkdir -p node_modules; echo y > node_modules/z.js; ` +
 			`/usr/bin/ls ` + home + ` >/dev/null 2>&1 && echo LEAKHOME; /usr/bin/cat /etc/shadow >/dev/null 2>&1 && echo LEAKSHADOW; ` +
 			`(/usr/bin/setsid /usr/bin/sleep 300 > /dev/null 2>&1 &); /usr/bin/sleep 2; echo done`
 		res, err := w.RunHarness(context.Background(), j, []string{filepath.Join(hdir, "sh"), "-c", script}, []string{"PATH=/nonexistent"}, 2*time.Minute)
@@ -109,6 +109,11 @@ func TestFunctionalTrialUserWall(t *testing.T) {
 	}
 	if fi, err := os.Stat(filepath.Join(outDir, "repo", "go", "slot3.go")); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf("the PATHS file: %v", err)
+	}
+	// a file the attempt made 0600 (a temp file, an editor's rename) is
+	// taken: the wrapper opens its outputs to the login's group
+	if b, err := os.ReadFile(filepath.Join(outDir, "repo", "go", "private.go")); err != nil || strings.TrimSpace(string(b)) != "private" {
+		t.Fatalf("a 0600 output: %q %v, want it taken", b, err)
 	}
 	if out, err := exec.Command("pgrep", "-u", user).Output(); err == nil {
 		t.Fatalf("%s still runs %s after its wall", user, out)

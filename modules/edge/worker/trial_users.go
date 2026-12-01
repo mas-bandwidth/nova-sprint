@@ -115,6 +115,7 @@ set +e
 rc=$?
 set -e
 for o in $outs; do if [ -e "$NOVA_TRIAL_SLOT/$o" ]; then /bin/cp -R "$NOVA_TRIAL_SLOT/$o" "$NOVA_TRIAL_OUT"/; fi; done
+/bin/chmod -R u+rwX,g+rX "$NOVA_TRIAL_OUT" 2>/dev/null || true
 exit $rc`
 
 // slotPoll is how often a wait for a trial user's slot tries again.
@@ -237,12 +238,18 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	// the start is marked at the reaper's gate, once nova-reserve holds the
 	// slot and before the command starts (SlotGate); with no reaper (off
 	// Linux, where no bench has trial users) just before the run
-	gate, gatePath := cmp.Or[SlotGate](tu.Gate, fifoGate_internal{}), filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".gate") // the login's, its slot's while its lock is held
+	// the gate's name is this attempt's alone: an orphaned reaper of an
+	// earlier holder of the slot (its worker killed) never opens it
+	gateName, err := gateName_internal(k)
+	if err != nil {
+		return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+	}
+	gate, gatePath := cmp.Or[SlotGate](tu.Gate, fifoGate_internal{}), filepath.Join(tu.LockDir, gateName) // the login's own directory
 	gated := j.OnLaunch != nil && len(w.Reaper) >= 2
 	if len(w.Reaper) >= 2 {
 		argv = append(argv, w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--reset", filepath.Join(tu.Bin, "nova-trial-reset"), user)
 		if gated {
-			argv = append(argv, "--gate", gatePath)
+			argv = append(argv, "--gate", gatePath, "--gate-wait", reapGateWait.String())
 		}
 		argv = append(argv, "--")
 	}
@@ -282,6 +289,12 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 			open, held := gate.Await(gatePath, wallDone)
 			if !held {
 				return
+			}
+			select {
+			case <-wallDone: // the wall ended as its reaper reached the gate: no start
+				reportTo(nil, "letting "+user+"'s wall go at its gate", open(false))
+				return
+			default:
 			}
 			launchErr = j.OnLaunch()
 			if oerr := open(launchErr == nil); oerr != nil && launchErr == nil {

@@ -43,20 +43,40 @@ const (
 const (
 	reapGateMarker = "nova-sprint reaper: not started at the gate"
 	reapGateExit   = 125
+	// reapGateWait is how long a reaper waits at its gate (--gate-wait):
+	// a worker marks a start in moments, so a reaper still waiting is an
+	// orphan (its worker killed) and ends, its slot freed, its command
+	// never run.
+	reapGateWait = 2 * time.Minute
 )
 
 // passGate_internal is the reaper's side of the gate at path: true only
-// on the worker's 'g'.
-func passGate_internal(path string) bool {
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "nova-sprint %s: the gate %s: %v\n", ReapArg, path, err)
-		return false
+// on the worker's 'g' within wait; false on anything else, on wait passing
+// or on ctx ending (a SIGTERM).
+func passGate_internal(ctx context.Context, path string, wait time.Duration) bool {
+	word := make(chan bool, 1)
+	go func() { // a blocked open of an orphan's gate is ended with the reaper
+		f, err := os.OpenFile(path, os.O_RDONLY, 0)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "nova-sprint %s: the gate %s: %v\n", ReapArg, path, err)
+			word <- false
+			return
+		}
+		defer func() { _ = f.Close() }() // read only
+		b := make([]byte, 1)
+		n, _ := io.ReadFull(f, b)
+		word <- n == 1 && b[0] == 'g'
+	}()
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case ok := <-word:
+		return ok
+	case <-t.C:
+		fmt.Fprintf(os.Stderr, "nova-sprint %s: no word at the gate %s within %s\n", ReapArg, path, wait)
+	case <-ctx.Done():
 	}
-	defer func() { _ = f.Close() }() // read only
-	b := make([]byte, 1)
-	n, _ := io.ReadFull(f, b)
-	return n == 1 && b[0] == 'g'
+	return false
 }
 
 // ReapMain runs argv (after a leading "--") as a child and returns its
@@ -82,9 +102,17 @@ func ReapMain(ctx context.Context, args []string) int {
 	if len(args) >= 3 && args[0] == "--reset" {
 		reset, args = []string{"sudo", "-n", args[1], args[2]}, args[3:]
 	}
-	gate := "" // a trial's: its command waits there, its slot held, until its start is marked
+	gate, gateWait := "", reapGateWait // a trial's: its command waits there, its slot held, until its start is marked
 	if len(args) >= 2 && args[0] == "--gate" {
 		gate, args = args[1], args[2:]
+	}
+	if len(args) >= 2 && args[0] == "--gate-wait" {
+		d, err := time.ParseDuration(args[1])
+		if err != nil || d <= 0 {
+			fmt.Fprintf(os.Stderr, "nova-sprint %s: --gate-wait takes a positive duration, not %s (%v)\n", ReapArg, args[1], err)
+			return 2
+		}
+		gateWait, args = d, args[2:]
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -97,7 +125,7 @@ func ReapMain(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "nova-sprint "+ReapArg+": "+err.Error())
 		return 125
 	}
-	if gate != "" && !passGate_internal(gate) {
+	if gate != "" && !passGate_internal(ctx, gate, gateWait) {
 		fmt.Fprintln(os.Stderr, reapGateMarker)
 		return reapGateExit
 	}
