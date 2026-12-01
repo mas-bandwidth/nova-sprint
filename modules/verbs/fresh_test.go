@@ -37,7 +37,8 @@ func TestVerbsWorkMidUp(t *testing.T) {
 	if s := w.snap(t); !s.Stopped || s.StopReason != store.NeverStarted {
 		t.Fatalf("a fresh store: stopped %v (%q)", s.Stopped, s.StopReason)
 	}
-	want(t, w.do("carol", "show"), 0, `"Stopped": true`, `"StopReason": "never started"`)
+	want(t, w.do("carol", "show", "--all"), 0, `"Stopped": true`, `"StopReason": "never started"`)
+	want(t, w.do("carol", "show"), 0, `"stopped": true`, "show --all prints everything")
 	want(t, w.do("carol", "next"), 0, "NEXT the sprint has no commit identity", "next: nova-sprint identity --name")
 	want(t, w.do("dave", "hook", "--role", "worker"), 1, "SPRINT REFUSED hook: the sprint has no commit identity", "ask the coordinator to run nova-sprint identity --name")
 	want(t, w.do("carol", "identity", "--name", "Sprint Bot", "--email", "1+sprint-bot@users.noreply.example.test", "--reason", "the allowlisted account"), 0,

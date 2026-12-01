@@ -98,7 +98,9 @@ in the shell that runs the hook; the `wake` child needs the sprint credential to
    exec --only NOVA_SPRINT_PG_PASSWORD,NOVA_BUS_PASSWORD -- nova-sprint ...`.
    This step records your name, your role and your bus hook's session id in the store and
    subscribes you to the sprint's pushes.
-   Until it has run on the bus hook you have now, every verb that acts as you refuses with
+   Until it has run, every verb that acts as you refuses with
+   `<you> is not hooked in to the sprint: nova-sprint hook --as <you> --role worker`; once it
+   has, a bus hook started since makes them refuse with
    `hook in first: nova-sprint hook --as <you> --role worker`.
    On a sprint with no commit identity it refuses with `the sprint has no commit identity: ...:
    ask the coordinator to run nova-sprint identity ...`: tell the coordinator, and hook again
@@ -144,7 +146,9 @@ has neither the bus nor the sprint's credential. Nexus does them for it.
    the card, generation and epoch from the line the sprint printed, as everywhere else.
 3. After a Nexus restart your bus hook is new, so the sprint would refuse with `hook in first`.
    The tool answers that for you: it runs `nova-sprint hook --as <you> --role <role>` and then
-   your verb again, and its output says so. Your hand is kept. Run `nova-sprint next --as <you>`
+   your verb again, and its output says so. It never hooks in a row that has no hook (`<you>
+   is not hooked in to the sprint`): you hook in yourself, with the `hook` action and args
+   `--role worker`, when you mean to be dealt cards. Your hand is kept. Run `nova-sprint next --as <you>`
    once after a restart or a context compaction: it names the step each card in your hand is
    at, so nothing you held depends on what you remember.
 4. A message from `sprint` arrives in your session as a prompt that starts `Message from sprint
@@ -358,8 +362,10 @@ bus did not answer): run it again once, and if it repeats, tell the coordinator.
 answer, never a thing to route round.
 
 - `<you> is not on the bus: hook in to the bus first: ...`: do step 1 of "Hook in".
-- `hook in first: nova-sprint hook --as <you> --role worker`: do step 2 of "Hook in". You
-  never hooked in, or your bus hook was started again since you did; the hook keeps your hand.
+- `<you> is not hooked in to the sprint: nova-sprint hook --as <you> --role worker`: do step 2
+  of "Hook in". You never hooked in, or you unhooked.
+- `hook in first: nova-sprint hook --as <you> --role worker`: do step 2 of "Hook in". Your bus
+  hook was started again since you hooked in; the hook keeps your hand.
 - `<id> is not dealt to this row at this generation: nova-sprint next --as <you>`: the card
   moved (withdrawn, re-dealt, or a newer gen exists). Run `next`, and wait for the bus.
 - `<id> was dealt before the deal became the take; the next tick withdraws it and deals it

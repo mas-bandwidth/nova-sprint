@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,7 +17,9 @@ import (
 // runShow is `show`: the record a refusal named, as JSON (a card's brief
 // once: its prose is the brief's task part). A card, a stream,
 // a row (with its worker bench's service, check_workers.go), `run` (who
-// holds the chooser lock), nothing (the whole snapshot),
+// holds the chooser lock), nothing (an index of the names show takes, a
+// few kilobytes: the whole snapshot of a live epoch is a megabyte, more
+// than an AI's tool result holds), --all (the whole snapshot),
 // or --stitch <stream> (every producer with its head, author, reads and
 // costs, and the range to diff).
 func runShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
@@ -38,6 +41,8 @@ func runShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 			return "", misuse("show", "--stitch names a stream: nova-sprint show <stream> --stitch")
 		}
 		v = stitchOf(snap, s)
+	case name == "" && !in.has("all"):
+		v = indexOf(snap)
 	case name == "":
 		whole := wholeView{Snapshot: snap, Cards: map[string]shownCard{}}
 		for id, c := range snap.Cards {
@@ -67,6 +72,61 @@ func runShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 		return "", err
 	}
 	return e.withUnseen(ctx, in, done("nova-sprint next --as "+orWord(in.actor, "<you>"), string(b))), nil
+}
+
+// indexView is show with no name: every name show takes, and how many cards
+// are in each state, so the next look names one record.
+type indexView struct {
+	Epoch      int            `json:"epoch"`
+	Seq        int64          `json:"seq"`
+	Stopped    bool           `json:"stopped"`
+	Streams    []indexStream  `json:"streams"`
+	Rows       []indexRow     `json:"rows"`
+	Producers  map[string]int `json:"producers"`  // producers and sentinels by state
+	Judgements map[string]int `json:"judgements"` // open judgements by kind
+	Next       string         `json:"next"`
+}
+
+type indexStream struct {
+	Name string `json:"name"`
+	Held bool   `json:"held"`
+	Open int    `json:"open"` // producers not landed or failed
+}
+
+type indexRow struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Role  string `json:"role"`
+	Held  bool   `json:"held"`
+}
+
+func indexOf(snap store.Snapshot) indexView {
+	v := indexView{Epoch: snap.Epoch, Seq: snap.Seq, Stopped: snap.Stopped, Streams: []indexStream{}, Rows: []indexRow{},
+		Producers: map[string]int{}, Judgements: map[string]int{},
+		Next: "nova-sprint show <stream>|<row>|<card>|<judgement>; queue --stream <s> lists a stream's cards; show --all prints everything"}
+	open := map[string]int{}
+	for _, c := range snap.Cards {
+		if c.Of != "" {
+			continue
+		}
+		v.Producers[c.State]++
+		if c.State != card.LandedState && c.State != card.Fail {
+			open[c.Stream]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(snap.Streams)) {
+		v.Streams = append(v.Streams, indexStream{Name: name, Held: snap.Streams[name].Held, Open: open[name]})
+	}
+	for _, name := range slices.Sorted(maps.Keys(snap.Rows)) {
+		r := snap.Rows[name]
+		v.Rows = append(v.Rows, indexRow{Name: name, State: r.State, Role: r.Role, Held: r.Held})
+	}
+	for _, j := range snap.Judgements {
+		if j.State == "open" {
+			v.Judgements[j.Kind]++
+		}
+	}
+	return v
 }
 
 // shownCard is a card as show prints it: the brief once. Prose is the
@@ -173,7 +233,8 @@ func consumers(snap store.Snapshot, producer string) []store.Card {
 }
 
 // runQueue is `queue`: every producer not landed or failed, one line each,
-// in deal order.
+// in deal order; --state narrows it to one state, --json prints the same
+// producers as one JSON array (next --json, take --json).
 func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	if snap.Epoch == 0 {
 		var err error
@@ -184,17 +245,26 @@ func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (s
 	if err := epochNow(in.epoch(), snap); err != nil {
 		return "", err
 	}
-	stream := in.str("stream")
+	stream, state := in.str("stream"), in.str("state")
 	if _, ok := snap.Streams[stream]; stream != "" && !ok {
 		return "", refuse("no stream "+stream, "nova-sprint show")
 	}
-	var lines []string
+	entries := []queueEntry{}
 	for _, p := range producers(snap, stream) {
-		if p.State == card.LandedState || p.State == "fail" {
+		if p.State == card.LandedState || p.State == card.Fail || state != "" && p.State != state {
 			continue
 		}
+		entries = append(entries, queueEntry{ID: p.ID, Stream: p.Stream, State: p.State, Priority: orWord(p.Priority, "normal"),
+			Tier: p.Tier, Needs: append([]string{}, p.Needs...), Holders: holderList(snap, p.ID)})
+	}
+	if in.has("json") {
+		b, err := json.Marshal(entries)
+		return string(b) + "\n", err
+	}
+	var lines []string
+	for _, q := range entries {
 		lines = append(lines, fmt.Sprintf("%s stream=%s state=%s priority=%s tier=%s needs=%s holders=%s",
-			p.ID, p.Stream, p.State, orWord(p.Priority, "normal"), p.Tier, orWord(strings.Join(p.Needs, ","), "-"), orWord(holders(snap, p.ID), "-")))
+			q.ID, q.Stream, q.State, q.Priority, q.Tier, orWord(strings.Join(q.Needs, ","), "-"), orWord(strings.Join(q.Holders, ","), "-")))
 	}
 	if len(lines) == 0 {
 		lines = []string{"the queue is empty"}
@@ -202,12 +272,27 @@ func runQueue(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (s
 	return e.withUnseen(ctx, in, done("nova-sprint show <card>", lines...)), nil
 }
 
+// queueEntry is one producer as queue --json prints it.
+type queueEntry struct {
+	ID       string   `json:"id"`
+	Stream   string   `json:"stream"`
+	State    string   `json:"state"`
+	Priority string   `json:"priority"`
+	Tier     string   `json:"tier"`
+	Needs    []string `json:"needs"`
+	Holders  []string `json:"holders"`
+}
+
 func holders(snap store.Snapshot, producer string) string {
-	var out []string
+	return strings.Join(holderList(snap, producer), ",")
+}
+
+func holderList(snap store.Snapshot, producer string) []string {
+	out := []string{}
 	for _, c := range consumers(snap, producer) {
 		if live(c) {
 			out = append(out, c.Holder)
 		}
 	}
-	return strings.Join(out, ",")
+	return out
 }
