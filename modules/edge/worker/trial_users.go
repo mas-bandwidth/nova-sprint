@@ -255,6 +255,13 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	}
 	argv = append(argv, wall...)
 	if gated {
+		// gates left by a worker killed mid-wall (its deferred remove never
+		// ran): this slot's, swept while its lock is held
+		if old, err := filepath.Glob(filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".*.gate")); err == nil {
+			for _, o := range old {
+				reportTo(nil, "removing an old gate of slot "+strconv.Itoa(k), os.Remove(o))
+			}
+		}
 		if err := gate.Make(gatePath); err != nil {
 			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
 		}
@@ -272,8 +279,14 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	// past the cap the wall itself is ended too: its sudo, stopped when the
 	// kill stops its command (sudo suspends itself with its command), would
 	// hold it to its bound; the reaper, the login's, ends it
-	wallCtx, endWall := context.WithCancel(ctx)
+	// the wall is ended by the worker's stop only while no mark is in
+	// flight at its gate: a stop during the mark waits for its word, so a
+	// start is never marked for a wall the stop killed (gateStop)
+	wallCtx, endWall := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWall()
+	var gs gateStop_internal
+	stopped := context.AfterFunc(ctx, func() { gs.stop(endWall) })
+	defer stopped()
 	var watched sync.WaitGroup
 	if j.TrialOutDir != "" {
 		watched.Go(func() { w.diskWatch_internal(ctx, ex, user, slot, out, stopWatch, overDisk, endWall) })
@@ -296,13 +309,18 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 				return
 			default:
 			}
+			if !gs.marking() { // the worker stopped first: no start
+				reportTo(nil, "letting "+user+"'s wall go at its gate", open(false))
+				return
+			}
 			launchErr = j.OnLaunch()
 			if oerr := open(launchErr == nil); oerr != nil && launchErr == nil {
 				// marked, but the reaper gone before its go: a started
-				// attempt whose wall did not run, the attempt's fail
+				// attempt whose wall did not run (said below), the attempt's fail
 				reportTo(nil, "letting "+user+"'s wall go at its gate", oerr)
 			}
 			launched = launchErr == nil
+			gs.decided(endWall)
 		})
 	}
 	res, err := ex.Run(wallCtx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
@@ -362,6 +380,10 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		return result, fmt.Errorf("%w: the wall ended before its slot's gate (exit %d: %s): %v", ErrBeforeStart, res.ExitCode, strings.TrimSpace(res.Stderr), err)
 	case noSlot_internal(res):
 		return result, fmt.Errorf("%w: waited %s", ErrNoSlot, wait)
+	case gated && launched && res.ExitCode == reapGateExit && strings.Contains(res.Stderr, reapGateMarker):
+		// marked, and the reaper ended at its gate all the same: never a
+		// run read as the attempt's own
+		return result, fmt.Errorf("the wall's reaper ended at its gate after the start was marked: its command never ran: %s", strings.TrimSpace(res.Stderr))
 	case diskErr != nil:
 		// killed past its disk cap (its wall ended with it, so the run reads
 		// as stopped): the attempt's own end, its outputs noted untaken

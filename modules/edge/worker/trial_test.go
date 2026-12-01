@@ -2713,3 +2713,55 @@ func TestTrialDiskCapKillsTheWall(t *testing.T) {
 		t.Fatalf("room for 2 trials in 16 GiB: %v", err)
 	}
 }
+
+// Eighth review: the worker's stop never ends a wall while a mark is in
+// flight at its gate (the start would be marked for a wall the stop
+// killed): a stop before the mark ends it at once and no mark follows; a
+// stop during the mark ends it once the reaper has its word. Reversed: a
+// stop with no mark in flight ends it at once.
+func TestTrialGateStopWaitsForTheMark(t *testing.T) {
+	t.Parallel()
+	ended := 0
+	end := func() { ended++ }
+	var before gateStop_internal
+	before.stop(end)
+	if ended != 1 || before.marking() {
+		t.Fatalf("a stop before the mark: ended %d, a mark allowed: want ended at once, no mark", ended)
+	}
+	var during gateStop_internal
+	ended = 0
+	if !during.marking() {
+		t.Fatal("no mark allowed with no stop")
+	}
+	during.stop(end)
+	if ended != 0 {
+		t.Fatal("a stop during the mark ended the wall before the reaper had its word")
+	}
+	during.decided(end)
+	if ended != 1 {
+		t.Fatalf("the mark decided after a stop: ended %d, want 1", ended)
+	}
+}
+
+// Eighth review: a reaper that ends at its gate after the start was marked
+// (its word lost) is never read as the attempt's own run: a worker's
+// error, the run not returned silently.
+func TestTrialMarkedButNotRunIsNoRun(t *testing.T) {
+	t.Parallel()
+	fx := &trialExec_internal{res: edge.Result{ExitCode: reapGateExit, Stderr: reapGateMarker + "\n"}}
+	w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	w.TrialUsers.CopyOut = func(string, string, int, []string, map[string][]string) error { return nil }
+	jobDir := t.TempDir()
+	repo := filepath.Join(jobDir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marked := false
+	j := Job{Consumer: "p1.w1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
+		TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: filepath.Join(t.TempDir(), "out"), TrialInputs: map[string]string{"repo": repo},
+		OnLaunch: func() error { marked = true; return nil }}
+	_, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
+	if !marked || err == nil || !strings.Contains(err.Error(), "never ran") || errors.Is(err, ErrBeforeStart) {
+		t.Fatalf("marked %v, the reaper ended at its gate: %v: want a worker's error after the start", marked, err)
+	}
+}

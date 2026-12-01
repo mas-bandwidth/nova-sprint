@@ -51,32 +51,38 @@ const (
 )
 
 // passGate_internal is the reaper's side of the gate at path: true only
-// on the worker's 'g' within wait; false on anything else, on wait passing
-// or on ctx ending (a SIGTERM).
+// on the worker's 'g'. wait bounds only the open, the worker's arrival
+// (an orphan's gate is never opened): once the worker has it open, the
+// reaper waits for its word with no clock, since a mark in flight must
+// never be cut short (a worker that dies closes its end: EOF, no run).
+// ctx ending (a SIGTERM) before the open ends it too.
 func passGate_internal(ctx context.Context, path string, wait time.Duration) bool {
-	word := make(chan bool, 1)
+	opened := make(chan *os.File, 1)
 	go func() { // a blocked open of an orphan's gate is ended with the reaper
 		f, err := os.OpenFile(path, os.O_RDONLY, 0)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "nova-sprint %s: the gate %s: %v\n", ReapArg, path, err)
-			word <- false
-			return
 		}
-		defer func() { _ = f.Close() }() // read only
-		b := make([]byte, 1)
-		n, _ := io.ReadFull(f, b)
-		word <- n == 1 && b[0] == 'g'
+		opened <- f
 	}()
 	t := time.NewTimer(wait)
 	defer t.Stop()
+	var f *os.File
 	select {
-	case ok := <-word:
-		return ok
+	case f = <-opened:
 	case <-t.C:
 		fmt.Fprintf(os.Stderr, "nova-sprint %s: no word at the gate %s within %s\n", ReapArg, path, wait)
+		return false
 	case <-ctx.Done():
+		return false
 	}
-	return false
+	if f == nil {
+		return false
+	}
+	defer func() { _ = f.Close() }() // read only
+	b := make([]byte, 1)
+	n, _ := io.ReadFull(f, b)
+	return n == 1 && b[0] == 'g'
 }
 
 // ReapMain runs argv (after a leading "--") as a child and returns its

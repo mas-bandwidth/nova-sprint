@@ -191,8 +191,8 @@ func copyBeneath_internal(dirfd int, name, rel, to string, uid int, total *int64
 // unreadable (EACCES) is its own, over a cap; any other is the worker's.
 func unreadOut_internal(rel string, err error) error {
 	switch {
-	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP):
-		return nil
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENXIO), errors.Is(err, unix.EOPNOTSUPP):
+		return nil // gone, a link, or a socket: not taken, as any other non-regular file
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
 		return fmt.Errorf("%w: the trial's output %s could not be read: %w", errTrialOutCap, rel, err)
 	}

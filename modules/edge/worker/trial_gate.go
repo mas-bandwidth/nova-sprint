@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"syscall"
 )
 
@@ -36,6 +37,42 @@ type SlotGate interface {
 	// ends it unstarted), or until done closes first, the wall over
 	// without reaching it (false).
 	Await(path string, done <-chan struct{}) (open func(start bool) error, held bool)
+}
+
+// gateStop_internal orders the worker's stop against a mark at the gate:
+// a stop before the mark ends the wall at once (no mark follows); a stop
+// during the mark waits for its word to the reaper, then ends the wall.
+type gateStop_internal struct {
+	mu                sync.Mutex
+	stopped, inFlight bool
+}
+
+// stop is the worker's stop: end now, or once the mark in flight is done.
+func (g *gateStop_internal) stop(end func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopped = true
+	if !g.inFlight {
+		end()
+	}
+}
+
+// marking is whether a mark may begin (false once stopped).
+func (g *gateStop_internal) marking() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight = !g.stopped
+	return g.inFlight
+}
+
+// decided ends the mark in flight, ending the wall if a stop came during it.
+func (g *gateStop_internal) decided(end func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.inFlight = false
+	if g.stopped {
+		end()
+	}
 }
 
 // fifoGate_internal is the gate as a FIFO: the reaper opens it to read,
