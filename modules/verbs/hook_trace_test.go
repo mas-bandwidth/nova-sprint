@@ -23,13 +23,29 @@ var hookNames = []string{"alice", "bob", "carol"}
 // hookStep is one record of the trace: the step, whether the code accepted
 // it, and after it the bus's live session id for each name (0 off the bus),
 // the id and role its row records (0 and none when not hooked), and whether
-// its row holds live cards.
+// its row holds live cards; which names have a row; and a refused acting
+// verb's answer: its first word and the role it names (none otherwise).
 type hookStep struct {
 	action, name, arg string
 	ok                bool
 	live, rec         map[string]int
 	role              map[string]string
-	hand              map[string]bool
+	hand, row         map[string]bool
+	word, saidRole    string
+}
+
+// hookAnswer is a refused acting verb's answer as tla/Hook.tla's Refusal
+// gives it: "hook in first" and the role its hook names, "not hooked in"
+// (no role), or "other".
+func hookAnswer(out string) (word, role string) {
+	switch {
+	case strings.Contains(out, ": hook in first: nova-sprint hook --as "):
+		_, r, _ := strings.Cut(out, " --role ")
+		return "hook in first", strings.Fields(r)[0]
+	case strings.Contains(out, ": not hooked in: "):
+		return "not hooked in", "none"
+	}
+	return "other", "none"
 }
 
 // hookWalk is the fixtures' sprint with nobody hooked or on the bus: alice
@@ -56,15 +72,20 @@ func newHookWalk(t *testing.T) *hookWalk {
 	return h
 }
 
-func (h *hookWalk) record(action, name, arg string, ok bool) {
+func (h *hookWalk) record(action, name, arg string, ok bool) { h.recordSaid(action, name, arg, ok, "") }
+
+// recordSaid is record with the output of a refused acting verb, whose
+// answer the step carries.
+func (h *hookWalk) recordSaid(action, name, arg string, ok bool, out string) {
 	h.t.Helper()
-	st := hookStep{action: action, name: name, arg: arg, ok: ok, live: map[string]int{}, rec: map[string]int{}, role: map[string]string{}, hand: map[string]bool{}}
+	st := hookStep{action: action, name: name, arg: arg, ok: ok, live: map[string]int{}, rec: map[string]int{}, role: map[string]string{}, hand: map[string]bool{}, row: map[string]bool{}, word: "none", saidRole: "none"}
 	snap := h.w.snap(h.t)
 	for _, n := range hookNames {
 		if h.w.bus.present[n] {
 			st.live[n] = h.starts[n]
 		}
-		row := snap.Rows[n]
+		row, has := snap.Rows[n]
+		st.row[n] = has
 		if row.Session != "" {
 			id, err := strconv.Atoi(strings.TrimPrefix(row.Session, "b"))
 			if err != nil {
@@ -78,6 +99,9 @@ func (h *hookWalk) record(action, name, arg string, ok bool) {
 		if live(c) {
 			st.hand[c.Holder] = true
 		}
+	}
+	if action == "Verb" && !ok {
+		st.word, st.saidRole = hookAnswer(out)
 	}
 	h.steps = append(h.steps, st)
 }
@@ -101,7 +125,7 @@ func (h *hookWalk) run(action, n, arg string, args ...string) bool {
 	if r.Exit != 0 && r.Exit != 1 {
 		h.t.Fatalf("%s %s %s: exit %d:\n%s", action, n, arg, r.Exit, r.Output)
 	}
-	h.record(action, n, arg, r.Exit == 0)
+	h.recordSaid(action, n, arg, r.Exit == 0, r.Output)
 	return r.Exit == 0
 }
 
@@ -136,10 +160,17 @@ func (h *hookWalk) tla() string {
 		if i == len(h.steps)-1 {
 			comma = ""
 		}
-		fmt.Fprintf(&b, "  [i |-> %d, action |-> %q, name |-> %q, arg |-> %q, ok |-> %s, live |-> %s, rec |-> %s, role |-> %s, hand |-> %s]%s\n",
+		var rows []string
+		for _, n := range hookNames {
+			if s.row[n] {
+				rows = append(rows, strconv.Quote(n))
+			}
+		}
+		fmt.Fprintf(&b, "  [i |-> %d, action |-> %q, name |-> %q, arg |-> %q, ok |-> %s, live |-> %s, rec |-> %s, role |-> %s, hand |-> %s, row |-> {%s}, word |-> %q, srole |-> %q]%s\n",
 			i+1, s.action, s.name, s.arg, strings.ToUpper(strconv.FormatBool(s.ok)),
 			fn(func(n string) string { return strconv.Itoa(s.live[n]) }), fn(func(n string) string { return strconv.Itoa(s.rec[n]) }),
-			fn(func(n string) string { return strconv.Quote(s.role[n]) }), fn(func(n string) string { return strings.ToUpper(strconv.FormatBool(s.hand[n])) }), comma)
+			fn(func(n string) string { return strconv.Quote(s.role[n]) }), fn(func(n string) string { return strings.ToUpper(strconv.FormatBool(s.hand[n])) }),
+			strings.Join(rows, ", "), s.word, s.saidRole, comma)
 	}
 	b.WriteString(">>\n=============================================================================\n")
 	return b.String()
@@ -222,11 +253,12 @@ func TestHookTraceWalk(t *testing.T) {
 				}
 				seen["a verb refused on a new bus session"] = seen["a verb refused on a new bus session"] || !ok && stale
 				seen["a verb accepted on a later bus session"] = seen["a verb accepted on a later bus session"] || ok && before.live[n] > 1
+				seen["a verb refused on an unhooked row, no role named"] = seen["a verb refused on an unhooked row, no role named"] || !ok && before.row[n] && before.rec[n] == 0 && before.live[n] != 0 && h.steps[len(h.steps)-1].word == "not hooked in"
 			}
 		}
 		h.write(fmt.Sprintf("hook-walk-%d", seed), "")
 	}
-	for _, s := range []string{"a verb refused on a new bus session", "a stale hook replaced with a hand held", "a stale hook in another role refused", "a verb accepted on a later bus session", "a hand returned by an unhook"} {
+	for _, s := range []string{"a verb refused on a new bus session", "a stale hook replaced with a hand held", "a stale hook in another role refused", "a verb accepted on a later bus session", "a hand returned by an unhook", "a verb refused on an unhooked row, no role named"} {
 		if !seen[s] {
 			t.Fatalf("no walk had %s", s)
 		}
@@ -248,6 +280,7 @@ INVARIANTS
   OneCoordinator
   HandKept
   RoleKept
+  NoRoleAfterUnhook
 
 PROPERTY TraceMatched
 `

@@ -40,7 +40,7 @@
 #     VerbFenceNever{Retried,Dealt}, beside it, must be violated
 #   Hook.tla with Hook.cfg (the sprint hook bound to the bus hook)
 #                                      must pass            (TLC exit 0);
-#     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole} and reach checks
+#     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole,UnhookNamesRole} and reach checks
 #     HookNever{Replaced,ActsAgain}, beside it, must be violated
 #   layer 6: Run.tla with Run.cfg, RunReports.cfg, RunInitiallyStopped.cfg,
 #     RunStopStart.cfg, RunFailover.cfg; RunClear.tla with RunClear.cfg;
@@ -271,7 +271,7 @@ for m in SetupChoicesNoneNeedsKey SetupChoicesReprompt \
          SetupHandoffReuseSkips SetupHandoffStaleRecord SetupHandoffWrongSeat \
          SetupHandoffWrongType \
          SetupRunFreshRunning \
-         HookAnySession HookReplaceUnhooks HookReplaceChangesRole \
+         HookAnySession HookReplaceUnhooks HookReplaceChangesRole HookUnhookNamesRole \
          BaseRedNoPush BaseRedQuietSwallows AnsweredQuietReopens AnsweredQuietSwallows \
          MergeNagPerCard MergeNagOnce MergeNagNeverStops MergeNagOffBus MergeNagToNexus; do
     run "witness-$m" violate . "$m.cfg" "$m.tla" 1

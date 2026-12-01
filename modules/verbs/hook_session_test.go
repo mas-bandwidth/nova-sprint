@@ -118,3 +118,27 @@ func TestBusHookRestartKeepsTheHand(t *testing.T) {
 		want(t, w.do(a.as, a.args...), 0)
 	}
 }
+
+// A row its name unhooked on purpose (or a take-over displaced) is told it is
+// not hooked in, and no role is named from the row it had: a caller that
+// runs whatever role a refusal names (Nexus's sprint tool) would otherwise
+// take the seat back, as the coordinator's did on 2026-12-01 after it handed
+// the seat to Emma (tla/Hook.tla NoRoleAfterUnhook). A bus hook started
+// again while the row is hooked still gets "hook in first" in its role.
+func TestUnhookedRowIsNotToldARole(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	want(t, w.do("carol", "unhook"), 0, "UNHOOKED carol")
+	for _, args := range [][]string{{"hold", "alice", "--reason", "r", "--dry-run"}, {"release", "p1.w1@1", "--reason", "r", "--dry-run"}} {
+		r := w.do("carol", args...)
+		want(t, r, 1, "SPRINT REFUSED "+args[0]+": not hooked in: carol unhooked; to act again, hook in with the role you mean: nova-sprint hook --as carol --role worker or --role coordinator")
+		if strings.Contains(r.Output, "hook in first") {
+			t.Fatalf("an unhooked row was told to hook in first:\n%s", r.Output)
+		}
+	}
+	if s := w.snap(t); s.Rows["carol"].Session != "" || coordinatorOf(s) != "" {
+		t.Fatalf("a refused verb hooked carol: %+v", s.Rows["carol"])
+	}
+	// a never-hooked name keeps today's refusal, the role its verb needs
+	want(t, w.do("erin", "release", "p1.w1@1", "--reason", "r", "--dry-run"), 1, "erin is not on the bus")
+}

@@ -37,8 +37,10 @@
 (*                                                                         *)
 (* Reversed witnesses beside it (run by ci-tlc.sh): HookAnySession, the    *)
 (* gate before 2026-11-11 (any recorded hook passes: the incident),        *)
-(* HookReplaceUnhooks (the replacement returns the hand) and               *)
-(* HookReplaceChangesRole (the replacement takes the role asked). Trace    *)
+(* HookReplaceUnhooks (the replacement returns the hand),                 *)
+(* HookReplaceChangesRole (the replacement takes the role asked) and      *)
+(* HookUnhookNamesRole (an unhooked row is told a role: 2026-12-01).       *)
+(* Trace                                                                   *)
 (* validation: HookTrace.tla on the walk in modules/verbs/hook_trace_test.go. *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
@@ -58,11 +60,21 @@ VARIABLES
   hand,    \* name -> its row holds live cards
   act,     \* the last accepted acting verb: who, and the two ids then (ghost)
   repl,    \* the names whose stale hook was replaced with a hand held, until they unhook (ghost)
-  turned   \* a hook has changed a hooked row's role (ghost)
+  turned,  \* a hook has changed a hooked row's role (ghost)
+  row,     \* the names with a row in the store: hooked in once (unhook keeps it)
+  said     \* the last refused acting verb's answer: its first word and the role it names
 
-vars == <<live, starts, rec, role, hand, act, repl, turned>>
+vars == <<live, starts, rec, role, hand, act, repl, turned, row, said>>
 
 NoAct == [name |-> None, rec |-> 0, live |-> 0]
+
+\* An answer that is not a refused acting verb. A refusal's word is "hook in
+\* first" (a stale session, or a name with no row: the role the row has, or
+\* the one the verb needs), "not hooked in" (a row with no session: unhooked
+\* on purpose, no role named) or "other" (off the bus, or not the
+\* coordinator). unhooked is whether the row was unhooked (ghost).
+Words == {"none", "hook in first", "not hooked in", "other"}
+NoSaid == [name |-> None, word |-> "none", role |-> None, unhooked |-> FALSE]
 
 Init ==
   /\ live = [n \in Names |-> 0]
@@ -73,19 +85,23 @@ Init ==
   /\ act = NoAct
   /\ repl = {}
   /\ turned = FALSE
+  /\ row \in SUBSET Names
+  /\ said = NoSaid
 
 \* The bus hook is started (again): who shows a new id for the name.
 BusStart(n) ==
   /\ starts[n] < MaxStarts
   /\ starts' = [starts EXCEPT ![n] = @ + 1]
   /\ live' = [live EXCEPT ![n] = starts[n] + 1]
-  /\ UNCHANGED <<rec, role, hand, act, repl, turned>>
+  /\ UNCHANGED <<rec, role, hand, act, repl, turned, row>>
+  /\ said' = NoSaid
 
 \* The bus hook ends: the session is gone, or its service stopped.
 BusStop(n) ==
   /\ live[n] # 0
   /\ live' = [live EXCEPT ![n] = 0]
-  /\ UNCHANGED <<starts, rec, role, hand, act, repl, turned>>
+  /\ UNCHANGED <<starts, rec, role, hand, act, repl, turned, row>>
+  /\ said' = NoSaid
 
 Seat == {m \in Names : role[m] = "coordinator"}
 
@@ -106,8 +122,10 @@ Hook(n, r, ok) ==
           /\ role' = [role EXCEPT ![n] = r]
           /\ repl' = IF rec[n] # 0 /\ hand[n] THEN repl \cup {n} ELSE repl
           /\ turned' = (turned \/ (rec[n] # 0 /\ role[n] # r))
-     ELSE UNCHANGED <<rec, role, repl, turned>>
+          /\ row' = row \cup {n}
+     ELSE UNCHANGED <<rec, role, repl, turned, row>>
   /\ hand' = hand
+  /\ said' = NoSaid
   /\ UNCHANGED <<live, starts, act>>
 
 \* nova-sprint unhook --as n: on the bus, the hook cleared and the hand
@@ -121,7 +139,8 @@ Unhook(n, ok) ==
           /\ hand' = [hand EXCEPT ![n] = FALSE]
           /\ repl' = repl \ {n}
      ELSE UNCHANGED <<rec, role, hand, repl>>
-  /\ UNCHANGED <<live, starts, act, turned>>
+  /\ said' = NoSaid
+  /\ UNCHANGED <<live, starts, act, turned, row>>
 
 \* The hooked check: on the bus, the recorded id the live one, and the
 \* role the verb needs.
@@ -131,10 +150,20 @@ Hooked(n, need) ==
   /\ need = "coordinator" => role[n] = "coordinator"
 
 \* A verb that acts as n, needing role need: accepted or refused.
+\* Its refusal (hooked.go hooked): off the bus first, then a recorded id that
+\* is not the live one, then the coordinator's role.
+Refusal(n, need) ==
+  LET unhooked == n \in row /\ rec[n] = 0
+  IN CASE live[n] = 0 -> [name |-> n, word |-> "other", role |-> None, unhooked |-> unhooked]
+       [] rec[n] # live[n] /\ unhooked -> [name |-> n, word |-> "not hooked in", role |-> None, unhooked |-> TRUE]
+       [] rec[n] # live[n] -> [name |-> n, word |-> "hook in first", role |-> IF role[n] # None THEN role[n] ELSE need, unhooked |-> FALSE]
+       [] OTHER -> [name |-> n, word |-> "other", role |-> None, unhooked |-> unhooked]
+
 Verb(n, need, ok) ==
   /\ ok = Hooked(n, need)
   /\ act' = IF ok THEN [name |-> n, rec |-> rec[n], live |-> live[n]] ELSE act
-  /\ UNCHANGED <<live, starts, rec, role, hand, repl, turned>>
+  /\ said' = IF ok THEN NoSaid ELSE Refusal(n, need)
+  /\ UNCHANGED <<live, starts, rec, role, hand, repl, turned, row>>
 
 Next ==
   \E n \in Names :
@@ -154,6 +183,8 @@ TypeOK ==
   /\ act \in [name : Names \cup {None}, rec : 0..MaxStarts, live : 0..MaxStarts]
   /\ repl \subseteq Names
   /\ turned \in BOOLEAN
+  /\ row \subseteq Names
+  /\ said \in [name : Names \cup {None}, word : Words, role : Roles \cup {None}, unhooked : BOOLEAN]
 
 \* No acting verb is accepted from a name whose recorded bus session is not
 \* the live one (the incident of 2026-11-11: a new session started only the
@@ -173,6 +204,13 @@ HandKept == \A n \in repl : hand[n] /\ rec[n] # 0
 \* No hook changes a hooked row's role: the seat is emptied, and taken by a
 \* row that was a worker, only through an unhook.
 RoleKept == ~turned
+
+\* A refusal to a row unhooked on purpose names no role (the incident of
+\* 2026-12-01: Nexus's sprint tool ran the hook a refusal named, and the
+\* coordinator that had just handed the seat to Emma took it back). A caller
+\* may run a "hook in first" refusal's hook: it names only the role the row
+\* still has, or, for a name with no row, the role its verb needs.
+NoRoleAfterUnhook == said.unhooked => said.word # "hook in first" /\ said.role = None
 
 \* Reach (expected violated in HookNever*.cfg): a stale hook is replaced
 \* with a hand held, and a name acts again after its bus hook was started

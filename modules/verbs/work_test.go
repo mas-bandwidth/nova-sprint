@@ -524,7 +524,7 @@ func TestBeatRefusals(t *testing.T) {
 		{name: "slots over the total", as: "alice", args: with("--slots-used", "5"), exit: 2, want: []string{"--slots-used 5 is more than --slots-total 4"}},
 		{name: "an unknown tier", as: "alice", args: append(with("--load1", "1"), "--tiers", "flash,turbo"), exit: 2, want: []string{"--tiers takes a comma list of flash, pro, heavy, frontier"}},
 		{name: "a flag missing", as: "alice", args: []string{"beat", "--load1", "1"}, exit: 2, want: []string{"--cores takes a whole number"}},
-		{name: "not hooked", as: "dave", args: append([]string{"beat"}, good...), exit: 1, want: []string{"hook in first", "nova-sprint hook --as dave --role worker"}},
+		{name: "unhooked", as: "dave", args: append([]string{"beat"}, good...), exit: 1, want: []string{"not hooked in: dave unhooked", "nova-sprint hook --as dave --role worker or --role coordinator"}},
 	})
 }
 

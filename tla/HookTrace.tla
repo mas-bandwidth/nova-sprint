@@ -6,7 +6,9 @@
 (* hook started or stopped, a hook, an unhook, an acting verb), says       *)
 (* whether the code accepted it (ok), and carries the state after: live    *)
 (* (the fake bus's id for each name), rec and role (the store's rows) and  *)
-(* hand (whether the row holds live cards). A step whose answer or state   *)
+(* hand (whether the row holds live cards), row (the names with a row) and *)
+(* a refused verb's answer (its word and the role it names, Hook.tla      *)
+(* Refusal; NoRoleAfterUnhook). A step whose answer or state              *)
 (* the model does not give has no successor: TraceMatched is violated and  *)
 (* l is the last record matched.                                           *)
 (***************************************************************************)
@@ -21,12 +23,16 @@ MatchState(k) ==
   /\ rec = TraceLog[k].rec
   /\ role = TraceLog[k].role
   /\ hand = TraceLog[k].hand
+  /\ row = TraceLog[k].row
 
 MatchNextState(k) ==
   /\ live' = TraceLog[k].live
   /\ rec' = TraceLog[k].rec
   /\ role' = TraceLog[k].role
   /\ hand' = TraceLog[k].hand
+  /\ row' = TraceLog[k].row
+  /\ said'.word = TraceLog[k].word
+  /\ said'.role = TraceLog[k].srole
 
 TraceAction(k) ==
   LET a  == TraceLog[k].action
