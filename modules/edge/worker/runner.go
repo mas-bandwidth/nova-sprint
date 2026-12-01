@@ -733,6 +733,13 @@ func (r *Runner) stageStep_internal(ctx context.Context, job *Job, rec *JobRecor
 // unmarked.
 func (r *Runner) markTrialStart_internal(ctx context.Context, job Job, rec *JobRecord) error {
 	provider, _ := r.trialProvider_internal(job.Model) // checked at staging
+	// the provider's health at the start itself, not only at the take:
+	// staging (its base gates, the referee's red at the base) may take
+	// long enough for the provider to go down (TrialIsolation.tla
+	// MarkStart: ~down); down, it is no start, a fault before it
+	if r.providerDown_internal(provider) {
+		return fmt.Errorf("%w: trial not started: provider %s is down at this worker's gate", ErrBeforeStart, provider)
+	}
 	was := *rec
 	rec.TrialStarted, rec.RunStartedAt, rec.TrialProvider = true, r.Now().Unix(), provider
 	if err := r.writeRecord_internal(job.JobDir, *rec); err != nil {

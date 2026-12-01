@@ -72,7 +72,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 		paths := keep[name]
 		var st unix.Stat_t
 		if err := unix.Fstatat(dirfd, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return nil // gone: not taken
+			return unreadOut_internal(rel, err) // gone: not taken; else the copy is incomplete
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFLNK:
@@ -81,8 +81,11 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 			}
 			buf := make([]byte, 4096)
 			k, err := unix.Readlinkat(dirfd, n, buf)
-			if err != nil || k >= len(buf) {
-				return nil
+			if err != nil {
+				return unreadOut_internal(rel, err)
+			}
+			if k >= len(buf) {
+				return fmt.Errorf("%w: the trial's output link %s is longer than %d bytes", errTrialOutCap, rel, len(buf)-1)
 			}
 			return os.Symlink(string(buf[:k]), filepath.Join(dst, name, rel))
 		case unix.S_IFDIR:
@@ -91,7 +94,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 			}
 			fd, err := openBeneath_internal(dirfd, n, unix.O_RDONLY|unix.O_DIRECTORY)
 			if err != nil {
-				return nil
+				return unreadOut_internal(rel, err)
 			}
 			defer func() { _ = unix.Close(fd) }() // the worker's own descriptor
 			return walk(fd, name, rel)
@@ -99,7 +102,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 		if paths != nil && !trialPathsKeep_internal(paths, rel, false) {
 			return nil
 		}
-		return copyBeneath_internal(dirfd, n, filepath.Join(dst, name, rel), uid, &total, maxTotal)
+		return copyBeneath_internal(dirfd, n, rel, filepath.Join(dst, name, rel), uid, &total, maxTotal)
 	}
 	walk = func(dirfd int, name, rel string) error {
 		var st unix.Stat_t
@@ -125,8 +128,11 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 					return err
 				}
 			}
-			if rerr != nil || len(chunk) == 0 {
-				return nil // io.EOF, or a directory that stopped reading: what was read is kept
+			if errors.Is(rerr, io.EOF) || rerr == nil && len(chunk) == 0 {
+				return nil
+			}
+			if rerr != nil { // a directory that stopped reading: its rest would read as deleted
+				return unreadOut_internal(filepath.Join(name, rel), rerr)
 			}
 		}
 	}
@@ -137,7 +143,7 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 		}
 		fd, err := openBeneath_internal(root, name, unix.O_RDONLY|unix.O_DIRECTORY)
 		if err != nil {
-			errs = append(errs, copyBeneath_internal(root, name, filepath.Join(dst, name), uid, &total, maxTotal))
+			errs = append(errs, copyBeneath_internal(root, name, name, filepath.Join(dst, name), uid, &total, maxTotal))
 			continue
 		}
 		errs = append(errs, walk(fd, name, ""))
@@ -146,12 +152,13 @@ func copyTrialOutCapped_internal(out, dst string, uid int, names []string, keep 
 	return errors.Join(errs...)
 }
 
-// copyBeneath_internal copies name under dirfd to to: a regular file owned
-// by uid within trialOutMaxFile, checked on its descriptor; else nothing.
-func copyBeneath_internal(dirfd int, name, to string, uid int, total *int64, maxTotal int64) error {
+// copyBeneath_internal copies name under dirfd (rel in the outputs) to
+// to: a regular file owned by uid within trialOutMaxFile, checked on its
+// descriptor; else nothing.
+func copyBeneath_internal(dirfd int, name, rel, to string, uid int, total *int64, maxTotal int64) error {
 	fd, err := openBeneath_internal(dirfd, name, unix.O_RDONLY)
 	if err != nil {
-		return nil // a link, a vanished name: not taken
+		return unreadOut_internal(rel, err) // a link, a vanished name: not taken
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }() // read only
@@ -174,4 +181,20 @@ func copyBeneath_internal(dirfd int, name, to string, uid int, total *int64, max
 		err = fmt.Errorf("%w: the trial's output %s grew past %d bytes", errTrialOutCap, name, trialOutMaxFile)
 	}
 	return errors.Join(err, out.Close())
+}
+
+// unreadOut_internal is an output entry rel that could not be read: nil
+// for one that is gone (ENOENT) or a link (ELOOP: a link is never
+// followed, and is recorded as one where PATHS keep it), not taken; else
+// the copy is incomplete, so no file is ever taken as deleted for a read
+// that failed (seventh review, finding 4). One the attempt made
+// unreadable (EACCES) is its own, over a cap; any other is the worker's.
+func unreadOut_internal(rel string, err error) error {
+	switch {
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP):
+		return nil
+	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
+		return fmt.Errorf("%w: the trial's output %s could not be read: %w", errTrialOutCap, rel, err)
+	}
+	return fmt.Errorf("the trial's output %s could not be read: %w", rel, err)
 }

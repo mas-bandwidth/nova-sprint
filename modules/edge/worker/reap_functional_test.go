@@ -105,3 +105,55 @@ func TestFunctionalReaperBound(t *testing.T) {
 	}
 	gone_internal(t, pidFile)
 }
+
+// TestFunctionalReaperGate (functional tier, Linux: a built nova-sprint
+// and a real FIFO): the reaper's command waits at its gate for the
+// worker's word (fifoGate_internal), runs on a go and never on a refusal
+// (reapGateExit, said on stderr); and a wall that ends without reaching
+// the gate (nova-reserve's no-slot) leaves the worker's Await false, not
+// blocked.
+func TestFunctionalReaperGate(t *testing.T) {
+	t.Parallel()
+	bin := reaperBinary_internal(t)
+	g := fifoGate_internal{}
+	for _, start := range []bool{true, false} {
+		dir := t.TempDir()
+		gate, ran := filepath.Join(dir, "slot1.gate"), filepath.Join(dir, "ran")
+		if err := g.Make(gate); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, ReapArg, "--bound", "1m", "--gate", gate, "--", "touch", ran)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		open, held := g.Await(gate, done)
+		if !held {
+			t.Fatal("the reaper never reached its gate")
+		}
+		if err := open(start); err != nil {
+			t.Fatal(err)
+		}
+		werr := cmd.Wait()
+		close(done)
+		_, serr := os.Stat(ran)
+		if start && (werr != nil || serr != nil) {
+			t.Fatalf("let go at the gate: %v, ran %v: want its command run", werr, serr)
+		}
+		if !start && (cmd.ProcessState.ExitCode() != reapGateExit || serr == nil || !strings.Contains(stderr.String(), reapGateMarker)) {
+			t.Fatalf("refused at the gate: exit %d, ran %v, stderr %q: want %d, never run", cmd.ProcessState.ExitCode(), serr == nil, stderr.String(), reapGateExit)
+		}
+	}
+	// the wall over before the gate: Await returns, unheld
+	gate := filepath.Join(t.TempDir(), "slot1.gate")
+	if err := g.Make(gate); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	close(done)
+	if _, held := g.Await(gate, done); held {
+		t.Fatal("a gate no reaper reached was held")
+	}
+}

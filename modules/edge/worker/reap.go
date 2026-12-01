@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,33 @@ const (
 	reapBoundGrace = 30 * time.Second
 )
 
+// The reaper's gate (--gate F, a trial's): inside its nova-reserve slot,
+// before its command starts and before its bound runs, the reaper opens
+// the FIFO F for reading, which the worker holds open for writing
+// (SlotGate), and reads one byte: 'g' starts the command (the worker has
+// marked the start), anything else or none ends the reaper, its command
+// never run, saying so on stderr with reapGateExit. So a trial's start is
+// marked only once its slot is held: a no-slot after the mark is no more
+// (TrialIsolation.tla MarkStart: the slot is a check before it).
+const (
+	reapGateMarker = "nova-sprint reaper: not started at the gate"
+	reapGateExit   = 125
+)
+
+// passGate_internal is the reaper's side of the gate at path: true only
+// on the worker's 'g'.
+func passGate_internal(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nova-sprint %s: the gate %s: %v\n", ReapArg, path, err)
+		return false
+	}
+	defer func() { _ = f.Close() }() // read only
+	b := make([]byte, 1)
+	n, _ := io.ReadFull(f, b)
+	return n == 1 && b[0] == 'g'
+}
+
 // ReapMain runs argv (after a leading "--") as a child and returns its
 // exit (128 + the signal for one a signal ended). On Linux the reaper is a
 // child subreaper (prctl PR_SET_CHILD_SUBREAPER): every descendant that
@@ -54,6 +82,10 @@ func ReapMain(ctx context.Context, args []string) int {
 	if len(args) >= 3 && args[0] == "--reset" {
 		reset, args = []string{"sudo", "-n", args[1], args[2]}, args[3:]
 	}
+	gate := "" // a trial's: its command waits there, its slot held, until its start is marked
+	if len(args) >= 2 && args[0] == "--gate" {
+		gate, args = args[1], args[2:]
+	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -64,6 +96,10 @@ func ReapMain(ctx context.Context, args []string) int {
 	if err := becomeSubreaper_internal(); err != nil {
 		fmt.Fprintln(os.Stderr, "nova-sprint "+ReapArg+": "+err.Error())
 		return 125
+	}
+	if gate != "" && !passGate_internal(gate) {
+		fmt.Fprintln(os.Stderr, reapGateMarker)
+		return reapGateExit
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	end := func() {

@@ -74,6 +74,9 @@ type TrialUsers struct {
 	// CopyOut reads a wall's outputs (nil: copyTrialOutTree_internal, by
 	// openat2, Linux's); a unit test's own off Linux.
 	CopyOut func(out, dst string, uid int, names []string, keep map[string][]string) error
+	// Gate holds the wall at its reaper, its slot held, until its start is
+	// marked (nil: a FIFO, fifoGate_internal; a unit test's own)
+	Gate SlotGate
 }
 
 // trialDiskCap is what one trial attempt may hold on disk, its slot's
@@ -231,11 +234,25 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	}
 	wait := cmp.Or(cfg.ReserveWait, 5*time.Second)
 	argv = append(argv, "--wait", wait.String(), "--why", cmp.Or(j.Consumer, "trial"), "--")
+	// the start is marked at the reaper's gate, once nova-reserve holds the
+	// slot and before the command starts (SlotGate); with no reaper (off
+	// Linux, where no bench has trial users) just before the run
+	gate, gatePath := cmp.Or[SlotGate](tu.Gate, fifoGate_internal{}), filepath.Join(tu.LockDir, "slot"+strconv.Itoa(k)+".gate") // the login's, its slot's while its lock is held
+	gated := j.OnLaunch != nil && len(w.Reaper) >= 2
 	if len(w.Reaper) >= 2 {
-		argv = append(argv, w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--reset", filepath.Join(tu.Bin, "nova-trial-reset"), user, "--")
+		argv = append(argv, w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--reset", filepath.Join(tu.Bin, "nova-trial-reset"), user)
+		if gated {
+			argv = append(argv, "--gate", gatePath)
+		}
+		argv = append(argv, "--")
 	}
 	argv = append(argv, wall...)
-	if j.OnLaunch != nil {
+	if gated {
+		if err := gate.Make(gatePath); err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+		defer func() { _ = os.Remove(gatePath) }()
+	} else if j.OnLaunch != nil {
 		// the start, at the last instant: every check above passed
 		if err := j.OnLaunch(); err != nil {
 			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
@@ -254,7 +271,30 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 	if j.TrialOutDir != "" {
 		watched.Go(func() { w.diskWatch_internal(ctx, ex, user, slot, out, stopWatch, overDisk, endWall) })
 	}
+	// the gate: the start marked once the reaper is at it, its slot held;
+	// either mark failing ends the reaper there, its command never run
+	wallDone := make(chan struct{})
+	var launched bool
+	var launchErr error
+	var gating sync.WaitGroup
+	if gated {
+		gating.Go(func() {
+			open, held := gate.Await(gatePath, wallDone)
+			if !held {
+				return
+			}
+			launchErr = j.OnLaunch()
+			if oerr := open(launchErr == nil); oerr != nil && launchErr == nil {
+				// marked, but the reaper gone before its go: a started
+				// attempt whose wall did not run, the attempt's fail
+				reportTo(nil, "letting "+user+"'s wall go at its gate", oerr)
+			}
+			launched = launchErr == nil
+		})
+	}
 	res, err := ex.Run(wallCtx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
+	close(wallDone)
+	gating.Wait()
 	// whatever of the trial user outlived its wall (a backgrounded process:
 	// nova-sandbox's death signal reaches its child alone) is killed before
 	// any output is read, so nothing swaps a path as it is read
@@ -299,8 +339,20 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		reportTo(nil, "killing what "+user+" left before its outputs are read (none read)", killErr)
 	}
 	switch {
+	case gated && !launched && launchErr != nil:
+		return result, fmt.Errorf("%w: %w", ErrBeforeStart, launchErr)
+	case gated && !launched && noSlot_internal(res):
+		return result, fmt.Errorf("%w: %w: waited %s", ErrBeforeStart, ErrNoSlot, wait)
+	case gated && !launched:
+		// the wall ended before its reaper reached the gate: nova-reserve's
+		// own error, a stop; nothing of the attempt ran
+		return result, fmt.Errorf("%w: the wall ended before its slot's gate (exit %d: %s): %v", ErrBeforeStart, res.ExitCode, strings.TrimSpace(res.Stderr), err)
 	case noSlot_internal(res):
 		return result, fmt.Errorf("%w: waited %s", ErrNoSlot, wait)
+	case diskErr != nil:
+		// killed past its disk cap (its wall ended with it, so the run reads
+		// as stopped): the attempt's own end, its outputs noted untaken
+		return result, nil
 	case err == nil && res.ExitCode == reapBoundExit && strings.Contains(res.Stderr, reapBoundMarker):
 		return result, &WallTimeoutError{Err: fmt.Errorf("killed at its bound of %s: %s", timeout, reapBoundMarker)}
 	case err != nil:

@@ -787,6 +787,45 @@ func TestTrialWallReadsNoCloneOrMirror(t *testing.T) {
 	}
 }
 
+// fakeGates_internal are the unit tests' slot gates, by path: a wall
+// command naming --gate <path> arrives there (arriveAtGate_internal) and
+// runs only once the worker lets it go, as the reaper does.
+var fakeGates_internal sync.Map // path -> chan chan bool
+
+// fakeGate_internal is SlotGate over fakeGates_internal.
+type fakeGate_internal struct{}
+
+func (fakeGate_internal) Make(path string) error {
+	fakeGates_internal.Store(path, make(chan chan bool, 1))
+	return nil
+}
+
+func (fakeGate_internal) Await(path string, done <-chan struct{}) (func(bool) error, bool) {
+	v, ok := fakeGates_internal.Load(path)
+	if !ok {
+		return nil, false
+	}
+	select {
+	case reply := <-v.(chan chan bool):
+		return func(start bool) error { reply <- start; return nil }, true
+	case <-done:
+		return nil, false
+	}
+}
+
+// arriveAtGate_internal is a reaper at the gate at path: true when the
+// worker lets its command start (true too for a path no gate was made at:
+// a test's own wall).
+func arriveAtGate_internal(path string) bool {
+	v, ok := fakeGates_internal.Load(path)
+	if !ok {
+		return true
+	}
+	reply := make(chan bool, 1)
+	v.(chan chan bool) <- reply
+	return <-reply
+}
+
 // trialExec_internal records every command and runs none.
 type trialExec_internal struct {
 	mu         sync.Mutex
@@ -798,9 +837,22 @@ type trialExec_internal struct {
 	noShmLine  bool        // it reports no shm= line
 	privateShm bool        // it reports shm=private, which no nova-sandbox does
 	probes     int
+	noSlot     bool // nova-reserve finds no slot: its wall never reaches the reaper
 }
 
 func (e *trialExec_internal) Run(_ context.Context, c edge.Cmd) (edge.Result, error) {
+	if e.noSlot && slices.Contains(c.Argv, "-u") && slices.Contains(c.Argv, "run") {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.cmds = append(e.cmds, c)
+		return edge.Result{ExitCode: 1, Stderr: "nova-reserve: no slot within 5s\n"}, nil
+	}
+	if i := slices.Index(c.Argv, "--gate"); i >= 0 && i+1 < len(c.Argv) && !arriveAtGate_internal(c.Argv[i+1]) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.cmds = append(e.cmds, c)
+		return edge.Result{ExitCode: reapGateExit, Stderr: reapGateMarker + "\n"}, nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(c.Argv) > 0 && c.Argv[0] == "sudo" && !slices.Contains(c.Argv, "-u") || len(c.Argv) > 0 && c.Argv[0] == "sudo" && slices.Contains(c.Argv, "-l") { // the trial users' probe (sudo -l) and resets
@@ -1669,7 +1721,7 @@ func fakeTrialUsers_internal(t *testing.T) *TrialUsers {
 	root := t.TempDir()
 	tu := &TrialUsers{Root: filepath.Join(root, "var"), Bin: filepath.Join(root, "bin"), LockDir: filepath.Join(root, "locks"), Home: filepath.Join(root, "home"), Slots: 2,
 		LookupUser: func(string) (int, error) { return os.Getuid(), nil }, LookupGroup: func(string) (int, error) { return os.Getgid(), nil },
-		FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }}
+		FreeBytes: func(string) (uint64, error) { return 1 << 40, nil }, Gate: fakeGate_internal{}}
 	for _, d := range []string{tu.Bin, filepath.Join(tu.Root, "in"), filepath.Join(tu.Root, "out")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -1745,6 +1797,12 @@ func TestTrialFinalScoresEveryStartedAttempt(t *testing.T) {
 	reprobe()
 	if why := r.trialTakeGate_internal(TakeInfo{Kind: "work", Isolation: IsolationTrial, Model: "deepseek/deepseek-v4"}); !strings.Contains(why, "provider deepseek is down") {
 		t.Fatalf("the gate during the outage: %q, want a take given back", why)
+	}
+	// and at the start itself (MarkStart: ~down), for a take whose staging
+	// outlasted the provider's health: no start, a fault before it
+	jrec := JobRecord{Kind: "work", Isolation: IsolationTrial}
+	if err := r.markTrialStart_internal(context.Background(), Job{JobDir: t.TempDir(), Model: "deepseek/deepseek-v4", Consumer: "p1.w2"}, &jrec); !errors.Is(err, ErrBeforeStart) || jrec.TrialStarted || !strings.Contains(err.Error(), "provider deepseek is down") {
+		t.Fatalf("the start marked during the outage: %v, started %v: want no start, a fault before it", err, jrec.TrialStarted)
 	}
 	for _, res := range []Outcome{{Result: "fail", Reason: "tests red"}, {Result: "ok", Head: testCommitSHA}} {
 		rec.Outcome = res
@@ -2220,6 +2278,12 @@ func TestTrialRunProxyBuildsTheRequest(t *testing.T) {
 		"a non-function tool":   {"deepseek", chat, `{"messages":[],"tools":[{"type":"code_interpreter"}]}`},
 		"no JSON":               {"deepseek", chat, `model=x`},
 		"two values":            {"deepseek", chat, `{"messages":[]} {"model":"x"}`},
+		// content the provider would fetch for the attempt (seventh review, 3)
+		"an image by URL":    {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x.example/a.png"}}]}]}`},
+		"a document by file": {"deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"f1"}}]}]}`},
+		"a system by URL":    {"deepseek", "/v1/messages", `{"messages":[],"system":[{"type":"document","source":{"type":"url","url":"https://x.example/d.pdf"}}]}`},
+		"an image_url":       {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x.example/a.png"}}]}]}`},
+		"a file block":       {"deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file-1"}}]}]}`},
 	} {
 		if got := do(c.route, c.path, c.body); got != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", name, got)
@@ -2242,6 +2306,18 @@ func TestTrialRunProxyBuildsTheRequest(t *testing.T) {
 	if r.Header.Get("Anthropic-Beta") != "" || r.Header.Get("X-Extra") != "" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer sk-1" {
 		t.Fatalf("the upstream headers %v: want the proxy's alone", r.Header)
 	}
+	// reversed: inline content (a data: image_url, a base64 image) passes
+	// (a run of its own, so the token count below is the first run's)
+	mainRun := run
+	run = &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 100, MaxTokens: 1000}
+	run.Bind("p1.w1", "p1.w1.secret")
+	if got := do("deepseek", chat, `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}`); got != http.StatusOK {
+		t.Fatalf("an inline image_url: %d", got)
+	}
+	if got := do("deepseek", "/v1/messages", `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}`); got != http.StatusOK {
+		t.Fatalf("an inline base64 image: %d", got)
+	}
+	run, bodies, sent = mainRun, bodies[:1], sent[:1]
 	// the messages endpoint: the card's model, its version header, a custom tool
 	if got := do("deepseek", "/v1/messages", `{"model":"x","messages":[],"max_tokens":10,"tools":[{"name":"t","input_schema":{}}],"metadata":{"user_id":"u"}}`); got != http.StatusOK {
 		t.Fatalf("a messages request: %d", got)
@@ -2517,6 +2593,46 @@ func TestTrialNoStartWhenTheWallsChecksFail(t *testing.T) {
 	_, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
 	if !errors.Is(err, ErrBeforeStart) || called {
 		t.Fatalf("the pre-wall reset failing: %v, start marked %v: want a fault before the start, unmarked", err, called)
+	}
+}
+
+// Seventh review, finding 1: a trial's start is marked at the reaper's
+// gate, inside its nova-reserve slot. A bench with no slot free leaves no
+// start (a fault before it, dealt again), and a mark that fails ends the
+// reaper at the gate, its command never run. Reversed: with no reaper to
+// hold the gate the start is marked before nova-reserve, and the same
+// no-slot follows a start (the model's CursorEarly).
+func TestTrialStartMarkedOnlyOnceTheSlotIsHeld(t *testing.T) {
+	t.Parallel()
+	run := func(reaper bool, noSlot bool, mark error) (marked bool, fx *trialExec_internal, err error) {
+		fx = &trialExec_internal{noSlot: noSlot}
+		w := linuxHost_internal(t, &OSReserveWall{Exec: fx, Env: noPathEnv_internal, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+		if reaper {
+			w.Reaper = []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}
+		}
+		w.TrialUsers.CopyOut = func(string, string, int, []string, map[string][]string) error { return nil }
+		jobDir := t.TempDir()
+		repo := filepath.Join(jobDir, "repo")
+		if err := os.MkdirAll(repo, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		j := Job{Consumer: "p1.w1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
+			TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: filepath.Join(t.TempDir(), "out"), TrialInputs: map[string]string{"repo": repo},
+			OnLaunch: func() error { marked = true; return mark }}
+		_, err = w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
+		return marked, fx, err
+	}
+	if marked, _, err := run(true, true, nil); marked || !errors.Is(err, ErrBeforeStart) || !errors.Is(err, ErrNoSlot) {
+		t.Fatalf("no slot, gated: %v, marked %v: want no start, a no-slot before it", err, marked)
+	}
+	if marked, fx, err := run(true, false, errors.New("the store refused the start")); !marked || !errors.Is(err, ErrBeforeStart) || slices.Contains(fx.sudo, "the wall") {
+		t.Fatalf("a mark refused at the gate: %v, marked %v, sudo %q: want a fault before the start and the wall never run", err, marked, fx.sudo)
+	}
+	if marked, fx, err := run(true, false, nil); !marked || err != nil || !slices.Contains(fx.sudo, "the wall") || !slices.Contains(fx.cmds[0].Argv, "--gate") {
+		t.Fatalf("a slot held: %v, marked %v: want the start marked at the gate and the wall run", err, marked)
+	}
+	if marked, _, err := run(false, true, nil); !marked || !errors.Is(err, ErrNoSlot) {
+		t.Fatalf("reversed, no gate: %v, marked %v: want the start marked before nova-reserve's no-slot", err, marked)
 	}
 }
 

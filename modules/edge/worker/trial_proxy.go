@@ -111,6 +111,13 @@ func trialBody_internal(path string, body []byte, model string) ([]byte, error) 
 			return nil, err
 		}
 	}
+	for _, k := range []string{"messages", "system"} {
+		if v, ok := out[k]; ok {
+			if err := trialContent_internal(v); err != nil {
+				return nil, fmt.Errorf("a trial request's %s: %w", k, err)
+			}
+		}
+	}
 	m, err := json.Marshal(model)
 	if err != nil {
 		return nil, err
@@ -123,6 +130,56 @@ func trialBody_internal(path string, body []byte, model string) ([]byte, error) 
 		}
 	}
 	return json.Marshal(out)
+}
+
+// trialContent_internal refuses a trial request's messages or system if
+// any content block in them names something the provider would fetch for
+// the attempt (seventh review, finding 3): a source of a type other than
+// inline data or text (an Anthropic image or document by "url", a "file"),
+// an OpenAI image_url other than a data: URL, or a file_id of any kind.
+// Its own content travels only inline, so the provider reaches nothing
+// on the attempt's behalf.
+func trialContent_internal(raw json.RawMessage) error {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	var walk func(any) error
+	walk = func(v any) error {
+		switch x := v.(type) {
+		case []any:
+			for _, e := range x {
+				if err := walk(e); err != nil {
+					return err
+				}
+			}
+		case map[string]any:
+			if _, ok := x["file_id"]; ok {
+				return errors.New("a file_id is refused: a trial's content travels inline")
+			}
+			if src, ok := x["source"].(map[string]any); ok {
+				if t, _ := src["type"].(string); t != "base64" && t != "text" && t != "content" {
+					return fmt.Errorf("a content source of type %q is refused: only inline data (base64, text, content)", t)
+				}
+			}
+			if iu, ok := x["image_url"]; ok {
+				u, _ := iu.(string)
+				if m, ok := iu.(map[string]any); ok {
+					u, _ = m["url"].(string)
+				}
+				if !strings.HasPrefix(u, "data:") {
+					return errors.New("an image_url other than a data: URL is refused: the provider would fetch it")
+				}
+			}
+			for _, e := range x {
+				if err := walk(e); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(v)
 }
 
 // trialTools_internal refuses a trial request's tools unless each is the

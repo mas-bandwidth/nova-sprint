@@ -170,3 +170,34 @@ func TestCopyTrialOutTotalCap(t *testing.T) {
 		t.Fatalf("3000 bytes within a 3000 cap: %v", err)
 	}
 }
+
+// Seventh review, finding 4: an output entry that cannot be read is never
+// skipped (the collect would then take it as deleted): the copy is
+// incomplete, over a cap for one the attempt made unreadable (EACCES, a
+// file or a directory). Reversed: readable, both are copied, and a
+// vanished name (ENOENT) is simply not taken.
+func TestCopyTrialOutUnreadableIsIncomplete(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-0 file")
+	}
+	for _, unreadable := range []string{"repo/go/slot3.go", "repo/go"} {
+		out := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(out, "repo", "go"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "repo", "go", "slot3.go"), []byte("package slot\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyTrialOutTree_internal(out, filepath.Join(t.TempDir(), "got"), os.Getuid(), []string{"repo", "absent"}, nil); err != nil {
+			t.Fatalf("reversed, readable: %v", err)
+		}
+		if err := os.Chmod(filepath.Join(out, unreadable), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(out, unreadable), 0o755) })
+		if err := copyTrialOutTree_internal(out, filepath.Join(t.TempDir(), "got"), os.Getuid(), []string{"repo"}, nil); !errors.Is(err, errTrialOutCap) || !strings.Contains(err.Error(), "could not be read") {
+			t.Fatalf("%s made unreadable: %v, want the copy incomplete, over a cap", unreadable, err)
+		}
+	}
+}

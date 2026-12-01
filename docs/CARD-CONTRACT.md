@@ -170,7 +170,17 @@ marks the attempt started twice: its job record (`TrialStarted`), then
 the store's `trial-start:<epoch>:<consumer>` cursor (`nova-sprint trial
 start <card>@<gen>`, the holder's verb). Either write failing is no start
 (nothing is launched, a fault before the start); any check failing before
-it leaves no cursor. The store keys everything on that cursor: a
+it leaves no cursor. On a trial user's wall the marks are made at the
+reaper's gate, inside the nova-reserve slot: the wall's reaper, its slot
+held, waits on a FIFO for the worker's word before its command starts and
+before its bound runs, so a busy bench's no-slot is always before the
+start; a mark that fails ends the reaper at the gate, its command never
+run. The provider gate is asked again at the mark, so a provider that
+went down during staging is a fault before the start, never a started
+attempt's fail. The run's proxy refuses content the provider would fetch
+for the attempt (a source by URL or file, a non-data image_url, a
+file_id), and an output entry the copy cannot read leaves the copy
+incomplete, never a file taken as deleted. The store keys everything on that cursor: a
 withdraw, release or unhook before it gives the card back with nothing
 spent; after it, scores the attempt; an invalidation's window covers the
 attempt by the cursor's time. A give-back planned before the cursor is
