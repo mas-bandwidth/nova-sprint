@@ -842,7 +842,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 			return WallRunResult{}, err
 		}
 		route, _ := r.trialProvider_internal(job.Model) // checked at staging
-		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy, Route: route, Model: job.Model, MaxRequests: TrialRunMaxRequests, MaxTokens: TrialRunMaxTokens}
+		runProxy := &KeyProxy{Strict: true, Parent: r.Proxy, Route: route, Model: job.Model, MaxRequests: TrialRunMaxRequests, MaxInFlight: TrialRunMaxInFlight, MaxTokens: TrialRunMaxTokens}
 		addr, closeProxy, err := r.trialListen_internal(runProxy)
 		if err != nil {
 			return WallRunResult{}, fmt.Errorf("%w: the run's key proxy: %w", ErrBeforeStart, err)

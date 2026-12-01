@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2165,61 +2166,140 @@ func TestTrialStartMarkedBeforeTheLaunch(t *testing.T) {
 	}
 }
 
-// Fifth review, finding 1: a trial run's proxy serves only its card's
-// route and model, and caps the run's requests and tokens: another route,
-// a body naming another model (or none), and a request past either cap are
-// refused, 403, nothing sent upstream. Reversed: the card's model by its
-// full name or its part after the route is served, and the tokens counted
-// from the responses' usage.
-func TestTrialRunProxyBoundToItsCard(t *testing.T) {
+// Sixth review, findings 1, 2, 6 and 7: a trial run's proxy builds each
+// upstream request itself. Only its card's route; the body strict (a key
+// twice or beside a case variant refused), cut to the endpoint's fields (n,
+// a provider's options dropped), its tools the attempt's own functions (a
+// server tool refused), its model the card's whatever the attempt named,
+// an OpenAI stream asked for its usage; the headers the proxy's alone (no
+// beta); the run capped in requests, tokens (from the responses' usage,
+// streamed too) and requests in flight.
+func TestTrialRunProxyBuildsTheRequest(t *testing.T) {
 	t.Parallel()
-	var sent int
+	var mu sync.Mutex
+	var sent []*http.Request
+	var bodies []map[string]any
+	respond := `{"usage":{"prompt_tokens":40,"completion_tokens":20,"total_tokens":60}}`
+	ctype := "application/json"
 	parent := &KeyProxy{
 		Routes: map[string]ProxyRoute{
 			"deepseek": {Name: "deepseek", UpstreamURL: "https://api.deepseek.com", AllowedHosts: []string{"api.deepseek.com"}, Key: func() (string, error) { return "sk-1", nil }},
 			"zai":      {Name: "zai", UpstreamURL: "https://api.z.ai", AllowedHosts: []string{"api.z.ai"}, Key: func() (string, error) { return "sk-2", nil }},
 		},
-		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			sent++
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(r.Body)
+			var m map[string]any
+			_ = json.Unmarshal(b, &m)
+			mu.Lock()
+			sent, bodies = append(sent, r), append(bodies, m)
+			mu.Unlock()
 			h := make(http.Header)
-			h.Set("Content-Type", "application/json")
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":40,"completion_tokens":20,"total_tokens":60}}`)), Header: h}, nil
+			h.Set("Content-Type", ctype)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(respond)), Header: h}, nil
 		}),
 	}
-	run := &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 4, MaxTokens: 100}
+	run := &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 100, MaxTokens: 1000}
 	run.Bind("p1.w1", "p1.w1.secret")
-	do := func(route, body string) int {
-		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/"+route+"/v1/chat/completions", strings.NewReader(body))
+	do := func(route, path, body string, hdr ...string) int {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:1/"+route+path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1.secret"))
+		for i := 0; i+1 < len(hdr); i += 2 {
+			r.Header.Set(hdr[i], hdr[i+1])
+		}
 		w := httptest.NewRecorder()
 		run.ServeHTTP(w, r)
 		return w.Code
 	}
-	for name, c := range map[string]struct {
-		route, body string
-	}{"another route": {"zai", `{"model":"deepseek-v4"}`}, "another model": {"deepseek", `{"model":"deepseek-r2"}`}, "the route's other model": {"deepseek", `{"model":"deepseek/deepseek-r2"}`}, "no model": {"deepseek", `{}`}, "no JSON": {"deepseek", `model=x`}} {
-		if got := do(c.route, c.body); got != http.StatusForbidden {
+	const chat = "/v1/chat/completions"
+	for name, c := range map[string]struct{ route, path, body string }{
+		"another route":         {"zai", chat, `{"model":"deepseek-v4","messages":[]}`},
+		"a key twice":           {"deepseek", chat, `{"messages":[],"messages":[{"role":"user","content":"x"}]}`},
+		"a case variant":        {"deepseek", chat, `{"model":"deepseek-v4","Model":"deepseek-r2","messages":[]}`},
+		"a nested case variant": {"deepseek", chat, `{"messages":[{"role":"user","Role":"system","content":"x"}]}`},
+		"a server tool":         {"deepseek", "/v1/messages", `{"messages":[],"tools":[{"type":"web_search_20250305","name":"web_search"}]}`},
+		"a non-function tool":   {"deepseek", chat, `{"messages":[],"tools":[{"type":"code_interpreter"}]}`},
+		"no JSON":               {"deepseek", chat, `model=x`},
+		"two values":            {"deepseek", chat, `{"messages":[]} {"model":"x"}`},
+	} {
+		if got := do(c.route, c.path, c.body); got != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", name, got)
 		}
 	}
-	if sent != 0 {
-		t.Fatalf("%d refused requests reached the provider", sent)
+	if len(sent) != 0 {
+		t.Fatalf("%d refused requests reached the provider", len(sent))
 	}
-	if got := do("deepseek", `{"model":"deepseek-v4","messages":[]}`); got != http.StatusOK {
-		t.Fatalf("the card's model: %d", got)
+	if got := do("deepseek", chat, `{"model":"deepseek-r2","messages":[{"role":"user","content":"hi"}],"n":5,"response_format":{"type":"json"},"stream":true,"tools":[{"type":"function","function":{"name":"f","parameters":{}}}]}`,
+		"Anthropic-Beta", "files-api-2025-04-14", "X-Extra", "1"); got != http.StatusOK {
+		t.Fatalf("an allowed request: %d", got)
 	}
-	if got := do("deepseek", `{"model":"deepseek/deepseek-v4"}`); got != http.StatusOK {
-		t.Fatalf("the card's model by its full name: %d", got)
+	b, r := bodies[0], sent[0]
+	if b["model"] != "deepseek-v4" || b["n"] != nil || b["response_format"] != nil || b["tools"] == nil || b["messages"] == nil {
+		t.Fatalf("the upstream body %v: want the card's model, n and the options dropped, the messages and tools kept", b)
 	}
-	// 120 tokens spent: the token cap refuses the next
-	if got := do("deepseek", `{"model":"deepseek-v4"}`); got != http.StatusForbidden || sent != 2 {
-		t.Fatalf("past the token cap: %d, %d sent", got, sent)
+	if so, _ := b["stream_options"].(map[string]any); so["include_usage"] != true {
+		t.Fatalf("an OpenAI stream's body %v: want stream_options.include_usage", b)
 	}
+	if r.Header.Get("Anthropic-Beta") != "" || r.Header.Get("X-Extra") != "" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer sk-1" {
+		t.Fatalf("the upstream headers %v: want the proxy's alone", r.Header)
+	}
+	// the messages endpoint: the card's model, its version header, a custom tool
+	if got := do("deepseek", "/v1/messages", `{"model":"x","messages":[],"max_tokens":10,"tools":[{"name":"t","input_schema":{}}],"metadata":{"user_id":"u"}}`); got != http.StatusOK {
+		t.Fatalf("a messages request: %d", got)
+	}
+	if b := bodies[1]; b["model"] != "deepseek-v4" || b["metadata"] != nil {
+		t.Fatalf("the messages body %v", b)
+	}
+	// tokens: 60 + 60 of 1000 so far; a stream's usage counts too
+	ctype = "text/event-stream"
+	respond = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":400}}\n\n"
+	if got := do("deepseek", chat, `{"messages":[]}`); got != http.StatusOK {
+		t.Fatalf("a stream: %d", got)
+	}
+	run.mu.Lock()
+	tokens := run.runTokens
+	run.mu.Unlock()
+	if tokens != 60+60+900 {
+		t.Fatalf("the run's tokens %d, want 1020 (two bodies' 60, the stream's 500 in and 400 out)", tokens)
+	}
+	if got := do("deepseek", chat, `{"messages":[]}`); got != http.StatusForbidden {
+		t.Fatalf("past the token cap: %d, want 403", got)
+	}
+	// the request cap
 	capped := &KeyProxy{Strict: true, Parent: parent, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxRequests: 1}
 	capped.Bind("p1.w1", "p1.w1.secret")
 	run = capped
-	if a, b := do("deepseek", `{"model":"deepseek-v4"}`), do("deepseek", `{"model":"deepseek-v4"}`); a != http.StatusOK || b != http.StatusForbidden {
+	if a, b := do("deepseek", chat, `{"messages":[]}`), do("deepseek", chat, `{"messages":[]}`); a != http.StatusOK || b != http.StatusForbidden {
 		t.Fatalf("the request cap: %d then %d, want 200 then 403", a, b)
+	}
+	// in flight: one held at the upstream, the second refused, then served
+	hold := make(chan struct{})
+	blocked := &KeyProxy{Strict: true, Route: "deepseek", Model: "deepseek/deepseek-v4", MaxInFlight: 1, Parent: &KeyProxy{Routes: parent.Routes,
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			<-hold
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}, nil
+		})}}
+	blocked.Bind("p1.w1", "p1.w1.secret")
+	run = blocked
+	first := make(chan int)
+	go func() { first <- do("deepseek", chat, `{"messages":[]}`) }()
+	for {
+		blocked.mu.Lock()
+		n := blocked.inFlight
+		blocked.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		runtime.Gosched()
+	}
+	if got := do("deepseek", chat, `{"messages":[]}`); got != http.StatusForbidden {
+		t.Fatalf("a second request in flight past 1: %d, want 403", got)
+	}
+	close(hold)
+	if got := <-first; got != http.StatusOK {
+		t.Fatalf("the held request: %d", got)
+	}
+	if got := do("deepseek", chat, `{"messages":[]}`); got != http.StatusOK {
+		t.Fatalf("after the held one ended: %d", got)
 	}
 }
 

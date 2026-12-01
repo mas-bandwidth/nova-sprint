@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
@@ -16,7 +15,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 )
@@ -70,11 +68,11 @@ type (
 		// MaxRequests requests and MaxTokens tokens (the usage its
 		// responses report) in the run, then every request is refused
 		// (0: no cap). runRequests and runTokens are the run's so far.
-		Route, Model string
-		MaxRequests  int
-		MaxTokens    int64
-		runRequests  int
-		runTokens    int64
+		Route, Model             string
+		MaxRequests, MaxInFlight int
+		MaxTokens                int64
+		runRequests, inFlight    int
+		runTokens                int64
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -200,8 +198,8 @@ func (p *KeyProxy) jobOf_internal(r *http.Request) (string, bool) {
 }
 
 // maxTrialBody_internal is the most of a trial request's body the run's
-// proxy reads to check its model.
-const maxTrialBody_internal = 32 << 20
+// proxy reads (as it reads it): past it the request is refused.
+const maxTrialBody_internal = 4 << 20
 
 // runRefusal_internal is why a trial run's proxy refuses r to route ("" to
 // serve it): another route than the card's, a body naming another model
@@ -212,65 +210,32 @@ func (p *KeyProxy) runRefusal_internal(r *http.Request, route string) string {
 		return fmt.Sprintf("a trial run reaches only its card's route %s, not %s", p.Route, route)
 	}
 	if p.Model != "" {
+		// the upstream body is the proxy's, built from the card and the
+		// allowed fields of the attempt's (trial_proxy.go)
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxTrialBody_internal+1))
 		if err != nil || len(body) > maxTrialBody_internal {
-			return "a trial request's body could not be read within its cap"
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		var head struct {
-			Model string `json:"model"`
+			return fmt.Sprintf("a trial request's body could not be read within its %d bytes", maxTrialBody_internal)
 		}
 		_, short, _ := strings.Cut(p.Model, "/")
-		if json.Unmarshal(body, &head) != nil || (head.Model != p.Model && head.Model != short) {
-			return fmt.Sprintf("a trial run's requests name only its card's model %s, not %q", p.Model, head.Model)
+		built, err := trialBody_internal(r.URL.Path, body, cmp.Or(short, p.Model))
+		if err != nil {
+			return err.Error()
 		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(built)), int64(len(built))
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
+	case p.MaxInFlight > 0 && p.inFlight >= p.MaxInFlight:
+		return fmt.Sprintf("the trial run has %d requests in flight, its most", p.MaxInFlight)
 	case p.MaxRequests > 0 && p.runRequests >= p.MaxRequests:
 		return fmt.Sprintf("the trial run's %d requests are spent", p.MaxRequests)
 	case p.MaxTokens > 0 && p.runTokens >= p.MaxTokens:
 		return fmt.Sprintf("the trial run's %d tokens are spent", p.MaxTokens)
 	}
 	p.runRequests++
+	p.inFlight++
 	return ""
-}
-
-// usageTokens_internal finds a response's reported usage: the most each
-// count reached (a stream repeats them, cumulative).
-var usageTokens_internal = regexp.MustCompile(`"(input_tokens|output_tokens|prompt_tokens|completion_tokens|total_tokens|cache_creation_input_tokens|cache_read_input_tokens)"\s*:\s*([0-9]+)`)
-
-// usage_internal is one response's token count as its bytes pass: Add each
-// chunk, Total at the end (its total_tokens, else the sum of the others).
-type usage_internal struct {
-	tail []byte
-	max  map[string]int64
-}
-
-func (u *usage_internal) Add(b []byte) {
-	u.tail = append(u.tail[max(0, len(u.tail)-128):], b...)
-	if u.max == nil {
-		u.max = map[string]int64{}
-	}
-	for _, m := range usageTokens_internal.FindAllSubmatch(u.tail, -1) {
-		if n, err := strconv.ParseInt(string(m[2]), 10, 64); err == nil && n > u.max[string(m[1])] {
-			u.max[string(m[1])] = n
-		}
-	}
-}
-
-func (u *usage_internal) Total() int64 {
-	if t := u.max["total_tokens"]; t > 0 {
-		return t
-	}
-	var n int64
-	for k, v := range u.max {
-		if k != "total_tokens" {
-			n += v
-		}
-	}
-	return n
 }
 
 // trialEndpoints_internal are the provider endpoints a trial's harness
@@ -302,6 +267,7 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "proxy refused: "+why, http.StatusForbidden)
 			return
 		}
+		defer func() { p.mu.Lock(); p.inFlight--; p.mu.Unlock() }()
 	}
 	u, targetHost, err := resolveTargetURL_internal(route, r)
 	if err != nil {
@@ -577,9 +543,18 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	// Accept-Encoding stays the transport's own: it asks for what it decodes
 	// itself, so the harness is sent plain bytes; the harness's forwarded, a
 	// cut body is a decompression error inside the harness.
-	for k, vals := range r.Header {
-		if !slices.Contains([]string{"AUTHORIZATION", "X-API-KEY", "X-NOVA-ROUTE", "X-TARGET-HOST", "HOST", "ACCEPT-ENCODING"}, strings.ToUpper(k)) {
-			outReq.Header[k] = slices.Clone(vals)
+	if p.Strict {
+		// a trial's request carries the proxy's own headers alone: never the
+		// attempt's (a beta, a provider's option)
+		outReq.Header.Set("Content-Type", "application/json")
+		if api == "anthropic" {
+			outReq.Header.Set("Anthropic-Version", "2023-06-01")
+		}
+	} else {
+		for k, vals := range r.Header {
+			if !slices.Contains([]string{"AUTHORIZATION", "X-API-KEY", "X-NOVA-ROUTE", "X-TARGET-HOST", "HOST", "ACCEPT-ENCODING"}, strings.ToUpper(k)) {
+				outReq.Header[k] = slices.Clone(vals)
+			}
 		}
 	}
 	switch {
@@ -618,7 +593,7 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	sse := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	var tail []byte // the stream's last bytes, so an error event split across reads is seen
 	sseErr := false
-	var use usage_internal
+	use := trialUsage_internal{sse: sse}
 	if p.MaxTokens > 0 {
 		defer func() {
 			p.mu.Lock()
@@ -738,6 +713,7 @@ func sseErrorEvent_internal(b []byte) bool {
 // above an honest attempt's, a bound on one that spends.
 const (
 	TrialRunMaxRequests = 5000
+	TrialRunMaxInFlight = 8
 	TrialRunMaxTokens   = 200_000_000
 )
 
