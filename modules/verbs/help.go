@@ -81,6 +81,8 @@ func upNeed(v *verb) string {
 		return "nothing; it runs before up"
 	case "check":
 		return "nothing; it names the first piece that is missing"
+	case "card render", "card lint", "card verify":
+		return "nothing; it reads files and a BASE tree, never the store"
 	}
 	return "the store up makes at step 4 (an epoch), at any later step of up; without it: nova-sprint up --as <coordinator>"
 }

@@ -56,6 +56,26 @@ Ideas and future work for nova-sprint. Nothing here is scheduled; the owner deci
 
 <!-- nova-work:resources:end -->
 
+## Card contract
+
+A brief is written by a program and checked by one before it is dealt: `nova-sprint card` (docs/CARD-KIT.md), and next, add calling it in process.
+
+<!-- nova-work:card-contract:start -->
+
+| feature | done |
+|---|:---:|
+| nova-sprint card render, lint and verify: a brief rendered from a card spec with every fact pulled from BASE (PATHS by glob, declarations and § sections quoted verbatim with file:line, cited files by sha256), linted, and verified red at BASE (docs/CARD-KIT.md) | ✅ |
+| add refuses a brief that cites a repository path or a § heading absent at its stream's base: card lint run in process as the card contract | ❌ |
+| add refuses a brief whose identifiers shown as code are neither at its base nor declared by the brief (class A and C of docs/CARD-KIT.md) | ❌ |
+| A card is proved red at base inside PATHS before it is dealt: the gate at base fails, the red names a PATHS file or a stub, and no error line points at a shared file, another slot's file or the environment (card verify through a bench's nova-reserve and wall) | ❌ |
+| The board shows the brief-defect rate by class (A to J of docs/CARD-KIT.md) per stream: each brief-defect hold carries its class, and the rate is holds per card dealt | ❌ |
+| brief-defect holds are counted per card dealt and shown in show <card>, stats and the board (a card that comes back brief-defect twice is named to the coordinator) | ❌ |
+| complete | 16% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:card-contract:end -->
+
 ## Width
 
 More accepted cards per wall hour from the same machine: throughput across cards (Stella's six) and intelligence on one card, scored on one benchmark. Each row's note in [roadmap.sexp](roadmap.sexp) gives the why and the measure.

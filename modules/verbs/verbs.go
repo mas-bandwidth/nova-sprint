@@ -13,6 +13,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/worker"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
@@ -41,6 +42,8 @@ type Engine struct {
 	Services Services // run, worker and dash
 	Setup    Setup    // up's steps
 	Lock     SetupLock
+	CardBase CardBase  // the card verbs' BASE trees (card.go)
+	CardExec edge.Exec // card verify's gate run
 
 	// ReportContinuation, SetupObserver: the up walk's handoff and trace (setup.go).
 	ReportContinuation func(context.Context, string, SetupInput) error

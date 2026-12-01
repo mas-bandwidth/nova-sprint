@@ -19,7 +19,7 @@ import (
 func TestTheVerbsAreExactlyTheList(t *testing.T) {
 	t.Parallel()
 	want := []string{"next", "check", "up", "hook", "wake", "unhook", "help", "version",
-		"take", "finish", "read", "report", "release", "beat", "show", "queue",
+		"take", "finish", "read", "report", "release", "beat", "show", "queue", "card render", "card lint", "card verify",
 		"stream add", "stream set", "stream remove", "add", "judge", "land", "hold", "unhold", "retire", "friend set", "priority", "drop", "relink", "replace",
 		"policy set", "policy activate", "policy show", "policy check",
 		"run", "worker", "dash", "stop", "start", "stats reset", "identity", "backup", "restore", "clear"}
