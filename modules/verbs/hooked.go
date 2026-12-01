@@ -32,8 +32,17 @@ func (e *Engine) hooked(ctx context.Context, in *input, need role, scope store.S
 	if err != nil {
 		return snap, err
 	}
-	row := snap.Rows[in.actor]
+	row, has := snap.Rows[in.actor]
 	if row.Session != live {
+		// A row with no session was unhooked on purpose (its unhook, or a
+		// take-over that moved the seat): it is told so, and no role is named
+		// from the row it had, so a caller that runs the hook a refusal names
+		// never takes a seat back (2026-12-01; tla/Hook.tla NoRoleAfterUnhook,
+		// reversed in HookUnhookNamesRole). A stale session (a bus hook started
+		// again while hooked) and a name with no row keep "hook in first".
+		if has && row.Session == "" {
+			return snap, refuse("not hooked in", in.actor+" unhooked; to act again, hook in with the role you mean: nova-sprint hook --as "+in.actor+" --role worker or --role coordinator")
+		}
 		return snap, refuse("hook in first", "nova-sprint hook --as "+in.actor+" --role "+cmp.Or(row.Role, roleWord(need)))
 	}
 	if need == roleCoordinator && row.Role != "coordinator" {
