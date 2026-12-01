@@ -1754,8 +1754,10 @@ func TestTrialFinalScoresEveryStartedAttempt(t *testing.T) {
 }
 
 // A worker that cannot go on with a started trial (its restart found the
-// job unreadable) scores it a fail: reported, counted, never released
-// free, never pushed.
+// job unreadable) gives it to the store with nova-sprint release, which
+// scores it a fail when its start's cursor is written (verbs'
+// TestTrialReleaseScoresAStartedAttempt) and gives it back free when not;
+// nothing of it is pushed.
 func TestTrialReleaseScoresAStartedAttempt(t *testing.T) {
 	t.Parallel()
 	sp := &cr2Sprint{}
@@ -1769,8 +1771,10 @@ func TestTrialReleaseScoresAStartedAttempt(t *testing.T) {
 	r.releaseNoBlame_internal(context.Background(), rec, "its worker restarted")
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if len(sp.releases) != 0 || len(sp.reports) != 1 || sp.reports[0].Result != "fail" || !strings.Contains(sp.reports[0].Reason, "its worker restarted") {
-		t.Fatalf("releases %v reports %+v: want one fail report and no release", sp.releases, sp.reports)
+	// the store decides (it scores a started one, with its cursor, a fail):
+	// one release, no report of the worker's
+	if len(sp.releases) != 1 || len(sp.reports) != 0 || !strings.Contains(sp.releases[0], "its worker restarted") {
+		t.Fatalf("releases %v reports %+v: want one release for the store to score", sp.releases, sp.reports)
 	}
 	if g := r.Git.(*trialGit_internal); len(g.pushLog) != 0 {
 		t.Fatalf("a failed attempt pushed: %v", g.pushLog)
@@ -1819,6 +1823,17 @@ func TestTrialUserWall(t *testing.T) {
 	}
 	j := Job{Consumer: "p1.w1", Row: "r1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
 		TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: filepath.Join(t.TempDir(), "out"), TrialInputs: map[string]string{"repo": repo, JobMDName: filepath.Join(jobDir, JobMDName)}}
+	// the start's mark (OnLaunch) comes at the last instant: after the
+	// pre-wall reset and the copy-in, before the wall's exec (sixth review)
+	launchedAt, inputsAt := -1, false
+	j.OnLaunch = func() error {
+		fx.mu.Lock()
+		launchedAt = len(fx.sudo)
+		fx.mu.Unlock()
+		_, err := os.Stat(filepath.Join(tu.Root, "in", "slot1", "repo", "go", "slot3.go"))
+		inputsAt = err == nil
+		return nil
+	}
 	if _, err := w.RunHarness(context.Background(), j, []string{"opencode", "run", "read " + filepath.Join(jobDir, JobMDName)}, []string{"PATH=/nonexistent", "OPENCODE_CONFIG_CONTENT={}"}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -1848,6 +1863,9 @@ func TestTrialUserWall(t *testing.T) {
 		if !slices.Contains(fx.sudo, want) {
 			t.Fatalf("sudo %q: want exactly %q", fx.sudo, want)
 		}
+	}
+	if launchedAt < 0 || !inputsAt || !strings.HasSuffix(fx.sudo[launchedAt-1], "nova-trial-reset trial1") || fx.sudo[launchedAt] != "the wall" {
+		t.Fatalf("the start marked at %d of sudo %q (inputs there %v): want after the reset and the copy-in, just before the wall", launchedAt, fx.sudo, inputsAt)
 	}
 	n := len(fx.sudo)
 	if n < 4 || !strings.HasSuffix(fx.sudo[n-4], "nova-trial-reset trial1") || fx.sudo[n-3] != "the wall" || !strings.HasSuffix(fx.sudo[n-2], "nova-trial-reset --kill trial1") || !strings.HasSuffix(fx.sudo[n-1], "nova-trial-reset trial1") {
@@ -2382,4 +2400,36 @@ func TestTrialSDKEnvAndPromptFile(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(jobDir, TrialPromptName)); err != nil || !strings.Contains(string(b), brief) || j.TrialInputs[TrialPromptName] == "" {
 		t.Fatalf("the prompt file: %v, inputs %v", err, j.TrialInputs)
 	}
+}
+
+// Sixth review, finding 4: a pre-start check that fails inside the
+// trial-user wall (here the pre-wall reset) leaves no start: OnLaunch is
+// never called, nothing marked, a fault before the start.
+func TestTrialNoStartWhenTheWallsChecksFail(t *testing.T) {
+	t.Parallel()
+	fx := &trialExec_internal{}
+	w := linuxHost_internal(t, &OSReserveWall{Exec: failResetExec_internal{fx}, Env: noPathEnv_internal, Reaper: []string{"/usr/local/bin/nova-sprint", ReapArg, "--"}, Config: WallConfig{ReserveBin: "nova-reserve", SandboxBin: "nova-sandbox"}})
+	jobDir := t.TempDir()
+	repo := filepath.Join(jobDir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	j := Job{Consumer: "p1.w1", JobDir: jobDir, WorktreeDir: repo, Trial: true, TrialUser: true, ProxyAddr: "127.0.0.1:41234", Needs: Needs{Proxy: true},
+		TrialCwd: "repo", TrialOutputs: []string{"repo"}, TrialOutDir: filepath.Join(t.TempDir(), "out"), TrialInputs: map[string]string{"repo": repo},
+		OnLaunch: func() error { called = true; return nil }}
+	_, err := w.RunHarness(context.Background(), j, []string{"opencode", "run"}, []string{"PATH=/nonexistent"}, time.Minute)
+	if !errors.Is(err, ErrBeforeStart) || called {
+		t.Fatalf("the pre-wall reset failing: %v, start marked %v: want a fault before the start, unmarked", err, called)
+	}
+}
+
+// failResetExec_internal is a trial exec whose full reset fails.
+type failResetExec_internal struct{ *trialExec_internal }
+
+func (e failResetExec_internal) Run(ctx context.Context, c edge.Cmd) (edge.Result, error) {
+	if len(c.Argv) == 4 && c.Argv[0] == "sudo" && strings.HasSuffix(c.Argv[2], "nova-trial-reset") {
+		return edge.Result{ExitCode: 1, Stderr: "trial1 still runs processes after 50 passes"}, nil
+	}
+	return e.trialExec_internal.Run(ctx, c)
 }

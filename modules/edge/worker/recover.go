@@ -133,10 +133,15 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 	p.job, _ = buildJob_internal(next, info, jobDir, r.ProxyAddr, r.Now())
 	p.rec = rec
 	if trialJob_internal(rec) && rec.TrialStarted && rec.State != JobHarvested {
-		// the worker restarted mid-attempt, its head not collected: scored
-		// a fail, never run again (a harvested one is judged on its head)
-		p.rec.State, p.rec.Outcome = JobHarvested, trialUnscoreable_internal("the worker restarted mid-attempt, before its head was collected")
-		r.logStep_internal(rec.Row, rec.Consumer, "resume", "trial attempt failed: the worker restarted before its head was collected", 0)
+		// the worker restarted mid-attempt, its head not collected: the
+		// store decides (nova-sprint release): with the start's cursor
+		// written the attempt is scored a fail, without it (the worker
+		// died between its record and the cursor, so nothing launched) the
+		// card goes back with nothing spent. A harvested one is judged on
+		// its head.
+		p.end = true
+		r.logStep_internal(rec.Row, rec.Consumer, "resume", "trial attempt given to the store: the worker restarted before its head was collected", 0)
+		r.releaseNoBlame_internal(p.ctx, rec, "the worker restarted mid-attempt, before its head was collected")
 		return
 	}
 	p.job.PreMerge = rec.PreMerge // staging's, for the prompt of a job run again; a job staged again stages it afresh
@@ -168,15 +173,10 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 // next pass, whose push of the same head is skipped.
 func (r *Runner) releaseNoBlame_internal(ctx context.Context, rec JobRecord, why string) {
 	jobDir := filepath.Join(r.RootDir, "jobs", rec.Consumer)
-	if trialJob_internal(rec) && rec.TrialStarted {
-		// a started trial attempt is never given back free: the worker
-		// cannot go on judging it, so it is scored a fail, reported,
-		// counted as an attempt, and nothing of it is pushed
-		rec.State, rec.Outcome = JobReporting, trialUnscoreable_internal(why)
-		r.report("job record "+rec.Consumer, WriteJobRecord(jobDir, rec))
-		r.report("the report of "+rec.Consumer, r.send_internal(ctx, jobDir, rec))
-		return
-	}
+	// a trial attempt is released too: the store scores it a fail when its
+	// start's cursor is written (nova-sprint release of a started trial),
+	// and gives it back with nothing spent when not; nothing of a trial is
+	// pushed (harvestPartialPush_internal)
 	if fileExists_internal(jobDir) {
 		if pushed := r.harvestPartialPush_internal(ctx, jobDir, rec); pushed != "" {
 			rec.PushedHead = pushed

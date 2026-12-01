@@ -763,6 +763,14 @@ func (w *OSReserveWall) trialHarness_internal(name string) (string, error) {
 	return p, nil
 }
 
+// TrialLauncher is a wall that calls a trial job's OnLaunch itself, at
+// the last instant before its command's exec (OSReserveWall: a trial
+// user's wall).
+type TrialLauncher interface{ LaunchesTrials() }
+
+// LaunchesTrials: see TrialLauncher.
+func (w *OSReserveWall) LaunchesTrials() {}
+
 // trialBenchConfig_internal is a trial wall's refusal before the start as
 // what it is: the bench's configuration (the harness's location, a read,
 // the trial's PATH, the minimal roots, a toolchain the bench lacks), the
@@ -871,11 +879,17 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		rec.Nonce = fmt.Sprintf("n-%d-%d", rec.PID, r.Now().UnixNano())
 	}
 	if job.Trial {
-		// the start marks, before the launch and after every pre-start
-		// check: the record's (a restart scores a started attempt), then
-		// the store's (nova-sprint trial start: a withdraw from then scores
-		// it). Either one failing is no start: nothing is launched.
-		if err := r.markTrialStart_internal(ctx, job, rec); err != nil {
+		// the start marks, at the last instant before the exec, after
+		// every pre-start check (the harness, the reads, the PATH, the
+		// probe, the slot, the reset, the copy-in): the record's (a restart
+		// scores a started attempt), then the store's (nova-sprint trial
+		// start: a withdraw from then scores it). Either one failing is no
+		// start: nothing is launched. A wall that launches by itself (a
+		// trial user's) calls it there; another is marked here.
+		mark := func() error { return r.markTrialStart_internal(ctx, job, rec) }
+		if _, ok := r.Wall.(TrialLauncher); ok {
+			job.OnLaunch = mark
+		} else if err := mark(); err != nil {
 			return WallRunResult{}, err
 		}
 	} else {

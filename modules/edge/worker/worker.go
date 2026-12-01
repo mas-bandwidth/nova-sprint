@@ -99,6 +99,11 @@ type (
 		TrialOutputs []string
 		TrialOutDir  string
 		TrialKeep    map[string][]string
+		// OnLaunch marks a trial's start (the record's, then the store's
+		// cursor), called by a TrialLauncher wall the instant before its
+		// command's exec, every pre-start check passed; its error is no
+		// start.
+		OnLaunch func() error `json:"-"`
 		// TrialRead is the stream's toolchain allow-list, the only reads
 		// a trial's walls get beside the harness binary and the siblings.
 		TrialRead string

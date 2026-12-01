@@ -221,6 +221,12 @@ func (w *OSReserveWall) trialUserRun_internal(ctx context.Context, j Job, cfg Wa
 		argv = append(argv, w.Reaper[0], w.Reaper[1], "--bound", timeout.String(), "--reset", filepath.Join(tu.Bin, "nova-trial-reset"), user, "--")
 	}
 	argv = append(argv, wall...)
+	if j.OnLaunch != nil {
+		// the start, at the last instant: every check above passed
+		if err := j.OnLaunch(); err != nil {
+			return WallRunResult{}, fmt.Errorf("%w: %w", ErrBeforeStart, err)
+		}
+	}
 	res, err := ex.Run(ctx, edge.Cmd{Argv: argv, Dir: in, CleanEnv: true, Env: []string{"PATH=" + cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")}, Timeout: wait + timeout + reapBoundGrace, MaxBytes: cfg.OutputMax})
 	// whatever of the trial user outlived its wall (a backgrounded process:
 	// nova-sandbox's death signal reaches its child alone) is killed before

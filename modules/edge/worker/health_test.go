@@ -207,25 +207,27 @@ func TestProviderHealthGate(t *testing.T) {
 }
 
 // The resume: a worker restarting with a trial attempt started and its
-// head not collected scores it a fail (harvested with that outcome to be
-// reported, never staged or run again); one whose head was collected
-// (harvested) goes on to be judged on it. Reversed: an attempt not yet
-// started resumes as ever, and an ordinary job's running record goes on.
+// head not collected gives it to the store (nova-sprint release: scored a
+// fail with its start's cursor, back free without it), never staged or run
+// again; one whose head was collected (harvested) goes on to be judged on
+// it. Reversed: an attempt not yet started resumes as ever, and an
+// ordinary job's running record goes on.
 func TestTrialResumeScoresAStartedAttempt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		iso     string
-		started bool
-		state   string
-		fail    bool
-		want    string
+		iso      string
+		started  bool
+		state    string
+		released bool
+		want     string
 	}{
-		"started":     {IsolationTrial, true, JobRunning, true, JobHarvested},
+		"started":     {IsolationTrial, true, JobRunning, true, ""},
 		"collected":   {IsolationTrial, true, JobHarvested, false, JobHarvested},
 		"not started": {IsolationTrial, false, JobRunning, false, JobStaged},
 		"ordinary":    {"", false, JobRunning, false, JobStaged},
 	} {
-		r, err := NewRunner(Runner{Now: (&gateClock_internal{sec: 1600}).now, Sleep: noSleep_internal, Host: "vision", RootDir: t.TempDir(), Sprint: &cr2Sprint{}, Wall: &gateWall_internal{}, DefaultHarness: &ScriptHarness{}, Warn: func(string) {}})
+		sp := &cr2Sprint{}
+		r, err := NewRunner(Runner{Now: (&gateClock_internal{sec: 1600}).now, Sleep: noSleep_internal, Host: "vision", RootDir: t.TempDir(), Sprint: sp, Wall: &gateWall_internal{}, DefaultHarness: &ScriptHarness{}, Warn: func(string) {}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,9 +244,11 @@ func TestTrialResumeScoresAStartedAttempt(t *testing.T) {
 		}
 		p := prepared_internal{launch_internal: launch_internal{ctx: context.Background(), c: ConsumerSummary{ID: rec.Consumer, Gen: 2}, resume: &rec}}
 		r.prepareResume_internal(NextResponse{Epoch: 3, Row: "vision.ds"}, &p)
-		failed := p.rec.Outcome.Result == "fail" && strings.Contains(p.rec.Outcome.Reason, "nothing scoreable")
-		if failed != tc.fail || p.rec.State != tc.want || p.end || (tc.fail && p.stage) {
-			t.Errorf("%s: state %s outcome %+v stage %v end %v, want %s and fail %v", name, p.rec.State, p.rec.Outcome, p.stage, p.end, tc.want, tc.fail)
+		sp.mu.Lock()
+		released := len(sp.releases) == 1
+		sp.mu.Unlock()
+		if released != tc.released || p.end != tc.released || (!tc.released && p.rec.State != tc.want) {
+			t.Errorf("%s: released %v end %v state %s, want released %v (else %s)", name, released, p.end, p.rec.State, tc.released, tc.want)
 		}
 		if name == "collected" && p.rec.Outcome.Head != testCommitSHA {
 			t.Errorf("collected: the head %q, want it judged", p.rec.Outcome.Head)
