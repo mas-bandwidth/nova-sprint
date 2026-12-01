@@ -2,6 +2,7 @@ package steps
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,13 +195,13 @@ func TestTickBurstSpreadsAcrossAnsweredRows(t *testing.T) {
 	assert.Equal(t, map[string]int{"r1": 2, "r2": 3}, held, "five cards in one tick, every one dealt")
 }
 
-// TestTickRowsMissNamesNoRoom: a rows answer naming only full rows is a miss
-// (the card goes where the engine ranks), and its policy judgement names the
-// card, the rows answered and the rows with room; no policy judgement is
-// opened with an empty reason (live run 2026-11-08: policy v51 answered only
-// friend rows while every friend was full, and the judgement read "failed
-// question rows: ;").
-func TestTickRowsMissNamesNoRoom(t *testing.T) {
+// TestTickRowsAnswerIsTheSet: policy's rows answer is the set a card may
+// go to (LAYER-5 rows), so a card whose answered rows are all full waits
+// for room on them, never crossing to a row policy did not name (Emma's
+// deal, worked around with widths of 200 and 700), and that is no policy
+// miss: policy named a row it was offered. Room on the named row deals it
+// there. A third card p3 when every row is full simply waits too.
+func TestTickRowsAnswerIsTheSet(t *testing.T) {
 	t.Parallel()
 	s := newSim(t)
 	s.ask = scripted{Answers{Version: 1, Models: benchModels(), Rows: map[string][]string{"p1": {"f1"}, "p2": {"f1"}}}}
@@ -211,17 +212,81 @@ func TestTickRowsMissNamesNoRoom(t *testing.T) {
 	s.producer("p2", "s1", "pro", "a/y")
 	s.run(3)
 	assert.Equal(t, "f1", s.card("p1.w1").Holder)
-	assert.Equal(t, "b1", s.card("p2.w1").Holder, "f1 is full: the engine deals to the bench")
-	require.Contains(t, s.openJudgements("policy"), "policy.rows.1")
-	assert.Contains(t, s.snap().Judgements["policy.rows.1"].Question, "failed question rows: rows(p2) names f1, none with room (rows with room: b1)")
-	for _, id := range s.openJudgements("policy") {
-		assert.NotContains(t, s.snap().Judgements[id].Question, ": ;", id)
+	assert.Equal(t, "ready", s.card("p2").State, "f1 is full: p2 waits for it, never dealt to b1")
+	for _, c := range s.snap().Cards {
+		assert.NotEqual(t, "b1", c.Holder, "%s crossed to b1, a row policy never named for it", c.ID)
 	}
+	assert.Empty(t, rowsMisses(s), "an answer naming an offered row with no room is no miss")
+	// f1 frees: p2 is dealt there (p1's read to b1, the one row that may
+	// read it)
+	s.ask = scripted{Answers{Version: 2, Models: benchModels(), Rows: map[string][]string{"p1": {"b1"}, "p2": {"f1"}}}}
+	s.take("p1.w1")
+	s.report("p1.w1", "ok", sha(1), "done")
+	s.run(3)
+	assert.Equal(t, "f1", s.card("p2.w1").Holder, "room on the named row: dealt there")
 	// A third card p3 when every row (f1 and b1) is full simply waits in ready;
 	// it is not a policy miss when no row has room anywhere in the fleet.
-	s.ask = scripted{Answers{Version: 2, Models: benchModels(), Rows: map[string][]string{"p3": {"f1", "b1"}}}}
+	s.ask = scripted{Answers{Version: 3, Models: benchModels(), Rows: map[string][]string{"p1": {"b1"}, "p3": {"f1", "b1"}}}}
 	s.producer("p3", "s1", "pro", "a/z")
 	s.run(2)
 	assert.Equal(t, "ready", s.card("p3").State)
-	assert.NotContains(t, s.openJudgements("policy"), "policy.rows.2")
+	assert.Empty(t, rowsMisses(s))
+}
+
+// rowsMisses are the open policy judgements of a missed rows question.
+func rowsMisses(s *sim) []string {
+	var out []string
+	for _, id := range s.openJudgements("policy") {
+		if strings.HasPrefix(id, "policy.rows.") {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// TestTickReadsStayOnTheAnsweredRows: a review owed two reads whose rows
+// answer names one row gets its read there alone in the tick; the second
+// read is never dealt to another row with room. (A row already reading
+// the review is no candidate on a later tick, so there the oracle refuses
+// an answer naming it, a miss, as before.)
+func TestTickReadsStayOnTheAnsweredRows(t *testing.T) {
+	t.Parallel()
+	s := newSim(t)
+	s.ask = scripted{Answers{Version: 1, Models: benchModels(), Rows: map[string][]string{"p1": {"b1"}}}}
+	s.row("b1", 1, "pro")
+	s.kin("f1", "m-friend", 1, "pro")
+	s.kin("f2", "m-friend", 1, "pro")
+	s.stream("s1")
+	s.producer("p1", "s1", "pro", "a/x")
+	s.run(2)
+	require.Equal(t, "b1", s.card("p1.w1").Holder)
+	s.take("p1.w1")
+	s.report("p1.w1", "ok", sha(1), "done")
+	s.ask = scripted{Answers{Version: 2, Models: benchModels(), Rows: map[string][]string{"p1": {"f1"}}, Reads: map[string]int{"p1": 2}}}
+	s.run(1)
+	var readers []string
+	for _, c := range s.snap().Cards {
+		if c.Of == "p1" && c.Holder != "" && c.ID != "p1.w1" {
+			readers = append(readers, c.Holder)
+		}
+	}
+	assert.Equal(t, []string{"f1"}, readers, "reads only on the answered row")
+	assert.Empty(t, rowsMisses(s))
+}
+
+// TestTickRowsAnswerWithNoModelWaits: an answer naming only rows that can
+// be named no model for the card leaves it waiting, never read as no
+// answer (the engine's ranking over every row, a crossing).
+func TestTickRowsAnswerWithNoModelWaits(t *testing.T) {
+	t.Parallel()
+	s := newSim(t)
+	models := benchModels()
+	delete(models, "heavy")
+	s.ask = scripted{Answers{Version: 1, Models: models, Rows: map[string][]string{"p1": {"b1"}}}}
+	s.row("b1", 1, "heavy")
+	s.kin("f1", "m-friend", 1, "heavy")
+	s.stream("s1")
+	s.producer("p1", "s1", "heavy", "a/x")
+	s.run(3)
+	assert.Equal(t, "ready", s.card("p1").State, "b1, the one row named, has no model for heavy: p1 waits, never dealt to f1")
 }

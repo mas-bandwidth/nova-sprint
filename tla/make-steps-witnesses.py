@@ -27,7 +27,7 @@ INVARIANTS = [
     "PolicyFailsToDefault", "AfterKept", "AfterNeverHolds", "MergingCovered", "NoDealWithoutPolicy",
     "ResolveFromState", "DealIsTake", "DealtWithinKTicks", "VerdictHasItsRead",
     "NeverDealtAbsent", "NeverDealtUnadmitted", "AdmissionShown", "LandedOnMain", "BaseLandsNeverWait", "NeverPromotedOffItsLand", "OnePerLane", "ExpiryNeverSilent",
-    "LapsedReleased", "HandEmptyWhenClosed", "OfferedIsAccepted",
+    "LapsedReleased", "HandEmptyWhenClosed", "OfferedIsAccepted", "AnswerKept",
 ]
 PROPERTIES = ["ReadyDealtWhenRoom", "FaultedReadReadAgain"]
 
@@ -239,8 +239,7 @@ WITNESSES = [
     ("StepsPolicyStall", "PolicyFailsToDefault", "deal",
      "A failed rows answer plans nothing for the candidate instead of the\n"
      "default row.",
-     [("RowFor(V, x, t, ar) == IF InDomain(V, x, ar, t) THEN ar ELSE DefaultRow(V, x, t)",
-       "RowFor(V, x, t, ar) == IF InDomain(V, x, ar, t) THEN ar\n"
+     [("                       ELSE DefaultRow(V, x, t)",
        "                       ELSE IF ar = \"failed\" THEN NoR ELSE DefaultRow(V, x, t)   \\* FAULT", 1)]),
     ("StepsOldestVictim", "PreemptYoungest", "pre",
      "The victim default is the oldest working consumer, not the youngest.",
@@ -276,6 +275,13 @@ WITNESSES = [
      "hooked and up but gone from the bus is dealt a card it never takes.",
      [("  /\\ bus[r]   \\* on the bus this tick: a configured row is not a present one (D1')\n",
        "  /\\ TRUE   \\* FAULT: was bus[r]\n", 1)]),
+    ("StepsCrossOnFull", "AnswerKept", "deal",
+     "The old rule (until 2026-12-01): a rows answer naming an offered row\n"
+     "with no room falls to the engine's ranking, so the card crosses to a\n"
+     "row policy never named (Emma's deal, worked around with widths of 200\n"
+     "and 700).",
+     [("                       ELSE IF AnsweredOffered(V, x, ar) THEN NoR\n",
+       "                       ELSE IF FALSE THEN NoR   \\* FAULT: was AnsweredOffered(V, x, ar)\n", 1)]),
     ("StepsOfferedAbsent", "OfferedIsAccepted", "deal",
      "Layer 5 builds a rows question's candidates itself, from the store's\n"
      "up with no bus (as until 2026-11-11): a row up in the store and off\n"

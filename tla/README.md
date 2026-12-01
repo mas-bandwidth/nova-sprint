@@ -1051,13 +1051,16 @@ result once or twice (layer 4 may redeliver).
    order; a row is dealt while its working consumers are under its width,
    with the in-tick tally (the deal is the take, defect 52: the cut is
    working). The row is policy's `rows`
-   answer when it is eligible for the candidate, else the default: the
+   answer when it is eligible for the candidate; an answer naming an
+   offered row with no room leaves the candidate waiting for room there,
+   never dealt to another row, and that is no miss (`AnsweredOffered`,
+   `AnswerKept`; until 2026-12-01 it fell to the default and crossed rows).
+   With no usable answer, the default: the
    desired rank exactly (the card's tier; one up once its bounces reach
    `escalate_after`; for a read, the rank above its author's row), then
    above it, then an idle lane, most room, name. A row below the card's
-   tier is never eligible. An answer that is not eligible is a `rows` miss
-   (one `policy` judgement), except an offered row named while no row has
-   room: the candidate waits, and that is no miss (`FullAnswer`).
+   tier is never eligible. An answer naming no offered row is a `rows` miss
+   (one `policy` judgement).
    No open serving row: `unserved`; a review no
    row may read: `cannot-read`.
 6. **Land requests**: per stream with none in flight, the first merging
@@ -1142,6 +1145,7 @@ operators where the check is about them:
 | `AfterNeverHolds` | guarantee 3, ENFORCED L2-U18 | a stream with none in flight and a merging producer whose `after` targets are not merging gets a land request |
 | `VerdictHasItsRead` | Fix | a yes has a done ok read of the review and no fix read, a fix a done fix read; a faulted read is neither |
 | `NeverDealtAbsent` | D1' (2026-11-07) | no accepted Start, read or preemption lands on a row absent from nova-bus (`bus`), whatever the store's up says |
+| `AnswerKept` | 2026-12-01 | a card whose rows answer names a row the deal offered it is dealt to that row or not at all, never across to another row with room (Emma's deal crossed rows, worked around with widths of 200 and 700). Liveness (`ReadyDealtWhenRoom`) is under a policy that names each row now and then (`FairSpec`'s strong fairness per row) |
 | `OfferedIsAccepted` | 2026-11-11 | every row a rows question offers a version (`PolicyOffered`) is one the deal accepts for that card in the tick (`Offered`): layer 5 is handed the deal's own list, so a policy that names an offered row is never refused for it. The steps walk logs what its questions offered (`offered`), and `StepsTrace` requires it equal to `OfferedTo(snap)` |
 
 `ReadyDealtWhenRoom` (guarantee 8's second half, LAYER-2's nothing stalls),
@@ -1194,6 +1198,7 @@ serving row with room is dealt, or has an open undealt judgement (`ju`).
 | `witnesses/StepsResolveOnEvent` | deal | resolve only on a landed result's event | ResolveFromState |
 | `witnesses/StepsYesOnFault` | deal | the verdict default is yes unless a read said fix | VerdictHasItsRead |
 | `witnesses/StepsDealtAbsent` | deal | the deal reads the store's up as presence | NeverDealtAbsent |
+| `witnesses/StepsCrossOnFull` | deal | an answer naming an offered row with no room falls to the default ranking (the rule until 2026-12-01) | AnswerKept |
 | `witnesses/StepsOfferedAbsent` | deal | layer 5 builds the candidates itself from the store's up, with no bus | OfferedIsAccepted |
 | `witnesses/StepsFaultCounted` | deal | a faulted read counts as a read | FaultedReadReadAgain (liveness, TLC exit 13) |
 | `reach/StepsNeverLandedOnItsBase` | landbase | none | violated: a card of a stream that lands on its base lands there, off main |

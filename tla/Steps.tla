@@ -573,14 +573,23 @@ DefaultRow(V, x, t) ==
      ELSE CHOOSE r \in E : \A s \in E : \/ Score(V, x, r, t) > Score(V, x, s, t)
                                         \/ Score(V, x, r, t) = Score(V, x, s, t) /\ RowIdx(r) <= RowIdx(s)
 InDomain(V, x, ar, t) == ar \in Rows /\ Eligible(V, x, ar, t)
-RowFor(V, x, t, ar) == IF InDomain(V, x, ar, t) THEN ar ELSE DefaultRow(V, x, t)
-MayMove(V, x, r) == IF x.kind = "work" THEN StartOK(V, x.p, r) ELSE ReadOK(V, x.p, r)
 \* A rows answer that names an offered row (up, on the bus, serving the
-\* candidate, not a read's author) while no row has room is no miss: the
-\* candidate waits for room, which is no failure of policy (the code's
-\* pickRows, TestTickRowsMissNamesNoRoom). With room on another row it is.
+\* candidate, not a read's author) with no room on it is no miss, whatever
+\* room other rows have: the candidate waits for room on the row policy
+\* named, which is no failure of policy (AnsweredOffered, RowFor).
 Offered(V, x, r) == V.up[r] /\ bus[r] /\ Serves(r, x.p) /\ (x.kind = "read" => r # V.ps[x.p].author)
-FullAnswer(V, x, ar, t) == ar \in Rows /\ Offered(V, x, ar) /\ DefaultRow(V, x, t) = NoR
+\* A rows answer is the set the card may go to (LAYER-5 rows): one naming
+\* a row the deal offered it (AnsweredOffered) deals it there or, with no
+\* room there, leaves it waiting for room on that row, never dealing it to
+\* another (the code's pickRows; TestTickRowsAnswerIsTheSet: Emma's deal
+\* crossed rows until 2026-12-01, worked around with widths of 200 and
+\* 700). Only an answer naming no offered row (failed, or a row the deal
+\* does not offer) falls to the engine's ranking.
+AnsweredOffered(V, x, ar) == ar \in Rows /\ Offered(V, x, ar)
+RowFor(V, x, t, ar) == IF InDomain(V, x, ar, t) THEN ar
+                       ELSE IF AnsweredOffered(V, x, ar) THEN NoR
+                       ELSE DefaultRow(V, x, t)
+MayMove(V, x, r) == IF x.kind = "work" THEN StartOK(V, x.p, r) ELSE ReadOK(V, x.p, r)
 \* What layer 5 hands a version as rows' third argument for x: the deal's
 \* own list, row for row (layer 6 passes layer 3's candidates through, the
 \* code's Questions.Candidates). Until 2026-11-11 layer 5 built the list
@@ -606,7 +615,7 @@ DealFold(V, cands, i, acc, ar, useAns) ==
         r  == IF useAns THEN RowFor(V, x, acc.t, ar) ELSE DefaultRow(V, x, acc.t)
         ok == r # NoR /\ MayMove(V, x, r)
         g  == Grp(IF x.kind = "work" THEN "start" ELSE "read", x.p, NoC, r, 0, 0, V)
-        mi == IF InDomain(V, x, ar, acc.t) \/ FullAnswer(V, x, ar, acc.t) THEN {} ELSE {"rows"}
+        mi == IF InDomain(V, x, ar, acc.t) \/ AnsweredOffered(V, x, ar) THEN {} ELSE {"rows"}
         un == IF x.kind = "work" /\ ServingOpen(V, x.p) = {} THEN {TierName(Tier[x.p])} ELSE {}
         cr == IF x.kind = "read" /\ ServingOpen(V, x.p) \subseteq {V.ps[x.p].author}
               THEN {x.p} ELSE {}
@@ -744,7 +753,8 @@ TickChecks(V, W, W1, a, E, adm, ops, ap, pre, dl, cl3, jsn, jv, picks, proms, cl
              "PolicyFailsToDefault", "AfterKept", "AfterNeverHolds", "MergingCovered",
              "NoDealWithoutPolicy", "ResolveFromState",
              "VerdictHasItsRead", "NeverDealtAbsent", "NeverDealtUnadmitted", "AdmissionShown",
-             "ExpiryNeverSilent", "LapsedReleased", "OfferedIsAccepted", "BaseLandsNeverWait"} :
+             "ExpiryNeverSilent", "LapsedReleased", "OfferedIsAccepted", "BaseLandsNeverWait",
+             "AnswerKept"} :
       ~CASE n = "OneGroupPerCard" ->
              \A i, j \in 1..Len(gs) : i # j => gs[i].cards \cap gs[j].cards = {}
         [] n = "GroupWhole" ->
@@ -813,7 +823,11 @@ TickChecks(V, W, W1, a, E, adm, ops, ap, pre, dl, cl3, jsn, jv, picks, proms, cl
         [] n = "BaseLandsNeverWait" ->
              \A g \in accd : g.kind = "onbase" => Stream[g.p] \notin V.bl
         [] n = "OfferedIsAccepted" ->
-             \A x \in RowsAsked(V) : \A r \in Rows : PolicyOffered(V, x, r) => Offered(V, x, r)}
+             \A x \in RowsAsked(V) : \A r \in Rows : PolicyOffered(V, x, r) => Offered(V, x, r)
+        [] n = "AnswerKept" ->
+             \A g \in GroupsIn(dl.gs) :
+               LET x == [p |-> g.p, kind |-> IF g.kind = "read" THEN "read" ELSE "work"]
+               IN (g.kind \in {"start", "read"} /\ AnsweredOffered(V, x, a.rows)) => g.r = a.rows}
 
 -----------------------------------------------------------------------------
 (* Actions                                                                 *)
@@ -1115,8 +1129,15 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Liveness: weak fairness on the tick (Snap, then Tick with any answer).
+\* Liveness: weak fairness on the tick (Snap, then Tick with any answer),
+\* and a policy that names each row now and then: strong fairness on a tick
+\* answering row r, for each r. A rows answer is the set a card may go to
+\* (AnswerKept), so a policy that named only a full row forever would keep
+\* a card waiting for it, by design (the undealt judgement says so,
+\* DealtWithinKTicks); liveness is for a policy that does not pin a card
+\* to one row for good.
 FairSpec == Spec /\ WF_vars(Snap) /\ WF_vars(\E a \in AnswersFor(snap), due \in BOOLEAN : Tick(a, due))
+             /\ \A r \in Rows : SF_vars(\E a \in AnswersFor(snap), due \in BOOLEAN : a = [rows |-> r] /\ Tick(a, due))
 
 -----------------------------------------------------------------------------
 (* Invariants, named as the design names its guarantees                   *)
@@ -1255,7 +1276,9 @@ OnePerLane ==
 (* read, a fix has a done fix read: a faulted read is neither);          *)
 (* OfferedIsAccepted (every row a rows question offers a version is one  *)
 (* the deal accepts for that card in the tick: layer 5 is handed the     *)
-(* deal's own list, so naming an offered row is never "not a candidate").*)
+(* deal's own list, so naming an offered row is never "not a candidate");*)
+(* AnswerKept (a card whose rows answer names a row the deal offered it  *)
+(* is dealt to that row or not at all: never across to another row).     *)
 OneGroupPerCard          == "OneGroupPerCard" \notin last.bad
 GroupWhole               == "GroupWhole" \notin last.bad
 NeverHalfApplied         == "NeverHalfApplied" \notin last.bad
@@ -1277,6 +1300,7 @@ AdmissionShown           == "AdmissionShown" \notin last.bad
 ExpiryNeverSilent        == "ExpiryNeverSilent" \notin last.bad
 LapsedReleased           == "LapsedReleased" \notin last.bad
 OfferedIsAccepted        == "OfferedIsAccepted" \notin last.bad
+AnswerKept               == "AnswerKept" \notin last.bad
 
 (* Liveness, guarantee 8's second half and LAYER-2's nothing-stalls:    *)
 (* a ready producer with room on an open serving row (under width) is     *)

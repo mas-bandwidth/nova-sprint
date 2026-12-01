@@ -2,7 +2,6 @@ package steps
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -127,7 +126,7 @@ func (t *tick) dealWork(c store.Card) {
 	if !ok || (t.overBudget() && rung(c) != "blocker") {
 		return // past the budget nothing more is dealt; the judgements above are still opened
 	}
-	row := t.pickRow(c, t.named(c, answered), t.withRoom(t.dealable(c, named)))
+	row := t.pickRow(c, t.namedAnswer(c, answered), t.withRoom(t.dealable(c, named)))
 	if row == "" {
 		return
 	}
@@ -158,7 +157,7 @@ func (t *tick) dealRead(c store.Card) {
 		return
 	}
 	var rows, models []string
-	for _, r := range t.pickRows(c, t.named(c, answered), t.withRoom(t.dealable(c, named)), t.owed(c)) {
+	for _, r := range t.pickRows(c, t.namedAnswer(c, answered), t.withRoom(t.dealable(c, named)), t.owed(c)) {
 		if m := t.model(c, r); len(t.dealable(c, []string{r})) > 0 { // the budget counts this read's earlier rows
 			t.tally[r]++
 			t.provTally[provider(m)]++
@@ -263,8 +262,19 @@ func (t *tick) rowsAnswer(c store.Card, kind string) []string {
 	return out
 }
 
+// namedAnswer is the rows of policy's answer that can be named a model for
+// c: nil only for no answer, so an answer whose every row has no model is
+// an empty set, the card waiting, never read as no answer (the engine's
+// ranking over every row: a crossing).
+func (t *tick) namedAnswer(c store.Card, answered []string) []string {
+	if answered == nil {
+		return nil
+	}
+	return append([]string{}, t.named(c, answered)...)
+}
+
 // pickRow is one row for c among rows: the engine's best of the rows policy
-// answered with room, else of them all.
+// answered with room (any with room when it answered nothing).
 func (t *tick) pickRow(c store.Card, answered, rows []string) string {
 	picks := t.pickRows(c, answered, rows, 1)
 	if len(picks) == 0 {
@@ -274,25 +284,26 @@ func (t *tick) pickRow(c store.Card, answered, rows []string) string {
 }
 
 // pickRows is up to n distinct rows for c among rows (every one eligible,
-// with room): policy's answered rows are the set a card may go to, its order
-// no preference; the engine's ranking (which counts this tick's deals) picks
-// among them, then among the rest. An answer naming no row with room is a
-// miss, as an answer naming a row not offered is.
+// with room). With no rows answer (nil) the engine's ranking (which counts
+// this tick's deals) picks among them all. Policy's answered rows are the
+// set a card may go to, their order no preference: the ranking picks among
+// those with room, and with fewer than n (none, for work) the card waits
+// for room on them, never dealt across to a row policy did not name (Emma's
+// deal, worked around with widths of 200 and 700; Steps.tla AnswerKept).
+// That is no miss: the oracle has already refused an answer naming a row
+// the deal did not offer.
 func (t *tick) pickRows(c store.Card, answered, rows []string, n int) []string {
 	if len(rows) == 0 || n <= 0 {
 		return nil
 	}
-	if answered != nil && !slices.ContainsFunc(answered, func(r string) bool { return slices.Contains(rows, r) }) {
-		t.o.refuse("rows", fmt.Sprintf("rows(%s) names %s, none with room (rows with room: %s)", c.ID, firstIDs(answered), cmp.Or(firstIDs(rows), "none")))
+	allowed := rows
+	if answered != nil {
+		allowed = slices.DeleteFunc(slices.Clone(rows), func(r string) bool { return !slices.Contains(answered, r) })
 	}
-	allowed := slices.DeleteFunc(slices.Clone(rows), func(r string) bool { return !slices.Contains(answered, r) })
-	out := t.ranked(c, kindOf(c), allowed, n)[:min(n, len(allowed))]
-	if len(out) >= n {
-		return out
+	if len(allowed) == 0 {
+		return nil
 	}
-	rest := slices.DeleteFunc(slices.Clone(rows), func(r string) bool { return slices.Contains(out, r) })
-	out = append(out, t.ranked(c, kindOf(c), rest, n-len(out))[:min(n-len(out), len(rest))]...)
-	return out
+	return t.ranked(c, kindOf(c), allowed, n)[:min(n, len(allowed))]
 }
 
 func kindOf(c store.Card) string {
