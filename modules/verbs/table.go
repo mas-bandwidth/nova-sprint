@@ -77,7 +77,7 @@ var groups = []string{"start", "work", "coordinate", "operate"}
 var table []*verb
 
 func init() {
-	table = append(append(append(append(table, startVerbs()...), workVerbs()...), coordinateVerbs()...), operateVerbs()...)
+	table = append(append(append(append(append(table, startVerbs()...), workVerbs()...), cardVerbs()...), coordinateVerbs()...), operateVerbs()...)
 }
 
 // lookup is the verb args name (one word, or two for a verb with

@@ -1,9 +1,9 @@
 ; docs/roadmap.sexp: the data the tables in ROADMAP.md are generated from (nova-roadmap render).
 (:schema 1
  :root "goal"
- :page (:roadmaps ("future" "resources" "width-throughput" "width-intelligence" "width-measure" "inside-nexus"))
+ :page (:roadmaps ("future" "resources" "card-contract" "width-throughput" "width-intelligence" "width-measure" "inside-nexus"))
  :nodes
- ((:id "goal" :type :work-set :children ("future" "resources" "width" "inside-nexus"))
+ ((:id "goal" :type :work-set :children ("future" "resources" "card-contract" "width" "inside-nexus"))
   (:id "future" :type :roadmap :title "Future work"
    :rows (
      ("admission-refuses-functional-done-when" "add refuses a DONE-WHEN that runs functional tests, which cannot run inside the wall")
@@ -80,6 +80,30 @@
      ("resource-kinds" "done" "t-resource-kinds")
      ("v3-resources-spec" "done" "t-v3-resources-spec")
      ))
+  (:id "card-contract" :type :roadmap :title "Card contract"
+   :rows (
+     ("card-verb" "nova-sprint card render, lint and verify: a brief rendered from a card spec with every fact pulled from BASE (PATHS by glob, declarations and § sections quoted verbatim with file:line, cited files by sha256), linted, and verified red at BASE (docs/CARD-KIT.md)")
+     ("card-contract-paths-exist" "add refuses a brief that cites a repository path or a § heading absent at its stream's base: card lint run in process as the card contract")
+     ("card-contract-identifiers-exist" "add refuses a brief whose identifiers shown as code are neither at its base nor declared by the brief (class A and C of docs/CARD-KIT.md)")
+     ("card-contract-red-at-base" "A card is proved red at base inside PATHS before it is dealt: the gate at base fails, the red names a PATHS file or a stub, and no error line points at a shared file, another slot's file or the environment (card verify through a bench's nova-reserve and wall)")
+     ("card-defect-rate-on-board" "The board shows the brief-defect rate by class (A to J of docs/CARD-KIT.md) per stream: each brief-defect hold carries its class, and the rate is holds per card dealt")
+     ("card-defect-holds-counted" "brief-defect holds are counted per card dealt and shown in show <card>, stats and the board (a card that comes back brief-defect twice is named to the coordinator)")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("card-verb" "done" "t-card-verb")
+     ("card-contract-paths-exist" "done" "t-card-contract-paths-exist")
+     ("card-contract-identifiers-exist" "done" "t-card-contract-identifiers-exist")
+     ("card-contract-red-at-base" "done" "t-card-contract-red-at-base")
+     ("card-defect-rate-on-board" "done" "t-card-defect-rate-on-board")
+     ("card-defect-holds-counted" "done" "t-card-defect-holds-counted")
+     ))
+  (:id "t-card-verb" :type :task :title "nova-sprint card render, lint and verify: a brief rendered from a card spec with every fact pulled from BASE (PATHS by glob, declarations and § sections quoted verbatim with file:line, cited files by sha256), linted, and verified red at BASE (docs/CARD-KIT.md)" :state :done :evidence ("modules/cardkit/cardkit_test.go" "modules/verbs/card_test.go") :note "PR rowan/card-verb, 2026-12-01. Project half (schema extraction, referee contract, fact sheets) is an adapter in mas-bandwidth/schema-referee calibration/gen/card_adapter.py")
+  (:id "t-card-contract-paths-exist" :type :task :title "add refuses a brief that cites a repository path or a § heading absent at its stream's base: card lint run in process as the card contract" :state :todo :note "2026-11-30: 9 of the recorded p03 brief defects were paths or sections absent at BASE (docs/briefs/<lang>/, testdata/golden/, a spec §6.4). The stream names the repository and base; add reads the tree through Origin.Tree and Origin.File")
+  (:id "t-card-contract-identifiers-exist" :type :task :title "add refuses a brief whose identifiers shown as code are neither at its base nor declared by the brief (class A and C of docs/CARD-KIT.md)" :state :todo :note "wrong interfaces typed from memory were 6 of the recorded defects; render pulls them, lint is the backstop for hand text")
+  (:id "t-card-contract-red-at-base" :type :task :title "A card is proved red at base inside PATHS before it is dealt: the gate at base fails, the red names a PATHS file or a stub, and no error line points at a shared file, another slot's file or the environment (card verify through a bench's nova-reserve and wall)" :state :todo :note "classes D and E: a red from the shared generator or an unlanded slot cannot be fixed inside PATHS. Today card verify runs a given bench command; the worker's staging path is the natural home")
+  (:id "t-card-defect-rate-on-board" :type :task :title "The board shows the brief-defect rate by class (A to J of docs/CARD-KIT.md) per stream: each brief-defect hold carries its class, and the rate is holds per card dealt" :state :todo :note "Glenn, 2026-11-30: \"we need to learn our lessons from this not just for inky, but in how we write and check cards\"; the rate says whether mechanization is working")
+  (:id "t-card-defect-holds-counted" :type :task :title "brief-defect holds are counted per card dealt and shown in show <card>, stats and the board (a card that comes back brief-defect twice is named to the coordinator)" :state :todo :note "finish --failed --reason \"brief-defect: ...\" holds a card today; nothing counts them")
   (:id "t-admission-refuses-functional-done-when" :type :task :title "add refuses a DONE-WHEN that runs functional tests, which cannot run inside the wall" :state :todo)
   (:id "t-deal-skips-old-binary-rows" :type :task :title "The dealer never deals to a row whose advertised binary is older than the run's version" :state :todo)
   (:id "t-missing-toolchain-refuses" :type :task :title "A missing toolchain inside the wall is a refusal at admission or a fault, never a bounce" :state :todo)
