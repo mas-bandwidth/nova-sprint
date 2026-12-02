@@ -55,6 +55,10 @@ type Row struct {
 type Stream struct {
 	Name string
 	Held bool
+	// Trial: a trial stream's (store.StreamTrial): a work consumer's ok
+	// ends the producer done, measured, with no review and no landing (its
+	// head is never pushed for a reader to fetch).
+	Trial bool
 }
 
 // Plan is what a legal move writes: layer 1's conditions and writes, applied
@@ -185,6 +189,17 @@ type (
 		Reason, Head string
 		Stream       Stream
 		Preempt      bool
+		// Scored: a trial's taken work consumer, its attempt started: it
+		// is not dealt again free; it ends done, result fail, its reason
+		// TrialWithdrawnPrefix and the withdraw's note, one bounce spent,
+		// the producer back for its next attempt (CARD-CONTRACT "Trial
+		// isolation": every started attempt is scored).
+		Scored bool
+		// Unstarted names a trial work consumer's trial-start cursor when
+		// the withdraw gives it back free: the plan holds only while the
+		// cursor is unwritten (store.CursorAbsent), so a give-back planned
+		// before the start fails its fence after it.
+		Unstarted string
 	}
 )
 
@@ -215,7 +230,9 @@ func RowFromStore(r store.Row, width int, tiers []string) Row {
 }
 
 // StreamFromStore is a store stream as the machine reads it.
-func StreamFromStore(s store.Stream) Stream { return Stream{Name: s.Name, Held: s.Held} }
+func StreamFromStore(s store.Stream) Stream {
+	return Stream{Name: s.Name, Held: s.Held, Trial: s.Isolation == store.StreamTrial}
+}
 
 // Stream events. HoldStream holds the stream and parks, in the same op,
 // the ready producers named (the caller passes every ready producer of the
@@ -403,3 +420,23 @@ func Returned(row, why string) string {
 // The levels a producer's priority may take, lowest first; read consumers
 // occupy a rung between high and critical in the deal order (policy's).
 var Levels = []string{"low", "normal", "high", "critical", "blocker"}
+
+// TrialWithdrawnPrefix starts the reason of a trial attempt withdrawn
+// after it started (a coordinator's hold, drop or release, its deadline, its
+// row gone): scored a fail, counted as an attempt, never dealt again; only
+// the coordinator's nova-sprint trial invalidate excludes it from scoring.
+const TrialWithdrawnPrefix = "trial attempt withdrawn, scored a fail:"
+
+// ScoredNote is a withdraw's reason as a scored trial attempt's note: the
+// release words ("released: ", "dealt again, branch and head kept") cut, as
+// the attempt is neither released nor dealt again.
+func ScoredNote(reason string) string {
+	r := strings.TrimPrefix(reason, ReleasedPrefix)
+	if rest, ok := strings.CutPrefix(r, strings.TrimPrefix(ReturnedPrefix, ReleasedPrefix)); ok {
+		r = "its row " + rest
+	}
+	for _, tail := range []string{"; dealt again, branch and head kept", "; dealt again, in hand"} {
+		r = strings.TrimSuffix(r, tail)
+	}
+	return strings.TrimSpace(r)
+}

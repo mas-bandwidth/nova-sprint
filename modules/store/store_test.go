@@ -450,3 +450,18 @@ func TestRound21Hash(t *testing.T) {
 		assert.Contains(t, schemaSQL, drop, "round 22 drops %s", col)
 	}
 }
+
+// round34Hash is the hash of round 34's schema.sql, kept in testdata: its
+// streams have no trial setting, which this build's schema adds (round 35:
+// a trial stream). Unit: reads a file in the package, no store.
+func TestRound34Hash(t *testing.T) {
+	t.Parallel()
+	old, err := os.ReadFile("testdata/schema-round34.sql")
+	require.NoError(t, err)
+	assert.Equal(t, round34Hash, hashSchema(string(old)))
+	assert.NotEqual(t, round34Hash, schemaHash)
+	assert.Contains(t, string(old), "ADD COLUMN IF NOT EXISTS land")
+	assert.NotContains(t, string(old), "referee_dir")
+	assert.Contains(t, schemaSQL, "ADD COLUMN IF NOT EXISTS referee_dir")
+	assert.True(t, knownOlder(round34Hash))
+}

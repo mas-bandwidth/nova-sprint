@@ -138,16 +138,18 @@ func OSKillJob(root, jobDir string, grace time.Duration) (int, error) {
 }
 
 // jobDirOfRoot_internal refuses a directory that is not one job's of the
-// worker at root: exactly <root>/jobs/<consumer>, or a probe's,
+// worker at root: exactly <root>/jobs/<consumer>, a trial's worker-only
+// <root>/trial/<consumer>/<dir> or its candidate run's .../cand/<run>
+// (trial.go), or a probe's,
 // <root>/probes/<row>/<model>. A record whose consumer is "" or ".." names
 // <root>/jobs or root itself, whose marks would match every job's.
 func jobDirOfRoot_internal(root, jobDir string) error {
 	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(jobDir))
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	ok := err == nil && root != "" && jobDir != "" && !slices.ContainsFunc(parts, func(p string) bool { return p == "" || p == "." || p == ".." }) &&
-		(len(parts) == 2 && parts[0] == "jobs" || len(parts) == 3 && parts[0] == "probes")
+		(len(parts) == 2 && parts[0] == "jobs" || len(parts) == 3 && parts[0] == "probes" || (len(parts) == 3 || len(parts) == 4) && parts[0] == TrialDir)
 	if !ok {
-		return fmt.Errorf("refused to end the processes of %q: not a job directory of the worker at %s (<root>/jobs/<consumer> or <root>/probes/<row>/<model>)", jobDir, root)
+		return fmt.Errorf("refused to end the processes of %q: not a job directory of the worker at %s (<root>/jobs/<consumer>, a trial's <root>/trial/<consumer>/<dir>[/<run>] or <root>/probes/<row>/<model>)", jobDir, root)
 	}
 	return nil
 }

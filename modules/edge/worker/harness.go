@@ -260,7 +260,7 @@ func (h *ClaudeHarness) Command(j Job) ([]string, []string) {
 		cfgDir := cmp.Or(h.ConfigDir, filepath.Join(j.JobDir, "home", ".claude"))
 		env = append(env,
 			"ANTHROPIC_BASE_URL="+ProxyRouteURL(j.ProxyAddr, provider),
-			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(j.Consumer),
+			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(proxyIdent_internal(j)),
 			"ANTHROPIC_MODEL="+id,
 			"ANTHROPIC_SMALL_FAST_MODEL="+id,
 			"CLAUDE_CONFIG_DIR="+cfgDir,
@@ -315,7 +315,7 @@ func (h *CodexHarness) Command(j Job) ([]string, []string) {
 func (h *OpenCodeHarness) Command(j Job) ([]string, []string) {
 	argv := append(append([]string{"opencode", "run"}, modelFlag_internal(j, "")...), buildPrompt_internal(j))
 	env := baseWallEnv_internal(j)
-	if cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
+	if cfg := OpenCodeConfig(j.ProxyAddr, proxyIdent_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
 		env = append(env, "OPENCODE_CONFIG_CONTENT="+cfg)
 	}
 	return argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr)
@@ -419,7 +419,7 @@ func openCodeConfigRefusal_internal(v string) error {
 // OpenCodeConfig and the wall's check is never a bare "not in the
 // harness's model list".
 func (h *OpenCodeHarness) WallRefusal(j Job) error {
-	cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model))
+	cfg := OpenCodeConfig(j.ProxyAddr, proxyIdent_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model))
 	if j.ProxyAddr == "" || cfg == "" {
 		return nil
 	}
@@ -453,6 +453,8 @@ func buildPrompt_internal(j Job) string {
 	fmt.Fprintf(&b, "consumer=%s kind=%s stream=%s tier=%s\n", j.Consumer, j.Kind, j.Stream, j.Tier)
 	if j.Kind == "read" {
 		fmt.Fprintf(&b, "mode=read head=%s (detached checkout; do not edit tracked files)\n", j.Head)
+	} else if j.Trial {
+		fmt.Fprintf(&b, "mode=trial start=%s (a plain tree with no git: edit files, run no git)\n", cmp.Or(j.PriorHead, j.BaseSHA))
 	} else {
 		fmt.Fprintf(&b, "branch=%s base_sha=%s prior_head=%s\n", j.Branch, j.BaseSHA, j.PriorHead)
 	}
@@ -644,6 +646,30 @@ type WallConfig struct {
 	// SDKEnv is the bench's ~/sdk/env.sh, found at start: every wall
 	// command gets what it exports (sdkWallEnv_internal).
 	SDKEnv string
+	// SDKRoots are the bench's SDK roots (~/sdk, as it resolves): a
+	// trial's read list may name the toolchains under one, never a root
+	// itself or what holds it, nor its serialize* trees (trialReads_internal).
+	SDKRoots []string
+	// Own are the worker's own directories (a flag and its directory, as
+	// CheckWallReads takes them); WorkerRoot is its --root (jobs, kept
+	// referees and records, its clones, the referee logs) and SiblingsRoot
+	// the staged siblings' trees: a trial's walls reach none of them.
+	Own                      [][2]string
+	WorkerRoot, SiblingsRoot string
+	// GOOS is the OS whose nova-sandbox system roots a trial is held to
+	// (SystemRootOf); "" is this one (a unit test names another).
+	GOOS string
+	// MinimalRoots are the bench's nova-sandbox minimal system roots as it
+	// reports them (trialSandbox_internal), set on a trial wall's config:
+	// a closed directory under one is refused.
+	MinimalRoots []string
+	// Inner is put between nova-reserve and nova-sandbox: a trial's reaper
+	// with the command's bound (ReapMain --bound), so the bound runs from
+	// the command's start once a slot is held, never from the wait.
+	Inner []string
+	// OutputMax caps a wall command's output (edge.Cmd.MaxBytes; 0: edge's
+	// default), the candidate runs' response bound.
+	OutputMax int
 }
 
 // stepReserveWait_internal is how long a step after the harness (the seal,
@@ -684,7 +710,8 @@ func BuildWallArgv(cfg WallConfig, j Job, env, harnessArgv []string) []string {
 	if j.SlotWeight > 0 {
 		argv = append(argv, "--slots", strconv.Itoa(j.SlotWeight))
 	}
-	argv = append(argv, "--wait", cmp.Or(cfg.ReserveWait, 5*time.Second).String(), "--why", cmp.Or(j.Consumer, "probe"), "--", cmp.Or(cfg.SandboxBin, "nova-sandbox"))
+	argv = append(argv, "--wait", cmp.Or(cfg.ReserveWait, 5*time.Second).String(), "--why", cmp.Or(j.Consumer, "probe"), "--")
+	argv = append(append(argv, cfg.Inner...), cmp.Or(cfg.SandboxBin, "nova-sandbox"))
 	argv = append(argv, sandboxFlags_internal(cfg, j, env)...)
 	return append(append(argv, "--"), harnessArgv...)
 }
@@ -701,9 +728,12 @@ func sandboxFlags_internal(cfg WallConfig, j Job, env []string) []string {
 	}
 	add("--write", append([]string{j.JobDir}, append(slices.Clone(cfg.WritePaths), j.Needs.Writes...)...))
 	add("--read", cfg.ReadPaths)
-	if cfg.NetDeny && !j.Needs.NetOpen {
+	if j.Trial { // only the grants expose anything outside the minimal roots: Linux's /opt holds the SDK, serialize among it
+		flags = append(flags, "--system-roots", "minimal")
+	}
+	if (cfg.NetDeny && !j.Needs.NetOpen) || j.Trial { // a trial's wall denies the network whatever the config says
 		flags = append(flags, "--net-deny")
-		if j.Needs.Proxy && j.ProxyAddr != "" {
+		if j.Needs.Proxy && j.ProxyAddr != "" && (!j.Trial || !j.Needs.NetOpen) {
 			flags = append(flags, "--net-allow", j.ProxyAddr)
 		}
 	}

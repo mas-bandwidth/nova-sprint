@@ -31,6 +31,11 @@ func (t *tick) holds() {
 				continue
 			}
 			switch {
+			case why == "not hooked in" && c.State == "working" && t.v.TrialStarted(id):
+				// a started trial attempt stays its row's while the row is
+				// only unhooked (its worker restarting): the worker scores
+				// it when it hooks in again; the deadline, a silent row and
+				// a row gone still score it a fail
 			case why != "":
 				t.group("withdraw", id, t.withdraw(id, card.ReleasedPrefix+card.Returned(n, why)))
 			case c.State == "ready":

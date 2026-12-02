@@ -65,6 +65,9 @@ func (r *Runner) wakeLoop_internal(ctx context.Context, row string, hook WakeHoo
 		r.jobs.Wait()
 	}
 	tick := r.periodic_internal()
+	var health sync.WaitGroup
+	health.Go(func() { r.healthLoop_internal(loopCtx, row) }) // the provider probe, never inside a pass
+	defer func() { cancel(); health.Wait() }()
 	for {
 		if pending && !running {
 			pending, running = false, true
@@ -263,6 +266,7 @@ func (r *Runner) rehook_internal(ctx context.Context, row string) {
 // width. Each launch is claimed (in flight) before the pass returns, so the
 // next pass never starts it twice. unsent is the owed reports not sent.
 func (r *Runner) planPass_internal(ctx context.Context, row string) (next NextResponse, launches []launch_internal, unsent, err error) {
+	r.pruneTrials_internal(row)
 	resumes, unsent, err := r.recoverRow_internal(ctx, row)
 	if err != nil {
 		return NextResponse{}, nil, nil, err
@@ -311,7 +315,7 @@ func (r *Runner) claim_internal(ctx context.Context, c ConsumerSummary, resume *
 	r.running[c.ID] = cancel
 	var once sync.Once
 	done := func() {
-		once.Do(func() { r.mu.Lock(); delete(r.running, c.ID); r.mu.Unlock(); cancel() })
+		once.Do(func() { r.mu.Lock(); delete(r.running, c.ID); r.releaseTrial_internal(c.ID); r.mu.Unlock(); cancel() })
 	}
 	return launch_internal{ctx: runCtx, c: c, resume: resume, done: done}, true
 }
@@ -405,6 +409,15 @@ func (r *Runner) prepare_internal(next NextResponse, l launch_internal) prepared
 	info, err := r.Sprint.Take(l.ctx, next.Row, l.c.ID, l.c.Gen)
 	if err == nil {
 		err = checkReceipt_internal(info)
+	}
+	if why := r.trialTakeGate_internal(info); err == nil && why != "" {
+		// the bench cannot start a trial now (its provider down at the
+		// worker's gate, too little disk): no attempt starts, and the card
+		// goes back before it does
+		r.report("release of "+l.c.ID, r.Sprint.Release(l.ctx, next.Row, l.c.ID, l.c.Gen, "", why))
+		r.logStep_internal(next.Row, l.c.ID, "take", why, 0)
+		p.end = true
+		return p
 	}
 	if errors.Is(err, ErrReceipt) {
 		p.end, p.err = true, r.refuseReceipt_internal(l.ctx, jobDir, next, l.c, err)

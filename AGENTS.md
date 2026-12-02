@@ -47,7 +47,8 @@ Every change keeps all four, for friend rows and bench rows alike
    AutoRetire and ReNamedComesBack; `modules/run/retire_test.go`,
    `modules/edge/worker/rehook_test.go`.
 
-`tla/RowAlive.tla` is not yet trace-bound to the code (owed).
+`tla/RowAlive.tla` and `tla/TrialIsolation.tla` are not yet trace-bound to
+the code (owed).
 
 A change that needs to break one of them is Glenn's decision, asked first.
 

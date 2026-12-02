@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"bytes"
 	"cmp"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -34,6 +36,11 @@ type (
 		// model), and none is sent.
 		API   string
 		NoKey bool
+		// HealthKey is the provider's health key, a key of its own apart
+		// from the attempts' (the key's name with _HEALTH, when the worker's
+		// environment holds it): the only key the health probe sends, so the
+		// probe never shares the attempts' key or rate limit. nil: none.
+		HealthKey func() (string, error)
 	}
 	KeyProxy struct {
 		Routes     map[string]ProxyRoute
@@ -42,6 +49,30 @@ type (
 		mu         sync.Mutex
 		tick       int                        // numbers each request sent and each status recorded, in the order they happen
 		lastStatus map[string]status_internal // per job (ProxyKey's consumer)
+		// bound are the trial runs' idents (Bind), each to its consumer.
+		bound map[string]string
+		// Strict: a trial's proxy. It serves only a request carrying a
+		// bound ident, a POST to an inference endpoint
+		// (trialPathAllowed_internal); anything else is refused, 403, with
+		// no status recorded. Parent: the proxy whose routes and transport
+		// it uses (nil: its own).
+		Strict bool
+		Parent *KeyProxy
+		// OnUpstream hears each upstream request's outcome by route (ok:
+		// answered; else 402, 429, 5xx or no answer): the worker's provider
+		// health, which only gates the deal of a trial card.
+		OnUpstream func(route string, ok bool)
+		// A trial run's proxy is bound to its card: Route the only route it
+		// serves, Model the only model a request body may name (its
+		// "model", the card's model or its part after the route); at most
+		// MaxRequests requests and MaxTokens tokens (the usage its
+		// responses report) in the run, then every request is refused
+		// (0: no cap). runRequests and runTokens are the run's so far.
+		Route, Model             string
+		MaxRequests, MaxInFlight int
+		MaxTokens                int64
+		runRequests, inFlight    int
+		runTokens                int64
 	}
 	// status_internal is a job's provider status and the tick it was recorded at.
 	status_internal struct{ code, at int }
@@ -49,6 +80,18 @@ type (
 
 // maxBody_internal is the most of one response body the proxy passes on.
 const maxBody_internal = 16 << 20
+
+// observe_internal tells the proxy's OnUpstream (the worker's provider
+// health) what an upstream request to route came to: answered, or failed
+// (402, 429, 5xx, no answer). A trial run's proxy tells nothing.
+func (p *KeyProxy) observe_internal(route string, ok bool) {
+	if p != nil && p.Parent != nil {
+		return // a trial run's traffic is the attempt's: it never decides the provider's health
+	}
+	if p != nil && p.OnUpstream != nil {
+		p.OnUpstream(route, ok)
+	}
+}
 
 // RecordStatus keeps code as job's last provider status: a failure (402,
 // 429, 5xx, a response cut short as 502). An answered request ends it only
@@ -98,21 +141,133 @@ func (p *KeyProxy) answered_internal(job string, sent int) {
 	}
 }
 
-// jobOf_internal is the job a request's placeholder key names ("" for the
-// bare placeholder), sent as a Bearer token or, by an Anthropic client, in
-// x-api-key.
-func jobOf_internal(r *http.Request) string {
-	if job, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ProxyKey("")); ok {
-		return job
+// identOf_internal is the ident a request's placeholder key names ("" for
+// the bare placeholder), sent as a Bearer token or, by an Anthropic client,
+// in x-api-key.
+func identOf_internal(r *http.Request) string {
+	if id, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ProxyKey("")); ok {
+		return id
 	}
-	job, _ := strings.CutPrefix(r.Header.Get("X-Api-Key"), ProxyKey(""))
-	return job
+	id, _ := strings.CutPrefix(r.Header.Get("X-Api-Key"), ProxyKey(""))
+	return id
+}
+
+// Bind ties ident (a trial run's whole ProxyToken) to consumer job: a
+// Strict proxy serves only bound idents. Unbind ends every ident of job.
+func (p *KeyProxy) Bind(job, ident string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bound == nil {
+		p.bound = map[string]string{}
+	}
+	p.bound[ident] = job
+}
+
+// Unbind ends every binding of consumer job (Bind).
+func (p *KeyProxy) Unbind(job string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for ident, j := range p.bound {
+		if j == job {
+			delete(p.bound, ident)
+		}
+	}
+}
+
+// jobOf_internal is the job a request records its status for, and whether
+// it carries a bound ident: the bound consumer of its whole ident (a
+// consumer id may hold dots, p.w1: an ident is never split), else the
+// ident itself, unbound.
+func (p *KeyProxy) jobOf_internal(r *http.Request) (string, bool) {
+	ident := identOf_internal(r)
+	if p == nil {
+		return ident, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if job, ok := p.bound[ident]; ok {
+		return job, true
+	}
+	return ident, false
+}
+
+// maxTrialBody_internal is the most of a trial request's body the run's
+// proxy reads (as it reads it): past it the request is refused.
+const maxTrialBody_internal = 4 << 20
+
+// runRefusal_internal is why a trial run's proxy refuses r to route ("" to
+// serve it): another route than the card's, a body naming another model
+// than the card's, or the run's request or token cap reached. The body is
+// read (within maxTrialBody_internal) and put back for the forward.
+func (p *KeyProxy) runRefusal_internal(r *http.Request, route string) string {
+	if p.Route != "" && route != p.Route {
+		return fmt.Sprintf("a trial run reaches only its card's route %s, not %s", p.Route, route)
+	}
+	if p.Model != "" {
+		// the upstream body is the proxy's, built from the card and the
+		// allowed fields of the attempt's (trial_proxy.go)
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxTrialBody_internal+1))
+		if err != nil || len(body) > maxTrialBody_internal {
+			return fmt.Sprintf("a trial request's body could not be read within its %d bytes", maxTrialBody_internal)
+		}
+		_, short, _ := strings.Cut(p.Model, "/")
+		built, err := trialBody_internal(r.URL.Path, body, cmp.Or(short, p.Model))
+		if err != nil {
+			return err.Error()
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(built)), int64(len(built))
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.MaxInFlight > 0 && p.inFlight >= p.MaxInFlight:
+		return fmt.Sprintf("the trial run has %d requests in flight, its most", p.MaxInFlight)
+	case p.MaxRequests > 0 && p.runRequests >= p.MaxRequests:
+		return fmt.Sprintf("the trial run's %d requests are spent", p.MaxRequests)
+	case p.MaxTokens > 0 && p.runTokens >= p.MaxTokens:
+		return fmt.Sprintf("the trial run's %d tokens are spent", p.MaxTokens)
+	}
+	p.runRequests++
+	p.inFlight++
+	return ""
+}
+
+// trialEndpoints_internal are the provider endpoints a trial's harness
+// calls (opencode's openai-compatible chat, Anthropic's messages and their
+// token count): nothing else, no file, batch or other storage or management
+// API, reaches a provider from a trial.
+var trialEndpoints_internal = []string{"/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"}
+
+// trialPathAllowed_internal: a trial's request is a POST to an inference
+// endpoint.
+func trialPathAllowed_internal(r *http.Request) bool {
+	return r.Method == http.MethodPost && slices.Contains(trialEndpoints_internal, r.URL.Path)
 }
 func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route, ok := p.resolveRoute_internal(r)
 	if !ok {
 		http.Error(w, "proxy refused: no route for this request: the harness's base URL is /<provider>/v1 for a --providers route", http.StatusBadGateway)
 		return
+	}
+	job, bound := p.jobOf_internal(r)
+	if p.Strict && (!bound || !trialPathAllowed_internal(r)) {
+		// a trial reaches only the inference endpoints, with its own run's
+		// ident; the refusal records nothing
+		http.Error(w, "proxy refused: a trial's harness reaches only "+strings.Join(trialEndpoints_internal, ", ")+" by POST, with its own run's key", http.StatusForbidden)
+		return
+	}
+	if p.Strict {
+		if why := p.runRefusal_internal(r, route.Name); why != "" {
+			http.Error(w, "proxy refused: "+why, http.StatusForbidden)
+			return
+		}
+		defer func() { p.mu.Lock(); p.inFlight--; p.mu.Unlock() }()
 	}
 	u, targetHost, err := resolveTargetURL_internal(route, r)
 	if err != nil {
@@ -136,10 +291,11 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if route.Key != nil {
 			cause = "the key source returned an empty key"
 		}
+		p.RecordStatus(job, http.StatusServiceUnavailable) // the worker's own evidence: its key is missing
 		http.Error(w, fmt.Sprintf("proxy refused: missing API key for route %s: %s", route.Name, edge.RedactN(cause, edge.FailureMax)), http.StatusServiceUnavailable)
 		return
 	}
-	p.forward_internal(w, r, u, route.API, key)
+	p.forward_internal(w, r, u, route.Name, route.API, key, job)
 }
 
 // resolveRoute_internal is the request's route: the first path segment when
@@ -149,6 +305,9 @@ func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *KeyProxy) resolveRoute_internal(r *http.Request) (ProxyRoute, bool) {
 	if p == nil {
 		return ProxyRoute{}, false
+	}
+	if p.Parent != nil {
+		return p.Parent.resolveRoute_internal(r)
 	}
 	p.rmu.RLock()
 	defer p.rmu.RUnlock()
@@ -283,6 +442,9 @@ func (p *KeyProxy) SetRoutes(providers []Provider, lookup func(string) (string, 
 		route := ProxyRoute{Name: pr.Name, UpstreamURL: pr.Upstream, AllowedHosts: []string{pr.Host}, API: pr.API, NoKey: pr.Key == ""}
 		if !route.NoKey {
 			route.Key = EnvKey(pr.Key, lookup)
+			if v, ok := lookup(pr.Key + HealthKeySuffix); ok && strings.TrimSpace(v) != "" {
+				route.HealthKey = EnvKey(pr.Key+HealthKeySuffix, lookup)
+			}
 		}
 		routes[pr.Name] = route
 	}
@@ -350,14 +512,7 @@ func resolveTargetURL_internal(route ProxyRoute, r *http.Request) (*url.URL, str
 	if base.Scheme == "" || base.Host == "" {
 		return nil, "", fmt.Errorf("proxy refused: invalid upstream URL %q for route %s: no scheme or host", edge.Redact(route.UpstreamURL), route.Name)
 	}
-	targetHost := base.Hostname()
-	if override := strings.TrimSpace(r.Header.Get("X-Target-Host")); override != "" {
-		targetHost = strings.ToLower(override)
-		if h, _, err := net.SplitHostPort(targetHost); err == nil {
-			targetHost = h
-		}
-		base.Host = override
-	}
+	targetHost := base.Hostname() // the route's upstream, never a header's: a request cannot name another host
 	joined := *base
 	reqPath := r.URL.Path
 	if !strings.HasPrefix(reqPath, "/") {
@@ -379,7 +534,7 @@ func hostAllowed_internal(host string, allowed []string) bool {
 	}
 	return false
 }
-func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, api, apiKey string) {
+func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, target *url.URL, routeName, api, apiKey, job string) {
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, target.String(), r.Body)
 	if err != nil {
 		http.Error(w, "proxy refused: invalid request: "+err.Error(), http.StatusBadRequest)
@@ -388,9 +543,18 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	// Accept-Encoding stays the transport's own: it asks for what it decodes
 	// itself, so the harness is sent plain bytes; the harness's forwarded, a
 	// cut body is a decompression error inside the harness.
-	for k, vals := range r.Header {
-		if !slices.Contains([]string{"AUTHORIZATION", "X-API-KEY", "X-NOVA-ROUTE", "X-TARGET-HOST", "HOST", "ACCEPT-ENCODING"}, strings.ToUpper(k)) {
-			outReq.Header[k] = slices.Clone(vals)
+	if p.Strict {
+		// a trial's request carries the proxy's own headers alone: never the
+		// attempt's (a beta, a provider's option)
+		outReq.Header.Set("Content-Type", "application/json")
+		if api == "anthropic" {
+			outReq.Header.Set("Anthropic-Version", "2023-06-01")
+		}
+	} else {
+		for k, vals := range r.Header {
+			if !slices.Contains([]string{"AUTHORIZATION", "X-API-KEY", "X-NOVA-ROUTE", "X-TARGET-HOST", "HOST", "ACCEPT-ENCODING"}, strings.ToUpper(k)) {
+				outReq.Header[k] = slices.Clone(vals)
+			}
 		}
 	}
 	switch {
@@ -402,31 +566,61 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 	}
 	outReq.Host = target.Host
 	sent := p.sent_internal()
-	resp, err := cmp.Or(p.Transport, upstream_internal).RoundTrip(outReq)
+	transport := p.Transport
+	if transport == nil && p.Parent != nil {
+		transport = p.Parent.Transport
+	}
+	resp, err := cmp.Or(transport, upstream_internal).RoundTrip(outReq)
 	if err != nil {
 		// a harness that hung up before the answer is no provider failure
 		if r.Context().Err() == nil {
-			p.RecordStatus(jobOf_internal(r), http.StatusBadGateway)
+			p.RecordStatus(job, http.StatusBadGateway)
+			p.observe_internal(routeName, false)
 		}
 		http.Error(w, "proxy upstream fault: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		p.RecordStatus(jobOf_internal(r), resp.StatusCode)
+		p.RecordStatus(job, resp.StatusCode)
+		p.observe_internal(routeName, false)
 	} else {
-		p.answered_internal(jobOf_internal(r), sent)
+		p.answered_internal(job, sent)
+		p.observe_internal(routeName, true)
 	}
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
+	sse := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
+	var tail []byte // the stream's last bytes, so an error event split across reads is seen
+	sseErr := false
+	use := trialUsage_internal{sse: sse}
+	if p.MaxTokens > 0 {
+		defer func() {
+			p.mu.Lock()
+			p.runTokens += use.Total()
+			p.mu.Unlock()
+		}()
+	}
 	buf, left := make([]byte, 32<<10), maxBody_internal
 	for {
 		n, readErr := resp.Body.Read(buf)
+		if p.MaxTokens > 0 && n > 0 {
+			use.Add(buf[:min(n, left)])
+		}
 		over := n > left
 		if over {
 			n = left
 		}
 		left -= n
+		if sse && n > 0 && !sseErr {
+			// a provider's error mid-stream (overloaded_error, api_error) is
+			// its status, as a status line would have been
+			tail = append(tail[max(0, len(tail)-64):], buf[:n]...)
+			if sseErrorEvent_internal(tail) {
+				sseErr = true
+				p.RecordStatus(job, http.StatusServiceUnavailable)
+			}
+		}
 		if n > 0 {
 			if _, err := w.Write(buf[:n]); err != nil {
 				reportTo(nil, "key proxy: the harness stopped reading its response", err)
@@ -455,7 +649,7 @@ func (p *KeyProxy) forward_internal(w http.ResponseWriter, r *http.Request, targ
 			// gets a broken connection, never a short body that ends cleanly.
 			reportTo(nil, "key proxy: response body cut short", readErr)
 			if r.Context().Err() == nil {
-				p.RecordStatus(jobOf_internal(r), http.StatusBadGateway)
+				p.RecordStatus(job, http.StatusBadGateway)
 			}
 			panic(http.ErrAbortHandler)
 		}
@@ -506,4 +700,77 @@ func (p *KeyProxy) ListenLoopback(addr string) (*http.Server, string, error) {
 		}
 	}()
 	return srv, ln.Addr().String(), nil
+}
+
+// sseErrorEvent_internal: b holds a server-sent error event (event: error,
+// or an event whose data is "type":"error").
+func sseErrorEvent_internal(b []byte) bool {
+	s := string(b)
+	return strings.Contains(s, "event: error") || strings.Contains(s, `"type":"error"`) || strings.Contains(s, `"type": "error"`)
+}
+
+// A trial run's caps at its proxy (KeyProxy.MaxRequests, MaxTokens): far
+// above an honest attempt's, a bound on one that spends.
+const (
+	TrialRunMaxRequests = 5000
+	TrialRunMaxInFlight = 8
+	TrialRunMaxTokens   = 200_000_000
+)
+
+// HealthKeySuffix names a provider's health key: its key's name with it.
+const HealthKeySuffix = "_HEALTH"
+
+// ErrNoHealthKey: the provider has no health key apart from the attempts'
+// key, so the worker does not probe it (health.go gates on the failures it
+// saw instead).
+var ErrNoHealthKey = errors.New("no health key apart from the attempts' key")
+
+// ProbeRoute is the worker's own health probe of provider (health.go): a GET
+// of its models list through its route with its health key, never the
+// attempts' key (ErrNoHealthKey without one; a provider that takes no key
+// is probed with none); nil when it answers below 500 and not 429.
+func (p *KeyProxy) ProbeRoute(ctx context.Context, provider string) error {
+	r := httptest_internal(ctx, provider)
+	route, ok := p.resolveRoute_internal(r)
+	if !ok {
+		return fmt.Errorf("no route %s", provider)
+	}
+	if !route.NoKey && route.HealthKey == nil {
+		return ErrNoHealthKey
+	}
+	u, _, err := resolveTargetURL_internal(route, r)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	if !route.NoKey {
+		key, err := route.HealthKey()
+		if err != nil || strings.TrimSpace(key) == "" {
+			return fmt.Errorf("the worker's health key for %s is missing (%v)", provider, err)
+		}
+		if route.API == "anthropic" {
+			req.Header.Set("X-Api-Key", strings.TrimSpace(key))
+		} else {
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
+		}
+	}
+	resp, err := cmp.Or(p.Transport, upstream_internal).RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }() // read nothing
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// httptest_internal is a probe's request through provider's route: its
+// models list.
+func httptest_internal(ctx context.Context, provider string) *http.Request {
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://probe/"+provider+"/v1/models", nil) // a fixed, valid URL
+	return r
 }

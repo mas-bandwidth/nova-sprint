@@ -67,7 +67,7 @@ func (r *Runner) recoverRow_internal(ctx context.Context, row string) ([]launch_
 // holders_internal is the row's working and final consumers by id, and
 // records who holds a branch (holds_internal): a final consumer's jobs
 // none, a working one's only at its gen or above; a withdrawn consumer's
-// job in flight is cancelled.
+// job in flight is cancelled (a trial's withdrawn attempt is done).
 func (r *Runner) holders_internal(next NextResponse) (map[string]ConsumerSummary, map[string]ConsumerSummary) {
 	workingByID, finalByID := map[string]ConsumerSummary{}, map[string]ConsumerSummary{}
 	for _, w := range next.Working {
@@ -77,7 +77,10 @@ func (r *Runner) holders_internal(next NextResponse) (map[string]ConsumerSummary
 	for _, f := range next.Final {
 		finalByID[f.ID] = f
 		r.markGone_internal(next.Epoch, f.ID, math.MaxInt)
-		if f.State == card.Fail {
+		// a withdrawn consumer's harness is stopped: a fail, and a trial's
+		// done (a started attempt withdrawn is scored done, result fail);
+		// its wall's slot is reset as the run ends (trialUserRun_internal)
+		if f.State == card.Fail || (f.State == card.Done && trialKept_internal(filepath.Join(r.RootDir, "jobs", f.ID))) {
 			r.cancelRunning_internal(f.ID)
 		}
 	}
@@ -129,6 +132,18 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 	}
 	p.job, _ = buildJob_internal(next, info, jobDir, r.ProxyAddr, r.Now())
 	p.rec = rec
+	if trialJob_internal(rec) && rec.TrialStarted && rec.State != JobHarvested {
+		// the worker restarted mid-attempt, its head not collected: the
+		// store decides (nova-sprint release): with the start's cursor
+		// written the attempt is scored a fail, without it (the worker
+		// died between its record and the cursor, so nothing launched) the
+		// card goes back with nothing spent. A harvested one is judged on
+		// its head.
+		p.end = true
+		r.logStep_internal(rec.Row, rec.Consumer, "resume", "trial attempt given to the store: the worker restarted before its head was collected", 0)
+		r.releaseNoBlame_internal(p.ctx, rec, "the worker restarted mid-attempt, before its head was collected")
+		return
+	}
 	p.job.PreMerge = rec.PreMerge // staging's, for the prompt of a job run again; a job staged again stages it afresh
 	r.logStep_internal(rec.Row, rec.Consumer, "resume", "from "+rec.State, 0)
 	switch {
@@ -158,6 +173,10 @@ func (r *Runner) prepareResume_internal(next NextResponse, p *prepared_internal)
 // next pass, whose push of the same head is skipped.
 func (r *Runner) releaseNoBlame_internal(ctx context.Context, rec JobRecord, why string) {
 	jobDir := filepath.Join(r.RootDir, "jobs", rec.Consumer)
+	// a trial attempt is released too: the store scores it a fail when its
+	// start's cursor is written (nova-sprint release of a started trial),
+	// and gives it back with nothing spent when not; nothing of a trial is
+	// pushed (harvestPartialPush_internal)
 	if fileExists_internal(jobDir) {
 		if pushed := r.harvestPartialPush_internal(ctx, jobDir, rec); pushed != "" {
 			rec.PushedHead = pushed

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -36,7 +37,11 @@ func runRelease(e *Engine, ctx context.Context, in *input, snap store.Snapshot) 
 		return "", herr
 	}
 	opID := consumerOpID("release", snap.Epoch, id, gen)
-	plan, err := withdraw(snap, []store.Card{c}, reason)
+	// a started trial attempt is never dealt again free: a release of it,
+	// its own worker's or the coordinator's, scores it a fail with the note;
+	// before the start it goes back with nothing spent (CARD-CONTRACT
+	// "Trial isolation")
+	plan, err := withdraw(snap, []store.Card{c}, reason, true)
 	if err != nil {
 		return "", err
 	}
@@ -75,8 +80,10 @@ func (e *Engine) releasedHead(ctx context.Context, snap store.Snapshot, c store.
 const ReleasedPrefix = card.ReleasedPrefix
 
 // withdraw is one plan withdrawing cards, each with its producer's stream
-// (a release into a held stream parks) and its last pushed head.
-func withdraw(snap store.Snapshot, cards []store.Card, reason string) (card.Plan, error) {
+// (a release into a held stream parks) and its last pushed head. With
+// scoreTrials a trial attempt its row took is scored a fail with the
+// reason (card.Withdraw.Scored), never released free.
+func withdraw(snap store.Snapshot, cards []store.Card, reason string, scoreTrials bool) (card.Plan, error) {
 	var plans []card.Plan
 	for _, c := range cards {
 		p := snap.Cards[c.Of]
@@ -85,6 +92,12 @@ func withdraw(snap store.Snapshot, cards []store.Card, reason string) (card.Plan
 			head = c.Head
 		}
 		ev := card.Withdraw{Reason: ReleasedPrefix + reason, Head: head, Stream: card.StreamFromStore(snap.Streams[p.Stream])}
+		switch {
+		case scoreTrials && trialTaken(snap, c):
+			ev = card.Withdraw{Reason: card.ScoredNote(reason), Stream: ev.Stream, Scored: true}
+		case c.Kind == "work" && snap.Streams[p.Stream].Isolation == store.StreamTrial:
+			ev.Unstarted = steps.TrialStartCursor(snap.Epoch, c.ID) // free only while its start is unwritten
+		}
 		plan, why := card.MoveConsumer(card.FromStore(c), card.FromStore(p), consumersOf(snap, p.ID), card.RowFromStore(snap.Rows[c.Holder], 0, nil), ev)
 		if why != nil {
 			return card.Plan{}, moved(why, c.ID)
@@ -96,6 +109,14 @@ func withdraw(snap store.Snapshot, cards []store.Card, reason string) (card.Plan
 		return card.Plan{}, refuse(why.Reason, "release the cards one at a time: nova-sprint release <card>@<gen>")
 	}
 	return plan, nil
+}
+
+// trialTaken: c is a trial stream's work consumer whose attempt started
+// (its worker wrote the trial-start cursor, nova-sprint trial start), so
+// it is never dealt again free.
+func trialTaken(snap store.Snapshot, c store.Card) bool {
+	_, started := snap.Cursors[steps.TrialStartCursor(snap.Epoch, c.ID)]
+	return c.Kind == "work" && started && snap.Streams[snap.Cards[c.Of].Stream].Isolation == store.StreamTrial
 }
 
 func live(c store.Card) bool {

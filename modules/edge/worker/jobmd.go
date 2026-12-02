@@ -27,6 +27,8 @@ func writeJobMD_internal(j Job) error {
 	fmt.Fprintf(&b, "repository: %s\nbase: %s at %s\n", j.Repo, cmp.Or(j.Base, "-"), cmp.Or(j.BaseSHA, "-"))
 	if j.Kind == "read" {
 		fmt.Fprintf(&b, "checkout: %s (detached at %s, the head under review)\n", j.WorktreeDir, j.Head)
+	} else if j.Trial {
+		fmt.Fprintf(&b, "tree: %s (a plain copy of %s: no git, no history, no network but the model)\n", j.WorktreeDir, cmp.Or(j.PriorHead, j.BaseSHA))
 	} else {
 		fmt.Fprintf(&b, "checkout: %s (on branch %s, at %s)\n", j.WorktreeDir, j.Branch, cmp.Or(j.PriorHead, j.BaseSHA))
 	}
@@ -77,7 +79,11 @@ func preMergeNote_internal(j Job) string {
 	if len(pm.Unmarked) > 0 {
 		note += "These conflicted with no marker (a binary file, or one deleted on one side), and are as the prior head had them: compare each with " + base + "'s (git show " + pm.Tip + ":<path>) and take what the card needs:\n  " + strings.Join(pm.Unmarked, "\n  ") + "\n"
 	}
-	return note + "You must resolve every one of them first, keeping the card's intent and the base's changes, and commit the resolution: the worker fails a head that still holds a conflict marker in these files. Never hand-merge a file under generated/: resolve its sources, then regenerate it with the repo's generator."
+	note += "You must resolve every one of them first, keeping the card's intent and the base's changes, and commit the resolution: the worker fails a head that still holds a conflict marker in these files. Never hand-merge a file under generated/: resolve its sources, then regenerate it with the repo's generator."
+	if j.Trial { // a trial's tree has no git: the worker collects the resolution
+		note = strings.NewReplacer(" (git show "+pm.Tip+":<path>)", "", ", and commit the resolution", "").Replace(note)
+	}
+	return note
 }
 
 // finishRules_internal is how j finishes on a bench, word for word the
@@ -127,6 +133,9 @@ func finishRules(j Job, k *KinFinish) string {
 				"   {\"result\":\"fault\",\"reason\":\"<why>\"}: you could not judge it (a tool or a missing input).\n" +
 				routeFault_internal() +
 				"A run that exits without " + res + " is reported a fault.\n"
+		}
+		if j.Trial {
+			return trialFinishRules_internal(j, res)
 		}
 		return "1. Commit your work in " + j.WorktreeDir + " on branch " + j.Branch + " (git add, then git commit -F <message file>). Run no git push and no gh: the worker pushes the branch after you exit, and the landing opens the pull request.\n" +
 			"   Never rebase or reset the branch: the head must descend from where this attempt started, or the worker refuses it; the worker brings it onto the base after you exit.\n" +
@@ -212,4 +221,18 @@ func kinIdentity(j Job) string {
 // with that reason, for the coordinator instead of dealing it again (defect 48).
 func routeFault_internal() string {
 	return fmt.Sprintf("   {\"result\":\"fault\",\"reason\":\"%s <route> <what is missing>\"}: the work needs a route or device this bench lacks (a tool, a device, a network); <route> is one word, the name a brief declares with %s: <route>. The card waits for the coordinator instead of being dealt again.\n", card.MissingRoute, card.RouteField)
+}
+
+// trialFinishRules_internal is how a trial attempt finishes (trial.go):
+// it edits a plain tree, and the worker collects, tests and judges it.
+func trialFinishRules_internal(j Job, res string) string {
+	return "1. Edit the files in " + j.WorktreeDir + ". It is a plain copy of the card's start, with no git repository, no history and no other branch; run no git. The wall reaches only the model: there is no network.\n" +
+		"   When you exit, the worker takes what you changed inside the card's paths (" + strings.Join(j.Paths, ", ") + "). Anything you change or create outside them is discarded, never tested.\n" +
+		"2. Run every done-when command in " + j.WorktreeDir + "; each must exit 0.\n" +
+		streamGatesRule_internal(j, false) +
+		"3. Write " + res + ", then exit 0. Its forms:\n" +
+		"   {\"result\":\"ok\"}: the work is done and every done-when command is green.\n" +
+		"   {\"result\":\"fail\",\"reason\":\"<what is not done, and why>\"}: you could not finish it; say what you found.\n" +
+		refuted_internal("{\"result\":\"fail\",\"reason\":\"refuted: <what you tried, and what it showed>\"}") +
+		"The worker runs every done-when command at the head it collected, then the stream's own checks: those decide the result, not " + res + ".\n"
 }

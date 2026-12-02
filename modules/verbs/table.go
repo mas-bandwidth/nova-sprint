@@ -142,9 +142,9 @@ func startVerbs() []*verb {
 
 func workVerbs() []*verb {
 	return []*verb{
-		{name: "take", group: "work", role: roleWorker, usage: "<card>@<gen> --as <row> [--epoch <e>] [--json]", flags: "json", min: 1, max: 1, run: runTake, cards: ownCards,
+		{name: "take", group: "work", role: roleWorker, usage: "<card>@<gen> --as <row> [--epoch <e>] [--json] [--isolation trial]", flags: "json isolation=", min: 1, max: 1, run: runTake, cards: ownCards,
 			about: "acknowledges a card dealt to you (it is in your hand from the deal; this stops the nudges) and prints the brief, the repository and the finish or read command; a repeat prints the same and writes nothing",
-			needs: []string{"not dealt to this row at this generation: nova-sprint next --as <row>", "withdrawn or reported already: nova-sprint next --as <row>", "the row not in nova-config, or not serving the tier: nova-config", "no commit identity: the coordinator runs nova-sprint identity"}},
+			needs: []string{"not dealt to this row at this generation: nova-sprint next --as <row>", "withdrawn or reported already: nova-sprint next --as <row>", "the row not in nova-config, or not serving the tier: nova-config", "no commit identity: the coordinator runs nova-sprint identity", "a work card of a trial stream to a caller without --isolation trial (a friend row, an older bench worker): release it"}},
 		{name: "finish", group: "work", role: roleWorker, usage: "<card>@<gen> --head <sha> --as <row> [--epoch <e>] [--usage '<words>'] [--cost <usd>] | <card>@<gen> --failed --reason <why> --as <row>", flags: reportFlags + " failed", min: 1, max: 1, run: runReport, cards: ownCards,
 			about: "reports a work card done at a head pushed to its branch, or failed with the reason; a reason whose first word is refuted (the red test cannot fail at the base) or brief-defect (the brief cannot be met as written) holds the card for the coordinator instead of dealing it again: --failed --reason \"refuted: <what was tried, and what it showed>\"", more: usageHelp,
 			needs: []string{"not the holder: nova-sprint show <card>", "not a full sha", "not on the dealt branch at origin: git push origin <branch>", "the head is the base: do the work", "a commit since the base by another author or committer email: the two git config lines hook prints, then rewrite those commits"}},
@@ -157,6 +157,9 @@ func workVerbs() []*verb {
 		{name: "release", group: "work", role: roleWorker, usage: "<card>@<gen> --reason <why> --as <you> [--epoch <e>] [--head <sha>] [--dry-run]", flags: "reason= head= dry-run", min: 1, max: 1, run: runRelease, cards: ownCards,
 			about: "gives a card back to the queue, its pushed branch kept; another row's card is the coordinator's",
 			needs: []string{"no reason: --reason <why>", "another holder's card, and you are not the coordinator: ask the coordinator"}},
+		{name: "trial start", group: "work", role: roleWorker, usage: "<card>@<gen> --as <you> [--epoch <e>]", max: 1, min: 1, run: runTrialStart, cards: ownCards,
+			about: "marks your trial work consumer's attempt started, just before its harness launches (its pre-start checks passed): from then a withdraw scores it a fail, before it the card goes back with nothing spent, and an invalidation's window covers it by this time (CARD-CONTRACT \"Trial isolation\")",
+			needs: []string{"not your working trial work consumer at that generation: nova-sprint show <card>", "not taken: nova-sprint take <card>@<gen> --isolation trial"}},
 		{name: "beat", group: "work", role: roleWorker, usage: "--load1 <loadavg> [--cpu-peak <percent>] --cores <n> --slots-used <n> --slots-total <n> [--tiers <t,t>] --as <row>", flags: "load1= cpu-peak= cores= slots-used= slots-total= tiers=", max: 0, run: runBeat, cards: noCards,
 			about: "the worker's heartbeat: the bench's 1-minute load average, its cores, its nova-reserve slots and the tiers its harness serves, for the board's load cell and the roster's width and tiers; writes nothing when it repeats the last beat",
 			needs: []string{"not hooked in: nova-sprint hook --as <row> --role worker", "a flag missing or not a number: nova-sprint help beat"}},

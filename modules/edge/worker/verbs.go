@@ -65,6 +65,14 @@ type (
 		Deadline                                                                                int    // seconds, from policy's timeouts().consumer[tier]
 		CommitName                                                                              string `json:"commit_name"`  // the sprint's commit identity (store.Identity): every
 		CommitEmail                                                                             string `json:"commit_email"` // commit of the job is authored and committed as it
+		// Isolation is "trial" on a work card of a trial stream, with its
+		// referee (trial.go); the worker keeps the referee outside the job
+		// directory and the receipt there without it.
+		Isolation      string `json:"isolation,omitempty"`
+		Referee        string `json:"referee,omitempty"`
+		RefereeDir     string `json:"referee_dir,omitempty"`
+		RefereeBaseRed bool   `json:"referee_base_red,omitempty"`
+		TrialRead      string `json:"trial_read,omitempty"` // the trial's toolchain allow-list (trialReads_internal)
 	}
 	ReportRequest struct {
 		Epoch, Gen                                             int
@@ -83,6 +91,11 @@ type (
 		// neither ok nor fail, no fault and no bounce (`nova-sprint release`);
 		// head, when not empty, is the partial head the worker pushed.
 		Release(ctx context.Context, row, consumer string, gen int, head, reason string) error
+	}
+	// TrialStarter writes a trial work consumer's store-visible start
+	// (`nova-sprint trial start`), just before its harness launches.
+	TrialStarter interface {
+		TrialStart(ctx context.Context, row, consumer string, gen int) error
 	}
 	CLISprintClient struct {
 		Exec      edge.Exec
@@ -214,7 +227,7 @@ func (c *CLISprintClient) Next(ctx context.Context, row string) (NextResponse, e
 	return resp, nil
 }
 func (c *CLISprintClient) Take(ctx context.Context, row, consumer string, gen int) (TakeInfo, error) {
-	out, code, err := c.run_internal(ctx, c.argv_internal("take", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row, "--json"))
+	out, code, err := c.run_internal(ctx, c.argv_internal("take", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row, "--json", "--isolation", IsolationTrial)) // this worker isolates a trial attempt (trial.go)
 	var info TakeInfo
 	if cerr := c.classifyCLIError_internal(out, code, err); cerr != nil {
 		return info, cerr
@@ -278,6 +291,10 @@ func (c *CLISprintClient) Release(ctx context.Context, row, consumer string, gen
 		args = append(args, "--head", head)
 	}
 	out, code, err := c.run_internal(ctx, c.argv_internal(args...))
+	return c.classifyCLIError_internal(out, code, err)
+}
+func (c *CLISprintClient) TrialStart(ctx context.Context, row, consumer string, gen int) error {
+	out, code, err := c.run_internal(ctx, c.argv_internal("trial", "start", fmt.Sprintf("%s@%d", consumer, gen), "--epoch", strconv.Itoa(cmp.Or(c.Epoch, 1)), "--as", row))
 	return c.classifyCLIError_internal(out, code, err)
 }
 func (c *CLISprintClient) Beat(ctx context.Context, row string, hb Heartbeat) error {

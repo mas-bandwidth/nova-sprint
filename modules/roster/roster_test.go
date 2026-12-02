@@ -36,8 +36,8 @@ func TestLoad(t *testing.T) {
 	r, err := Load(context.Background(), fleet(), 8)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]Worker{
-		"hulk":  {Name: "hulk", Width: 8, Tiers: all, Harness: "nova-worker"},
-		"mini":  {Name: "mini", Width: 4, Tiers: all, Harness: "nova-worker"},
+		"hulk":  {Name: "hulk", Width: 8, Tiers: all, Harness: "nova-worker", OS: "linux"},
+		"mini":  {Name: "mini", Width: 4, Tiers: all, Harness: "nova-worker", OS: "darwin"},
 		"eight": {Name: "eight", Width: 8, Tiers: all, Harness: "nova-worker"},
 	}, r.Workers, "bench machines only; width min(cores, 8)")
 	assert.Equal(t, map[string]Kin{

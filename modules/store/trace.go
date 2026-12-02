@@ -26,15 +26,16 @@ import (
 //
 //   - Streams and every stream write (PutStream, SetStreamHeld,
 //     SetStreamMode, SetStreamForge, SetStreamGates, SetStreamLand,
-//     RemoveStream; mode and forge are round 22's, gates round 31's, the
-//     removal round 33's, land round 34's) and the
+//     RemoveStream, SetStreamIsolation; mode and forge are round 22's, gates
+//     round 31's, the removal round 33's, land round 34's, the trial
+//     setting round 35's) and the
 //     StreamHeld condition: the model has no streams. PutStream is dropped
 //     from a projected op (it is never refused for a value it carries); an
 //     op with another stream write or StreamHeld is not projected (TraceOp
 //     refuses it), since each can be refused as unchanged.
-//   - The AtSeq, RowsOnlySince and UnchangedSince conditions,
+//   - The AtSeq, RowsOnlySince, UnchangedSince and CursorAbsent conditions,
 //     SetActivePolicy, the policy's active flag, kind and name: not in the
-//     model; TraceOp refuses the first four.
+//     model; TraceOp refuses the first five.
 //   - Every card column no rule of the model reads (attempt, score, branch,
 //     head, pr, brief, prose, paths, done_when, reason, author, base_sha,
 //     prior_head, result, bounces, bounce_base, finding, review, cost, priced, usage,

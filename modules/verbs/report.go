@@ -1,10 +1,12 @@
 package verbs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -145,6 +147,9 @@ func (e *Engine) report(ctx context.Context, in *input, snap store.Snapshot, o o
 	if err := kindFits(in.verb, c, o); err != nil {
 		return store.Receipt{}, err
 	}
+	if c.Kind == "work" && o.result == "fault" && snap.Streams[c.Stream].Isolation == store.StreamTrial {
+		o.reason = trialFaultCap(snap, c, o.reason)
+	}
 	if c.Kind == "read" {
 		if err := readable(in.actor, c, snap, &o); err != nil {
 			return store.Receipt{}, err
@@ -248,4 +253,38 @@ func reportOutput(in *input, snap store.Snapshot, r store.Receipt, id string) (s
 		next = "nova-sprint next --as " + in.actor
 	}
 	return done(next, line), nil
+}
+
+// TrialFaultCap is how many faults a trial card's attempts may report
+// before the next holds it: a fault is dealt again with no attempt spent,
+// so whatever route an attempt finds to one, it buys at most this many
+// tries, and the next fault waits for the coordinator, named.
+const TrialFaultCap = 2
+
+// trialFaultCap is a trial work consumer's fault reason: as reported while
+// its card's earlier attempts reported fewer than TrialFaultCap faults;
+// past that, a missing-route fault ("trial-faults") that holds the card for
+// the coordinator, naming every fault's evidence, this one's last. A
+// reason already a route fault stands (it holds the card already).
+func trialFaultCap(snap store.Snapshot, c store.Card, reason string) string {
+	if _, route := card.RouteFault(reason); route {
+		return reason
+	}
+	var earlier []store.Card
+	for _, x := range snap.Cards {
+		if x.Of == c.Of && x.Kind == "work" && x.ID != c.ID && x.State == card.Done && x.Result == "fault" {
+			earlier = append(earlier, x)
+		}
+	}
+	if len(earlier) < TrialFaultCap {
+		return reason
+	}
+	slices.SortFunc(earlier, func(a, b store.Card) int { return cmp.Compare(a.ID, b.ID) })
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s trial-faults this trial card's fault %d (the cap is %d): the coordinator reads the evidence and decides;", card.MissingRoute, len(earlier)+1, TrialFaultCap)
+	for _, x := range earlier {
+		fmt.Fprintf(&b, " %s: %s;", x.ID, clip(x.Reason))
+	}
+	fmt.Fprintf(&b, " %s: %s", c.ID, clip(reason))
+	return b.String()
 }
