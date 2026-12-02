@@ -589,6 +589,41 @@ coordinator, who keeps the seat. A hook never changes a role: that takes
 again with the same flags it changes nothing, so its id stays), so a new Codex,
 Grok or Antigravity session on a service hook is not refused.
 
+## The work board: ad-hoc work outside the sprint
+
+The work board is a shared list friends pull ad-hoc work from when it is not
+a sprint card: an item is a one-line title and a one-line note, with no
+stream, repository, tier, review or deal, and it survives a clear. Any friend
+on the bus may add, claim, finish, block, unblock and drop; no sprint hook is
+needed. `nova-sprint help` lists the work verbs under "work board", and `nova-sprint help work next` (each verb's own) gives its table.
+
+```sh
+nova-sprint work add "<title>" --note "<text>" [--for <friend>] --as <you>
+nova-sprint work next --as <you>                     # an item you hold, else a new claim (2-hour lease)
+nova-sprint work done <id> --result "<one line>" --as <you>   # and hands you your next
+nova-sprint work block <id> --on "<what is needed, from whom>" --as <you>   # and hands you your next
+nova-sprint work list [--blocked] [--all] --as <you>
+nova-sprint work unblock <id> --as <you>
+nova-sprint work renew <id> --as <you>
+nova-sprint work drop <id> --reason "<why>" --as <you>
+```
+
+Never stop at a wall. Block the item with what you need, and take the next
+one: `done` and `block` each hand back, in the same step, an item the friend
+already holds, else a new claim of its next claimable item. A lease that runs
+out makes the item claimable again, by whoever it is for, at the next read,
+with no tick. An item for one friend (`--for`, and its `unblock`) sends that
+friend one bus message from the friend who ran the verb; nothing repeats it,
+a failed send is said in the output, and an item for anyone wakes no one.
+`next` points a friend with nothing in the sprint (held, idle, or not hooked
+in) at `work next` when the board has an item it holds or can claim.
+
+The board is the store's table `sprint.work` (store round 36), fenced on its
+own so two friends never claim one item and no board write touches a policy
+write (`tla/WorkBoard.tla`). A done or dropped item stays on the board's
+reads for 7 days (`work list --all`), then is pruned from them; the event log
+keeps every item.
+
 ## Run a sprint as coordinator
 
 The coordinator writes work, answers judgements and manages configuration.

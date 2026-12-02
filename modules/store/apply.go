@@ -37,6 +37,8 @@ type txn interface {
 	putJudgement(j Judgement) error
 	cursor(name string) (int64, bool, error)
 	putCursor(name string, seq int64) error
+	workItem(id string) (WorkItem, bool, error)
+	putWork(i WorkItem) error
 	stop() (Stop, error) // the sprint's stop, one value for the store
 	putStop(s Stop) error
 	identity() (Identity, error) // the identity the sprint commits as, one value for the store
@@ -289,7 +291,7 @@ func condOf(e Expect) cond {
 		return cond{func(c *checker) { c.num64("seq", v.Seq) }, func(w *work) (string, error) {
 			return w.since(v.Seq, func(e Event) string {
 				a := e.After
-				return when(a == nil || a.Epoch != 0 || a.Streams != nil || a.Cards != nil || a.Policies != nil || a.Judgements != nil || a.Cursors != nil || a.Stop != nil || a.Identity != nil, "more than rows")
+				return when(a == nil || a.Epoch != 0 || a.Streams != nil || a.Cards != nil || a.Policies != nil || a.Judgements != nil || a.Cursors != nil || a.Stop != nil || a.Identity != nil || a.Work != nil, "more than rows")
 			})
 		}}
 	case UnchangedSince:
@@ -333,6 +335,7 @@ func (u UnchangedSince) changed(e Event) string {
 		{u.Streams, a.Streams != nil, "streams"}, {u.Cards, a.Cards != nil, "cards"},
 		{u.Policies, a.Policies != nil, "policies"}, {u.Judgements, a.Judgements != nil, "judgements"},
 		{u.Stop, a.Stop != nil, "the stop"}, {u.Identity, a.Identity != nil, "the identity"},
+		{u.Work, a.Work != nil, "the work board"},
 	} {
 		if p.named && p.wrote {
 			return p.what
@@ -488,6 +491,11 @@ func (w *work) putCursor(name string, old int64, existed bool, seq int64) error 
 	return w.tx.putCursor(name, seq)
 }
 
+func (w *work) putWork(old WorkItem, existed bool, i WorkItem) error {
+	w.before.Work, w.after.Work = touch(w.before.Work, w.after.Work, i.ID, old, existed, i)
+	return w.tx.putWork(i)
+}
+
 func (w *work) putStop(old, s Stop) error {
 	if w.before.Stop == nil {
 		w.before.Stop = &old
@@ -518,8 +526,8 @@ func touch[K comparable, V any](before, after map[K]V, k K, old V, existed bool,
 // compact is the state with empty maps dropped, or nil when nothing is in it.
 func (s State) compact() *State {
 	s.Streams, s.Cards, s.Rows, s.Policies = nilIfEmpty(s.Streams), nilIfEmpty(s.Cards), nilIfEmpty(s.Rows), nilIfEmpty(s.Policies)
-	s.Judgements, s.Cursors = nilIfEmpty(s.Judgements), nilIfEmpty(s.Cursors)
-	if s.Epoch == 0 && s.Streams == nil && s.Cards == nil && s.Rows == nil && s.Policies == nil && s.Judgements == nil && s.Cursors == nil && s.Stop == nil && s.Identity == nil {
+	s.Judgements, s.Cursors, s.Work = nilIfEmpty(s.Judgements), nilIfEmpty(s.Cursors), nilIfEmpty(s.Work)
+	if s.Epoch == 0 && s.Streams == nil && s.Cards == nil && s.Rows == nil && s.Policies == nil && s.Judgements == nil && s.Cursors == nil && s.Stop == nil && s.Identity == nil && s.Work == nil {
 		return nil
 	}
 	return &s

@@ -45,6 +45,9 @@ func helpIndex() string {
 		"Before up: help and version run anywhere; up, check and every other verb need the acting name hooked in to the bus (NOVA_BUS_REDIS set, then nova-bus hook --as <you>). Every verb but help, version, up and check also needs the store up makes at its step 4 (an epoch), whatever step up is at; a fresh store is stopped, never started, until the coordinator runs start."}
 	for _, g := range groups {
 		lines = append(lines, "", g+":")
+		if g == "work board" {
+			lines = append(lines, "  ad-hoc work between friends, outside the sprint: add, pull with work next, finish with work done; any friend on the bus, no sprint hook. "+workRule)
+		}
 		for _, v := range table {
 			if v.group == g {
 				lines = append(lines, helpLine(v))

@@ -237,7 +237,7 @@ func traceWrite(w Write) (ModelWrite, error) {
 		x.K, x.C, x.W = "setCursor", v.Name, int(v.Seq)
 	case PutPolicy:
 		x.K, x.S = "putPolicy", v.Body
-	default:
+	default: // PutWork too: the work board is tla/WorkBoard.tla's, outside Store.tla
 		return ModelWrite{}, fmt.Errorf("store: trace: write %T is not in Store.tla", w)
 	}
 	return x, nil

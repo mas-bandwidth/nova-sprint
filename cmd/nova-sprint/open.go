@@ -60,7 +60,8 @@ func newEngine(args []string, phase string) (*verbs.Engine, func()) {
 	ro := &lazyRoster{creds: creds, friends: st}
 	pol := policy.NewEngine(policy.RealClock{})
 	git, fg := gitEdge(), forgeEdge()
-	e := &verbs.Engine{Store: st, Bus: busEdge(), Roster: ro, Answers: pol, Policy: pol, Origin: &origin{git: git, dir: reposDir()}, Forge: hostForge{exec: edge.NewOSExec(), land: fg},
+	be := busEdge()
+	e := &verbs.Engine{Store: st, Bus: be, Wake: be, Roster: ro, Answers: pol, Policy: pol, Origin: &origin{git: git, dir: reposDir()}, Forge: hostForge{exec: edge.NewOSExec(), land: fg},
 		Doctor: doctor{creds: creds}, Archive: newArchive(creds), Now: time.Now, Stdin: os.Stdin, Actor: actor, Version: versionString(), WorkerBuild: os.Getenv(worker.BuildEnv), ToolPin: toolPin, BusOwner: os.Getenv("NOVA_SPRINT_BUS_OWNER")}
 	e.Lander = &lander{clones: &origin{git: git, dir: filepath.Join(stateDir(), "land")}, forge: fg}
 	e.Services = services{creds: creds, store: st, roster: ro, policy: pol, git: git, forge: fg, admit: e.ReproveStream}
@@ -196,6 +197,10 @@ func (s *lazyStore) Policy(ctx context.Context, v int) (store.PolicyVersion, err
 
 func (s *lazyStore) PoliciesNamed(ctx context.Context, kind, name string, max int) ([]store.PolicyVersion, error) {
 	return with(s, ctx, func(p *store.PG) ([]store.PolicyVersion, error) { return p.PoliciesNamed(ctx, kind, name, max) })
+}
+
+func (s *lazyStore) Work(ctx context.Context, since time.Time) ([]store.WorkItem, error) {
+	return with(s, ctx, func(p *store.PG) ([]store.WorkItem, error) { return p.Work(ctx, since) })
 }
 
 func (s *lazyStore) NewestData(ctx context.Context, prefix string) ([]store.PolicyVersion, error) {

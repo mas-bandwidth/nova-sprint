@@ -12,7 +12,7 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
-var insertPrefix = regexp.MustCompile(`^INSERT INTO sprint\.(balances|cards|cursors|epoch|events|judgements|meta|policy|rows|streams) VALUES \(`)
+var insertPrefix = regexp.MustCompile(`^INSERT INTO sprint\.(balances|cards|cursors|epoch|events|judgements|meta|policy|rows|streams|work) VALUES \(`)
 var sequenceValue = regexp.MustCompile(`^SELECT pg_catalog\.setval\('sprint\.(policy_version_seq|balances_id_seq)', [0-9]+, (true|false)\);$`)
 var backupHeader = regexp.MustCompile(`^-- nova-sprint-backup schema=([0-9a-f]{64}) version=(` + buildVersionPattern + `)$`)
 
@@ -76,7 +76,7 @@ func dataStatement(s string) (int, bool) {
 	if len(prefix) != 2 || !validInsert(s) {
 		return 0, false
 	}
-	order := map[string]int{"meta": 10, "epoch": 11, "streams": 20, "rows": 21, "cards": 30, "judgements": 40, "events": 50, "cursors": 60, "policy": 70, "balances": 80}[prefix[1]]
+	order := map[string]int{"meta": 10, "epoch": 11, "streams": 20, "rows": 21, "cards": 30, "judgements": 40, "events": 50, "cursors": 60, "policy": 70, "work": 75, "balances": 80}[prefix[1]]
 	if prefix[1] == "cards" {
 		kind, ok := insertCardKind(s)
 		if !ok {
