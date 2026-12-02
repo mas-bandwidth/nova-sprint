@@ -242,6 +242,9 @@ func TestColdread3NoSlotIsNovaReservesOwnRefusal(t *testing.T) {
 	}{
 		"no slot":        {res: edge.Result{ExitCode: 1, Stderr: "nova-reserve: no slot within 5s: every slot busy; run: nova-reserve status\n"}, noSlot: true},
 		"no exclusive":   {res: edge.Result{ExitCode: 1, Stderr: "nova-reserve: no exclusive hold within 5s: c1 (pid 9); run: nova-reserve status\n"}, noSlot: true},
+		"no slot, 75":    {res: edge.Result{ExitCode: 75, Stderr: "nova-reserve: no slot within 5s: every slot busy; run: nova-reserve status\n"}, noSlot: true},
+		"no excl, 75":    {res: edge.Result{ExitCode: 75, Stderr: "nova-reserve: no exclusive hold within 5s: c1 (pid 9); run: nova-reserve status\n"}, noSlot: true},
+		"75 after held":  {res: edge.Result{ExitCode: 75, Stderr: "nova-reserve: HELD mode=shared slot=1/4 pid=9\n"}},
 		"mentioned":      {res: edge.Result{ExitCode: 1, Stdout: "--- FAIL: TestWrap: nova-reserve: wrapper exited\n"}},
 		"after held":     {res: edge.Result{ExitCode: 1, Stderr: "nova-reserve: HELD mode=shared slot=1/4 pid=9\nnova-reserve: no slot within 1s: every slot busy\n"}},
 		"command failed": {res: edge.Result{ExitCode: 1, Stderr: "nova-reserve: run: nova-sandbox: exit 1\n"}},
