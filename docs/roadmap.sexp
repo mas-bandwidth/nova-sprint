@@ -156,12 +156,14 @@
   (:id "width-measure" :type :roadmap :title "Width: the benchmark and the scorecard"
    :rows (
      ("width-benchmark" "The benchmark: a repeated schema port to a new language, no cross-talk between runs; contenders DeepSeek, inky variants and strategies")
+     ("width-living-bench" "A living sprint-bench: every card that lands with tests is harvested as a candidate bench card, with its family and split fixed at harvest")
      ("width-scorecard" "The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling")
      )
    :columns (("done" "done"))
    :cells (
      ("width-benchmark" "done" "t-width-benchmark")
      ("width-scorecard" "done" "t-width-scorecard")
+     ("width-living-bench" "done" "t-width-living-bench")
      ))
   (:id "t-width-ready-queue" :type :task :title "A ready queue of independent cards" :state :todo
    :note "Stella's six, 1. Why: lanes sit idle when the next card depends on one in flight. Measure: lane idle time with cards still unfinished, and unique accepted cards per wall hour on the benchmark, before and after.")
@@ -191,6 +193,8 @@
    :note "Why: local lanes are nearly free; a paid model only where inky fails keeps cost down without lowering the ceiling. Measure: cost per accepted card and the share escalated, with the difficulty ceiling held.")
   (:id "t-width-benchmark" :type :task :title "The benchmark: a repeated schema port to a new language" :state :todo
    :note "Why: one fixed, repeatable task makes contenders comparable: the schema ported to a language it is not yet in, run again from scratch with no cross-talk between runs (no shared memory, branches or notes). Contenders: DeepSeek, inky variants (modes, widths) and the strategies above. It is also the parity proof for running inside Nexus (Runs inside Nexus, below).")
+  (:id "t-width-living-bench" :type :task :title "A living sprint-bench, harvested as we work" :state :todo
+   :note "Glenn, 2026-12-03: \"Moving forward we should maintain our own sprint bench and update it as we work.\" Why: sprint-bench is what makes every speed, inference and training claim measurable, and it should grow from our real work, not in occasional mining drives. Design: when a card lands with tests, the coordinator records a harvest candidate (repo, base, head, brief, DONE-WHEN, reader findings and the fixes they led to); its family (the fix, its ports, backports and translations) and its split (train only for allowlisted public repos, otherwise dev or sealed eval) are fixed at harvest and never moved; the standalone treatment (pin, scrub hints and names, red at base and green at fix without the fix's own tests, an independent referee) runs as background work on the fleet; qualified cards join the corpus with a manifest. Excluded repos are never harvested. Measure: harvested, qualified and rejected counts per week, and the corpus size by tier and split.")
   (:id "t-width-scorecard" :type :task :title "The scorecard" :state :todo
    :note "The measure for every width row. Unique accepted cards merged per wall hour: each card counted once, flash and pro scored separately, runs alternated on the same M5 Max, reverts tracked and subtracted. Beside it: the conformance curve (share of the conformance suite passing over wall time), cost (tokens and money), and the difficulty ceiling (the hardest card a contender lands).")
   ; The end state (Glenn, 2026-11-29): nova-sprint runs inside Nexus, then is frozen and archived.
