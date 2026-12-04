@@ -19,11 +19,11 @@ import (
 // The killed test is this one, run again as a subprocess with PGBIN_WATCHDOG_HELPER=1: it starts a server, names its
 // data directory on stdout and waits to be killed.
 func TestFunctionalWatchdogStopsAnOrphan(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("PGBIN_WATCHDOG_HELPER") == "1" {
 		fmt.Println(Start(t, Options{}).Data)
 		select {}
 	}
-	t.Parallel()
 	bin := Dir(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFunctionalWatchdogStopsAnOrphan$", "-test.count=1")
 	cmd.Env = append(os.Environ(), "PGBIN_WATCHDOG_HELPER=1")
