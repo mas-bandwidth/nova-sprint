@@ -104,6 +104,10 @@ More accepted cards per wall hour from the same machine: throughput across cards
 | feature | done |
 |---|:---:|
 | The benchmark: a repeated schema port to a new language, no cross-talk between runs; contenders DeepSeek, inky variants and strategies | ❌ |
+| A living sprint-bench: every card that lands with tests is harvested as a candidate bench card, with its family and split fixed at harvest | ❌ |
+| Trial a descriptive sprint prompt for one frontier seat: describe the state and let the AI choose how to work, against the prescriptive NUDGE and deal workflow | ❌ |
+| The prescriptive workflow text goes to cheaper child models only, chosen by model tier | ❌ |
+| Measure the sprint and bus prompt text each seat receives, in tokens | ❌ |
 | The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling | ❌ |
 | complete | 0% |
 

@@ -157,6 +157,9 @@
    :rows (
      ("width-benchmark" "The benchmark: a repeated schema port to a new language, no cross-talk between runs; contenders DeepSeek, inky variants and strategies")
      ("width-living-bench" "A living sprint-bench: every card that lands with tests is harvested as a candidate bench card, with its family and split fixed at harvest")
+     ("width-descriptive-prompt" "Trial a descriptive sprint prompt for one frontier seat: describe the state and let the AI choose how to work, against the prescriptive NUDGE and deal workflow")
+     ("width-prompt-by-tier" "The prescriptive workflow text goes to cheaper child models only, chosen by model tier")
+     ("width-prompt-tokens" "Measure the sprint and bus prompt text each seat receives, in tokens")
      ("width-scorecard" "The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling")
      )
    :columns (("done" "done"))
@@ -164,6 +167,9 @@
      ("width-benchmark" "done" "t-width-benchmark")
      ("width-scorecard" "done" "t-width-scorecard")
      ("width-living-bench" "done" "t-width-living-bench")
+     ("width-descriptive-prompt" "done" "t-width-descriptive-prompt")
+     ("width-prompt-by-tier" "done" "t-width-prompt-by-tier")
+     ("width-prompt-tokens" "done" "t-width-prompt-tokens")
      ))
   (:id "t-width-ready-queue" :type :task :title "A ready queue of independent cards" :state :todo
    :note "Stella's six, 1. Why: lanes sit idle when the next card depends on one in flight. Measure: lane idle time with cards still unfinished, and unique accepted cards per wall hour on the benchmark, before and after.")
@@ -195,6 +201,12 @@
    :note "Why: one fixed, repeatable task makes contenders comparable: the schema ported to a language it is not yet in, run again from scratch with no cross-talk between runs (no shared memory, branches or notes). Contenders: DeepSeek, inky variants (modes, widths) and the strategies above. It is also the parity proof for running inside Nexus (Runs inside Nexus, below).")
   (:id "t-width-living-bench" :type :task :title "A living sprint-bench, harvested as we work" :state :todo
    :note "Glenn, 2026-12-03: \"Moving forward we should maintain our own sprint bench and update it as we work.\" Why: sprint-bench is what makes every speed, inference and training claim measurable, and it should grow from our real work, not in occasional mining drives. Design: when a card lands with tests, the coordinator records a harvest candidate (repo, base, head, brief, DONE-WHEN, reader findings and the fixes they led to); its family (the fix, its ports, backports and translations) and its split (train only for allowlisted public repos, otherwise dev or sealed eval) are fixed at harvest and never moved; the standalone treatment (pin, scrub hints and names, red at base and green at fix without the fix's own tests, an independent referee) runs as background work on the fleet; qualified cards join the corpus with a manifest. Excluded repos are never harvested. Measure: harvested, qualified and rejected counts per week, and the corpus size by tier and split.")
+  (:id "t-width-descriptive-prompt" :type :task :title "Trial a descriptive sprint prompt for one frontier seat" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): presets are a crutch for weaker models (about 6 points lost when removed) and a cage for frontier ones (Claude family, +13.7 difference-in-differences); restoring Codex's prompt cut its score 3.8 points and raised cost 68 percent. Describe the state (cards, who holds what, deadlines, budget) and let the AI choose how to work. Measure: cost and cards landed per wall hour against the current NUDGE and deal workflow, on the same cards.")
+  (:id "t-width-prompt-by-tier" :type :task :title "Prescriptive workflow text for cheaper child models only, chosen by model tier" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): the same prompt helps a weaker model and hobbles a stronger one. Depends on the descriptive-prompt trial. Measure: cards landed per tier with each prompt.")
+  (:id "t-width-prompt-tokens" :type :task :title "Measure the sprint and bus prompt text each seat receives, in tokens" :state :todo
+   :note "Paper arXiv 2612.02442 (2026-12-01): a fixed prefix of 0.35K tokens (Freehand) beat 8.5K (Claude Code) and 15.1K (Codex) at lower cost. Count the sprint and bus text each seat gets, per seat and per tier. Measure: tokens per seat, before and after any trim.")
   (:id "t-width-scorecard" :type :task :title "The scorecard" :state :todo
    :note "The measure for every width row. Unique accepted cards merged per wall hour: each card counted once, flash and pro scored separately, runs alternated on the same M5 Max, reverts tracked and subtracted. Beside it: the conformance curve (share of the conformance suite passing over wall time), cost (tokens and money), and the difficulty ceiling (the hardest card a contender lands).")
   ; The end state (Glenn, 2026-11-29): nova-sprint runs inside Nexus, then is frozen and archived.
