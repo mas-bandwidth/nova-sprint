@@ -103,6 +103,11 @@ func Start(t testing.TB, o Options) Server {
 		}
 		t.Fatalf("pg_ctl start: %v\n%s\npostgres log:\n%s", err, out, log)
 	}
+	// A test binary killed before its cleanup runs would leave this server running for good (pg_ctl daemonizes it):
+	// the watchdog stops it once this process is gone (watchdog_unix.go).
+	if err := watch(filepath.Join(o.Bin, "pg_ctl"), s.Data, env); err != nil {
+		t.Fatalf("pgbin watchdog: %v", err)
+	}
 	s.DSN = fmt.Sprintf("postgres://%s@127.0.0.1:%d/postgres?sslmode=disable", o.User, s.Port)
 	probe := s.DSN
 	if o.Socket {
