@@ -160,11 +160,13 @@
      ("width-descriptive-prompt" "Trial a descriptive sprint prompt for one frontier seat: describe the state and let the AI choose how to work, against the prescriptive NUDGE and deal workflow")
      ("width-prompt-by-tier" "The prescriptive workflow text goes to cheaper child models only, chosen by model tier")
      ("width-prompt-tokens" "Measure the sprint and bus prompt text each seat receives, in tokens")
+     ("width-first-patch" "Try a short first patch on Flash cards and carry failed public checks into the repair turn")
      ("width-scorecard" "The scorecard: unique accepted cards merged per wall hour, the conformance curve, cost and the difficulty ceiling")
      )
    :columns (("done" "done"))
    :cells (
      ("width-benchmark" "done" "t-width-benchmark")
+     ("width-first-patch" "done" "t-width-first-patch")
      ("width-scorecard" "done" "t-width-scorecard")
      ("width-living-bench" "done" "t-width-living-bench")
      ("width-descriptive-prompt" "done" "t-width-descriptive-prompt")
@@ -207,6 +209,8 @@
    :note "Paper arXiv 2612.02442 (2026-12-01): the same prompt helps a weaker model and hobbles a stronger one. Depends on the descriptive-prompt trial. Measure: cards landed per tier with each prompt.")
   (:id "t-width-prompt-tokens" :type :task :title "Measure the sprint and bus prompt text each seat receives, in tokens" :state :todo
    :note "Paper arXiv 2612.02442 (2026-12-01): a fixed prefix of 0.35K tokens (Freehand) beat 8.5K (Claude Code) and 15.1K (Codex) at lower cost. Count the sprint and bus text each seat gets, per seat and per tier. Measure: tokens per seat, before and after any trim.")
+  (:id "t-width-first-patch" :type :task :title "Short first patch and repair from public diagnostics" :state :todo
+   :note "Give the worker the brief and permitted source, ask for an immediate candidate, then run the public checks. On failure, pass the candidate and diagnostics to the usual repair loop. The independent referee grades the final submission and its private checks stay hidden throughout. Alternate with the current workflow on the same Flash cards, engine, effort and hardware. Count each solved card once over the full elapsed time, including failed attempts, checks and repairs. Record solve count, first-patch passes and repair cost.")
   (:id "t-width-scorecard" :type :task :title "The scorecard" :state :todo
    :note "The measure for every width row. Unique accepted cards merged per wall hour: each card counted once, flash and pro scored separately, runs alternated on the same M5 Max, reverts tracked and subtracted. Beside it: the conformance curve (share of the conformance suite passing over wall time), cost (tokens and money), and the difficulty ceiling (the hardest card a contender lands).")
   ; The end state (Glenn, 2026-11-29): nova-sprint runs inside Nexus, then is frozen and archived.
