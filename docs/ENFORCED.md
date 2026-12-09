@@ -162,11 +162,11 @@ This ledger records every guarantee, rule, refusal, card-contract clause, and `P
 | L3-G8 | `LAYER-3-STEPS.md` guarantee 8, Sentinels and needs (`LESSONS 2.20`, `3.2`) | Ready never depends on row load; two producers of one stream that name one file both start (only a NEEDS orders starts); a ready producer with room is dealt | `invariant Steps.ReadyNeverFlipsWithLoad`, `witness StepsReadyOnRoom`, `witness StepsDealOneShort`, `test TestTickSameFileCardsBothStart`, `test TestWalk` |
 | L3-G9 | `LAYER-3-STEPS.md` guarantee 10, Policy (`LESSONS 5.6`) | No policy answer, absence or error makes a step plan an illegal move or plan nothing where the default would have planned; a failed question is one `policy` judgement | `invariant Steps.PolicyFailsToDefault`, `witness StepsPolicyStall`, `test TestAskerAbsent`, `test TestAskerErroring`, `test TestAskerSlow`, `test TestAskerOutOfRange` |
 | L3-E1 | `LAYER-3-STEPS.md` Escalation (LPM T12, T24) | No tier is ever written; a consumer is never on a row below its card's tier; a row the roster lacks or not hooked in is never dealt to | `invariant Steps.NeverBelowTier`, `witness StepsTierUnchecked`, `test TestWalk`, `test TestTickUnlistedRow`, `test TestTickUnhookedRow` |
-| L3-E4 | `LAYER-3-STEPS.md` the AI pin (`CARD-CONTRACT.md` AI) | A card whose brief names an AI row is dealt (work) to that row alone, escalation and bounces included; while the row is closed it waits on an unserved judgement only that row clears | `invariant Steps.NeverOffPin`, `witness StepsDealtOffPin`, `test TestTickAIPinDealsOnlyToItsRow`, `test TestTraceWalk`, `test TestCardAdmissionAI` |
 | L3-E2 | `LAYER-3-STEPS.md` list item 5 (RefusedOnlyByRace) | The steps pre-check every store rule, so an op is refused only by a race | `invariant Steps.RefusedOnlyByRace`, `witness StepsSelfRefusal`, `witness StepsFenceOnView`, `test TestWalk`, `test TestTraceWalk` |
 | L3-E3 | `LAYER-3-STEPS.md` list item 1 | After any fold the view equals a fresh build at the same seq | `test TestViewFoldEqualsBuild`, `test TestViewRefusedEventMovesSeqOnly` |
 | L3-E4 | `LAYER-3-STEPS.md` list item 2, `BUILD-RULES` | The package reads no clock and no outside world; every function under 60 lines | `test TestLintPure` |
 | L3-E5 | `LAYER-3-STEPS.md` Requests | A verb refused for its actor writes nothing; coordinator verbs, the holder's report, the run loop's row facts | `test TestVerbActorTable`, `test TestVerbAddReport`, `test TestVerbDropNamesItsDependants`, `test TestVerbJudgementAnswer` |
+| L3-E6 | `LAYER-3-STEPS.md` the AI pin (`CARD-CONTRACT.md` AI) | A card whose brief names an AI row is dealt (work) to that row alone, escalation and bounces included; while the row is closed it waits on an unserved judgement only that row clears | `invariant Steps.NeverOffPin`, `witness StepsDealtOffPin`, `test TestTickAIPinDealsOnlyToItsRow`, `test TestTraceWalk` |
 | L3-G10 | `LAYER-3-STEPS.md` In hand (intent rule 33) | A consumer is in its row's hand from the deal; an unacknowledged one is nudged from timeouts `ready_nag` (never while its row's hook shows as `nexus/<row>`: Nexus takes the deal at delivery), and at `ready_take` withdrawn and dealt to another row with room or back to the queue; a ready producer with an open serving row with room is dealt within `UndealtAfter`, or an `undealt` judgement names the row and the card | `invariant Steps.DealIsTake`, `invariant Steps.DealtWithinKTicks`, `witness StepsCutReady`, `witness StepsUndealtSilent`, `test TestHandNudgesThenReturnsUntaken`, `test TestHandReadyTakeRedeals`, `test TestHandUndealtJudged`, `test TestHandNoUndealtWithoutRoom`, `test TestNexusRowsGetNoNags`, `test TestNexusOnlyTheNexusRowIsQuiet` |
 | L3-T1 | `BUILD-RULES` 2026-11-07 (the lock gate) | The code is bound to the model: the walk's traces are behaviours of `Steps.tla` | `test TestTraceFixtures`, `test TestTraceWalk` |
 | L3-L1 | `LANDING.md` rung 3 (intent rule 32) | Anything but a landed result opens one `land` judgement per card still merging at the request's head, on the coordinator's row in that tick, with the facts and the choices land, fix and retry; nothing moves, nothing is blamed, and it has no deadline | `invariant Steps.MergingCovered`, `witness StepsLandAfterHoldsUntilLanded`, `test TestTickLandJudgementEveryOutcome`, `test TestTickLandAnswers` |
@@ -180,10 +180,10 @@ This ledger records every guarantee, rule, refusal, card-contract clause, and `P
 
 ## Summary Counts
 
-Total rules audited: 115
+Total rules audited: 116
 
-- held by a model: 60
-- held by a test: 93
+- held by a model: 61
+- held by a test: 94
 
 - held by the schema: 16
 - held by nothing: 20

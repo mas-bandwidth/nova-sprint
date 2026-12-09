@@ -63,6 +63,10 @@ func TestCardAdmissionAI(t *testing.T) {
 			want: []string{"card a2: AI carol does not serve tier pro", "nova-sprint friend set carol --tiers ...,pro"}},
 		{name: "an AI serving the tier", as: "carol", args: b("a3", "AI: dave\nEFFORT: max\n"), exit: 0, prep: onlyDavePro, want: []string{"ADDED 1 cards"}},
 		{name: "a bench AI", as: "carol", args: b("a4", "AI: alice\n"), exit: 0, want: []string{"ADDED 1 cards"}},
+		{name: "an effort the friend's harness lacks", as: "carol", args: b("a5", "AI: dave\nEFFORT: max\n"), exit: 1,
+			want: []string{"card a5: AI dave runs codex, which takes no EFFORT max (it takes: low, medium, high, xhigh)", "drop the EFFORT line"}},
+		{name: "an effort the friend's harness takes", as: "carol", args: b("a6", "AI: carol\nEFFORT: max\n"), exit: 0, want: []string{"ADDED 1 cards"}},
+		{name: "a bench's harness is its worker's to check", as: "carol", args: b("a7", "AI: alice\nEFFORT: max\n"), exit: 0, want: []string{"ADDED 1 cards"}},
 	})
 }
 

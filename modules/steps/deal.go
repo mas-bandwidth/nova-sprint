@@ -394,7 +394,7 @@ func routesClause(c store.Card) string {
 		out = " with route(s) " + strings.Join(rs, ", ")
 	}
 	if ai := card.PinnedAI(c.Brief); ai != "" {
-		out += " on its " + card.AIField + " " + ai + " (it is dealt to no other row: wait for " + ai + ", or replace the card with a brief naming another " + card.AIField + ", or drop it)"
+		out += " on its " + card.AIField + " " + ai + " (it is dealt to no other row: wait for " + ai + "; to move it, nova-sprint replace " + c.ID + " --by <card> --reason <why> with a brief naming another " + card.AIField + "; to end it, nova-sprint drop " + c.ID + " --reason <why>)"
 	}
 	return out
 }

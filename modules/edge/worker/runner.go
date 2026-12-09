@@ -645,6 +645,9 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		return WallRunResult{}, err
 	}
 	job.Needs, job.Routes = h.Needs(), r.Proxy.RouteNames()
+	if why := effortRefusal_internal(h.Name(), job); why != "" {
+		return WallRunResult{}, &effortRefusedError{why} // never run at a quieter effort than the card asked
+	}
 	if err := wallRefusal_internal(h, job); err != nil {
 		r.report("harness config for "+job.Consumer, err)
 		if ch, ok := h.(*ClaudeHarness); ok && ch.Proxied {
@@ -808,6 +811,9 @@ func (r *Runner) harvestStep_internal(ctx context.Context, job Job, rec *JobReco
 	out := ClassifyJob(h, job, res.ExitCode, res.Elapsed, r.Timeouts.LaunchGrace, res.Output)
 	if fault, why := isInfraFault_internal(res, runErr); fault && out.Result != "fault" && (runErr != nil || (out.Result != "ok" && out.Result != "yes" && out.Result != "fix")) {
 		out = Outcome{Result: "fault", Reason: why}
+	}
+	if er := (*effortRefusedError)(nil); errors.As(runErr, &er) {
+		out = Outcome{Result: "fault", Reason: er.why}
 	}
 	if out.Result != "ok" && out.Result != "yes" && out.Result != "fix" {
 		out.Reason = withHarnessLog_internal(out.Reason, harnessLogErrors_internal(job.JobDir, h.Needs().LogDir))

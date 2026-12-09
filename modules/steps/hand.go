@@ -211,6 +211,8 @@ func routeFix(c store.Card) string {
 	switch {
 	case route == "":
 		return "unhold to deal it again, or drop it"
+	case strings.HasPrefix(route, card.EffortRoutePrefix):
+		return "the row that took it cannot run its " + card.EffortField + ": replace it with a brief naming another " + card.EffortField + " or " + card.AIField + " (nova-sprint replace " + c.ID + " --by <card> --reason <why>), unhold to deal it again, or drop it (nova-sprint drop " + c.ID + " --reason <why>)"
 	case slices.Contains(card.NeedsRoutes(c.Brief), route):
 		return "it declares " + card.RouteField + ": " + route + ", so the row that took it serves route:" + route + " without having it; fix that row's route, then unhold, or drop it"
 	}

@@ -70,3 +70,26 @@ func firstField(brief, key string) string {
 	}
 	return ""
 }
+
+// EffortRoutePrefix starts the route a missing-route fault names when a
+// row cannot run a card's EFFORT (MissingRoute "effort-<level>"): the card
+// waits for the coordinator, never dealt again by itself, since a pinned
+// card would only come back to the same row.
+const EffortRoutePrefix = "effort-"
+
+// HarnessEfforts is the EFFORT levels each harness takes: claude's
+// --effort takes all five; codex's model_reasoning_effort takes up to
+// xhigh (OpenAI has no max); opencode has no effort flag. A harness not
+// named here is unknown: nothing is refused for it.
+var HarnessEfforts = map[string][]string{
+	"claude":   Efforts,
+	"codex":    {"low", "medium", "high", "xhigh"},
+	"opencode": {},
+}
+
+// EffortServed is whether harness takes level, and whether the harness is
+// one HarnessEfforts knows.
+func EffortServed(harness, level string) (served, known bool) {
+	levels, known := HarnessEfforts[harness]
+	return !known || slices.Contains(levels, level), known
+}

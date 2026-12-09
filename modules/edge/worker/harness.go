@@ -244,11 +244,11 @@ func modelFlag_internal(j Job, provider string) []string {
 
 // effortFlags_internal is the effort the take receipt named (the brief's
 // EFFORT, card.Effort) as harness's flags: claude's --effort takes every
-// level; codex's model_reasoning_effort config is given the level as named
-// (codex refuses a level it lacks, max among them, and the attempt faults
-// saying so: never a quieter effort than the card asked); opencode has no
-// effort flag, so its runs take none. A job with no effort runs the
-// harness's own default.
+// level; codex's model_reasoning_effort config is given the level as named.
+// A level the harness does not take (card.EffortServed) never gets here:
+// runStep refuses it first (effortRefusal_internal), and a provider's
+// refusal after the run is a fault (ClassifyJob), never a quieter effort.
+// A job with no effort runs the harness's own default.
 func effortFlags_internal(j Job, harness string) []string {
 	if j.Effort == "" {
 		return nil
@@ -261,6 +261,49 @@ func effortFlags_internal(j Job, harness string) []string {
 	}
 	return nil
 }
+
+// effortRefusal_internal is why harness cannot run work job j at its
+// EFFORT (card.EffortServed), "" when it can or j names none: a
+// missing-route fault's reason (effortReason_internal), so the card waits
+// for the coordinator instead of running at a quieter effort or coming back
+// to the same pinned row.
+func effortRefusal_internal(harness string, j Job) string {
+	if j.Kind != "work" || j.Effort == "" {
+		return ""
+	}
+	if served, _ := card.EffortServed(harness, j.Effort); served {
+		return ""
+	}
+	return effortReason_internal(j.Effort, fmt.Sprintf("the %s harness takes no effort %s (it takes: %s)", harness, j.Effort, cmp.Or(strings.Join(card.HarnessEfforts[harness], ", "), "none")))
+}
+
+// effortReason_internal is a fault's reason for an effort a row cannot run:
+// card.MissingRoute, the route effort-<level>, then why.
+func effortReason_internal(level, why string) string {
+	return card.MissingRoute + " " + card.EffortRoutePrefix + level + " " + why
+}
+
+// effortRejected_internal says whether a harness's last words are its
+// provider refusing the requested effort (codex passes any level through;
+// the provider answers 400 for one the model lacks).
+func effortRejected_internal(text string) bool {
+	l := strings.ToLower(text)
+	if !strings.Contains(l, "effort") {
+		return false
+	}
+	for _, w := range []string{"invalid", "unsupported", "not supported", "does not support", "unknown", "not allowed", "bad request", "400"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// effortRefusedError is runStep's refusal to run a job at an effort its
+// harness cannot take; the harvest reports it as its fault.
+type effortRefusedError struct{ why string }
+
+func (e *effortRefusedError) Error() string { return e.why }
 
 // Command: proxied (only when Proxied, j.ProxyAddr is set and the model's
 // provider is in j.Routes), claude is given the proxy's route for the model's provider
@@ -531,6 +574,10 @@ func ClassifyJob(h Harness, j Job, exit int, elapsed, launchGrace time.Duration,
 	out := classifyJob_internal(h, j, exit, elapsed, launchGrace, tail)
 	if out.Result != "ok" && out.Result != "yes" && out.Result != "fix" && card.RateLimited(out.Reason) {
 		out.Result, out.NoVerdict, out.Reason = "fault", false, "rate limited on "+cmp.Or(j.Model, "the model")+": "+out.Reason
+	}
+	if out.Result != "ok" && out.Result != "yes" && out.Result != "fix" && j.Kind == "work" && j.Effort != "" &&
+		(effortRejected_internal(out.Reason) || effortRejected_internal(string(TailBytes(tail, MaxReasonBytes)))) {
+		out = Outcome{Result: "fault", Reason: effortReason_internal(j.Effort, "the provider refused effort "+j.Effort+" for "+cmp.Or(j.Model, "the model")+": "+out.Reason)}
 	}
 	return out
 }
