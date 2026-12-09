@@ -1247,6 +1247,14 @@ violated, all 25 trace fixtures as their cfgs expect (13 of the model's own,
 two changes (vision, 2026-11-07 UTC, 4 workers for the passing runs, 1 for
 witnesses and reach checks); state counts move a little with `rg`.
 
+The AI pin (2026-12-09, hetzner2, 4 workers for the passing runs, 2 for
+the rest): all six passing runs pass (StepsDeal 608,782 / 174,918, depth
+42, 27m14s; StepsPre 63,628 / 14,877, 4m27s; StepsPrePack1 63,518 / 14,843;
+StepsLand 5,094 / 1,362; StepsLandBase 5,746 / 1,329; StepsBurst 42,794 /
+13,669), all 39 witnesses violated as required (StepsDealtOffPin 54 / 28,
+depth 6, 4s), all 34 reach checks violated, and every steps trace (the 16
+fixtures and the 15 walks) as its cfg expects. The table below is older.
+
 | Run | Result | Generated / distinct | Depth | Time |
 |---|---|---|---|---|
 | StepsPre | pass | 55,234 / 15,302 | 26 | 2m24s |
