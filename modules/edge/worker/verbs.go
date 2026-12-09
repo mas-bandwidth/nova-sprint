@@ -62,6 +62,7 @@ type (
 		StreamGates                                                                             []string `json:"stream_gates"` // the stream's gates: run after the DONE-WHENs at the same head
 		Epoch, Gen, Attempt, Review                                                             int
 		Model, Forge                                                                            string
+		AI, Effort                                                                              string // work only: the brief's AI row and EFFORT level ("" none)
 		Deadline                                                                                int    // seconds, from policy's timeouts().consumer[tier]
 		CommitName                                                                              string `json:"commit_name"`  // the sprint's commit identity (store.Identity): every
 		CommitEmail                                                                             string `json:"commit_email"` // commit of the job is authored and committed as it

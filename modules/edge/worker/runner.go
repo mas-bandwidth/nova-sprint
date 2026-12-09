@@ -577,7 +577,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		Row: rowInfo.Row, Stream: info.Stream, Repo: info.Repo, Base: info.Base,
 		StreamRef: info.StreamRef, Branch: info.Branch, BaseSHA: info.BaseSHA,
 		PriorHead: info.PriorHead, Head: info.Head, Tier: info.Tier,
-		Model: info.Model, HarnessName: rowInfo.Harness, Brief: info.Brief,
+		Model: info.Model, Effort: info.Effort, HarnessName: rowInfo.Harness, Brief: info.Brief,
 		Prose: info.Prose, Finding: info.Finding, Paths: info.Paths,
 		DoneWhen: info.DoneWhen, StreamGates: info.StreamGates, Gen: info.Gen, Attempt: info.Attempt,
 		Review: info.Review, JobDir: jobDir, WorktreeDir: wt,

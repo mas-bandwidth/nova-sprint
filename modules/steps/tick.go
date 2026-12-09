@@ -217,23 +217,26 @@ func (t *tick) streamFacts(s string) StreamFacts {
 
 // candidates is the rows policy may name for c: open (up, not held), on the
 // bus (present; Steps.tla Eligible and ServingOpen), serving c's tier (and
-// for work every route c's brief declares; reads review the diff without
-// running gates or touching devices), not claimed by a row move when the list
+// for work every route c's brief declares and, when it pins one, only its AI
+// row; reads review the diff without running gates or touching devices, and
+// are never pinned), not claimed by a row move when the list
 // is built, and for a read not c's author and not holding a live read of c's
 // head. Room is the engine's check at the deal. The tier+routes list is built
 // once per key per tick, by questions() before the rest, so it is what policy
 // was asked; serving drops the resting rows.
 func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 	var routes []string
+	ai := ""
 	if kind != "read" {
 		routes = card.NeedsRoutes(c.Brief) // only work runs gates or touches devices (#835)
+		ai = card.PinnedAI(c.Brief)        // work only: a read is never on its author's row
 	}
-	key := c.Tier + "\x00" + strings.Join(routes, ",")
+	key := c.Tier + "\x00" + strings.Join(routes, ",") + "\x00" + ai
 	work, ok := t.candCache[key]
 	if !ok {
 		for _, n := range t.rowNames {
 			r := t.v.Rows[n]
-			if !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) {
+			if (ai != "" && n != ai) || !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) {
 				continue
 			}
 			work = append(work, t.rowFacts(r))

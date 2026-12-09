@@ -242,6 +242,26 @@ func modelFlag_internal(j Job, provider string) []string {
 	return []string{"--model", j.Model}
 }
 
+// effortFlags_internal is the effort the take receipt named (the brief's
+// EFFORT, card.Effort) as harness's flags: claude's --effort takes every
+// level; codex's model_reasoning_effort config is given the level as named
+// (codex refuses a level it lacks, max among them, and the attempt faults
+// saying so: never a quieter effort than the card asked); opencode has no
+// effort flag, so its runs take none. A job with no effort runs the
+// harness's own default.
+func effortFlags_internal(j Job, harness string) []string {
+	if j.Effort == "" {
+		return nil
+	}
+	switch harness {
+	case "claude":
+		return []string{"--effort", j.Effort}
+	case "codex":
+		return []string{"-c", "model_reasoning_effort=" + strconv.Quote(j.Effort)}
+	}
+	return nil
+}
+
 // Command: proxied (only when Proxied, j.ProxyAddr is set and the model's
 // provider is in j.Routes), claude is given the proxy's route for the model's provider
 // (ANTHROPIC_BASE_URL, without /v1 so claude appends /v1/messages), the job's
@@ -276,7 +296,7 @@ func (h *ClaudeHarness) Command(j Job) ([]string, []string) {
 	} else if h.ConfigDir != "" {
 		env = append(env, "CLAUDE_CONFIG_DIR="+h.ConfigDir)
 	}
-	argv := append(append([]string{"claude", "--print", "--dangerously-skip-permissions", "--disallowedTools", "Task"}, model...), "--", buildPrompt_internal(j))
+	argv := append(append(append([]string{"claude", "--print", "--dangerously-skip-permissions", "--disallowedTools", "Task"}, model...), effortFlags_internal(j, "claude")...), "--", buildPrompt_internal(j))
 	return argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr)
 }
 
@@ -301,7 +321,7 @@ func (h *ClaudeHarness) WallRefusal(j Job) error {
 
 func (h *CodexHarness) Command(j Job) ([]string, []string) {
 	wt := cmp.Or(j.WorktreeDir, filepath.Join(j.JobDir, "repo"))
-	argv := append(append([]string{"codex", "exec", "--full-auto"}, modelFlag_internal(j, h.Needs().Provider)...), "--cd", wt, buildPrompt_internal(j))
+	argv := append(append(append([]string{"codex", "exec", "--full-auto"}, modelFlag_internal(j, h.Needs().Provider)...), effortFlags_internal(j, "codex")...), "--cd", wt, buildPrompt_internal(j))
 	env := baseWallEnv_internal(j)
 	if h.ConfigDir != "" {
 		env = append(env, "CODEX_HOME="+h.ConfigDir)

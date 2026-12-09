@@ -228,7 +228,11 @@ func JudgementsTLA(v *View, sc TraceScenario) string {
 		about := j.About
 		switch j.Kind {
 		case "unserved":
-			about = sc.TierName(about)
+			tier, ai, pinned := strings.Cut(about, "@") // a pinned card's: the model's TierName @ row (Steps.tla UnservedAbout)
+			about = sc.TierName(tier)
+			if pinned {
+				about += "@" + ai
+			}
 		case "no-policy":
 			about = "coord"
 		}

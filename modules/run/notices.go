@@ -95,7 +95,7 @@ func dealNotice(c store.Card, s store.Stream, epoch int) Notice {
 		line += " head=" + c.Head
 		finish = fmt.Sprintf("nova-sprint read %s yes|fix --as %s --epoch %d", ref, row, epoch)
 	} else {
-		line += " base=" + c.BaseSHA + " branch=" + c.Branch
+		line += " base=" + c.BaseSHA + " branch=" + c.Branch + pinWords(c.Brief)
 	}
 	if c.Prior != "" {
 		line += " prior=" + c.Prior
@@ -111,6 +111,21 @@ func dealNotice(c store.Card, s store.Stream, epoch int) Notice {
 	line += fmt.Sprintf("; in your hand now: run nova-sprint take %s --epoch %d --as %s (acknowledges, prints the whole brief), then do it and run: %s", ref, epoch, row, finish)
 	return Notice{Subject: "DEAL", Line: line}
 }
+
+// pinWords is " ai=<row>" and " effort=<level>" for the work of a card whose
+// brief names them (card.PinnedAI, card.Effort), so the row's session or
+// bench worker runs the attempt at that effort; "" for neither.
+func pinWords(brief string) string {
+	out := ""
+	if ai := card.PinnedAI(brief); ai != "" {
+		out += " ai=" + steps.ShellWord(ai)
+	}
+	if e := card.Effort(brief); e != "" {
+		out += " effort=" + steps.ShellWord(e)
+	}
+	return out
+}
+
 func withdrawNotice(c store.Card) Notice {
 	return Notice{Subject: "WITHDRAWN", Line: fmt.Sprintf("WITHDRAWN card=%s reason=%s; stop the runner and push its work", c.ID, clipText(c.Reason, c.ID))}
 }

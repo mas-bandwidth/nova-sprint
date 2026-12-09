@@ -42,3 +42,31 @@ func NeedsRoutes(brief string) []string {
 	}
 	return out
 }
+
+// AIField pins a card to one row (CARD-CONTRACT "AI and EFFORT"):
+// `AI: <row>`, at most once. Its work is dealt to that row alone, on every
+// attempt, bounce and escalation included; while the row is down, held or
+// full the card waits and the unserved judgement says so. Reads are not
+// pinned: a read is never on its author's row.
+const AIField = "AI"
+
+// EffortField is the effort the card's work runs at: `EFFORT: <level>`, one
+// of Efforts, at most once. It rides with the card to the row (DEAL, take,
+// show); a bench's worker passes it to a harness that takes an effort.
+const EffortField = "EFFORT"
+
+// Efforts are the levels EFFORT may name, lowest first.
+var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// PinnedAI is the row brief pins its work to (AIField), "" for none.
+func PinnedAI(brief string) string { return firstField(brief, AIField) }
+
+// Effort is the effort brief names (EffortField), "" for none.
+func Effort(brief string) string { return firstField(brief, EffortField) }
+
+func firstField(brief, key string) string {
+	if v := BriefField(brief, key); len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}

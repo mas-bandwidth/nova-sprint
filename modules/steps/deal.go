@@ -387,17 +387,26 @@ func (t *tick) withdrawnFrom(c store.Card, row string) bool {
 }
 
 // routesClause is " with route(s) <a, b>" for a card that declares routes
-// (card.NeedsRoutes), else "".
+// (card.NeedsRoutes), then " on its AI <row>" for a pinned card, else "".
 func routesClause(c store.Card) string {
+	out := ""
 	if rs := card.NeedsRoutes(c.Brief); len(rs) > 0 {
-		return " with route(s) " + strings.Join(rs, ", ")
+		out = " with route(s) " + strings.Join(rs, ", ")
 	}
-	return ""
+	if ai := card.PinnedAI(c.Brief); ai != "" {
+		out += " on its " + card.AIField + " " + ai + " (it is dealt to no other row: wait for " + ai + ", or replace the card with a brief naming another " + card.AIField + ", or drop it)"
+	}
+	return out
 }
 
 // unservedAbout is what an unserved judgement is about: the card's tier,
-// then "+<route>" for each route it declares (cleared reads it back), so a
-// tier served without the route does not clear it.
+// then "+<route>" for each route it declares, then "@<row>" for the AI row
+// it pins (cleared reads it back), so a tier served without the route, or
+// by another row than the AI, does not clear it.
 func unservedAbout(c store.Card) string {
-	return strings.Join(append([]string{c.Tier}, card.NeedsRoutes(c.Brief)...), "+")
+	about := strings.Join(append([]string{c.Tier}, card.NeedsRoutes(c.Brief)...), "+")
+	if ai := card.PinnedAI(c.Brief); ai != "" {
+		about += "@" + ai
+	}
+	return about
 }
