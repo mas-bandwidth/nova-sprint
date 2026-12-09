@@ -152,6 +152,16 @@
 (* closes (Lapsed). ExpiryNeverSilent: every cause the tick detects is     *)
 (* open after it.                                                          *)
 (*                                                                         *)
+(* The AI pin (2026-12-09): a brief's AI line pins its work to one row  *)
+(* (Pin; in deal q, which r1 serves too, is pinned to r2). A pinned       *)
+(* producer's work is offered, eligible, started and preempted for on     *)
+(* that row alone (Pinned, on every work use of Serves: RoomIn, WorkOpen, *)
+(* Eligible, Offered, StartOK) whatever its bounces; while the row is     *)
+(* closed its unserved judgement is about UnservedAbout, the tier @ the   *)
+(* row, which only that row clears. Reads are not pinned (a read is never *)
+(* on its author's row). NeverOffPin: no live work consumer of a pinned   *)
+(* producer is on another row.                                            *)
+(*                                                                         *)
 (* last is the step monitor of the last tick: bad is the set of checks    *)
 (* the tick broke (each computed from the view, the store before and      *)
 (* after, and the plan, independently of the planning operators where     *)
@@ -189,6 +199,9 @@ EscalateAfter == 1
 \* at one tick a second (a guess, not measured).
 UndealtTicks == 2
 TierName(t) == IF t = 1 THEN "t1" ELSE "t2"
+\* The AI pin: the row each producer's work is pinned to (NoR for none);
+\* in deal q, which r1 serves too, is pinned to r2.
+Pin == [p \in Prods |-> IF p = "q" /\ Scenario = "deal" THEN "r2" ELSE "-"]
 
 Stream == [p \in Prods |-> CASE p = "p" -> "s1"
                              [] p = "q" -> IF LandLike THEN "s2" ELSE "s1"
@@ -283,12 +296,15 @@ NoLive(W, p)    == LiveOf(W, p) = {}
 Working(W, r)   == {c \in CIds : W.cs[c].st = "working" /\ W.cs[c].row = r}
 Load(W, r)      == {c \in CIds : Live(W, c) /\ W.cs[c].row = r}
 Serves(r, p)    == Tier[p] \in RowTiers[r]
+Pinned(r, p)    == Pin[p] \in {NoR, r}   \* p's work may go to r (the AI pin)
 ServingOpen(W, p) == {r \in Rows : W.up[r] /\ bus[r] /\ Serves(r, p)}   \* up and present (D1')
+WorkOpen(W, p)  == {r \in ServingOpen(W, p) : Pinned(r, p)}   \* the open rows p's work may go to
+UnservedAbout(p) == IF Pin[p] = NoR THEN TierName(Tier[p]) ELSE TierName(Tier[p]) \o "@" \o Pin[p]
 \* Room for p: under the model's bounds, an open serving row with working
 \* consumers under its width.
 RoomIn(W, p)    == /\ W.ps[p].att < MaxAtt
                    /\ W.ps[p].ncut < K
-                   /\ \E r \in ServingOpen(W, p) : Cardinality(Load(W, r)) < Width[r]
+                   /\ \E r \in WorkOpen(W, p) : Cardinality(Load(W, r)) < Width[r]
 BackOf(W, p)    == IF W.sh[Stream[p]] THEN "waiting" ELSE "ready"
 NextSlot(W, p)  == <<p, W.ps[p].ncut + 1>>
 NeedsLanded(W, p) == \A n \in Needs[p] : W.ps[n].st = "landed"
@@ -306,6 +322,7 @@ StartOK(W, p, r) ==
   /\ W.up[r]
   /\ ~W.sh[Stream[p]]
   /\ Serves(r, p)
+  /\ Pinned(r, p)
   /\ W.ps[p].att < MaxAtt
   /\ W.ps[p].ncut < K
 StartedP(W, p) == [W.ps[p] EXCEPT !.st = "working", !.att = @ + 1, !.author = NoR,
@@ -455,7 +472,7 @@ Cards(gs) == UNION {gs[i].cards : i \in 1..Len(gs)}
 
 \* Preemption. A blocker is due when it is ready (and startable) and no
 \* open serving row has free width (working under width).
-NoFreeWidth(W, b) == \A r \in ServingOpen(W, b) : Cardinality(Working(W, r)) >= Width[r]
+NoFreeWidth(W, b) == \A r \in WorkOpen(W, b) : Cardinality(Working(W, r)) >= Width[r]
 BlockerDue(W, b) ==
   /\ admitted[b]   \* a producer that failed admission is preempted for by no one
   /\ W.ps[b].prio = "blocker"
@@ -465,7 +482,7 @@ BlockerDue(W, b) ==
   /\ W.ps[b].ncut < K
   /\ NoFreeWidth(W, b)
 Victims(W, b, r) == {c \in Working(W, r) : c[1] # b}
-PreRows(W, b)    == {r \in ServingOpen(W, b) : Victims(W, b, r) # {}}
+PreRows(W, b)    == {r \in WorkOpen(W, b) : Victims(W, b, r) # {}}
 VictimFor(W, S) == Youngest(W, S)
 
 \* acc: [gs, used (rows preempted this tick), uns (tiers unserved), miss]
@@ -479,8 +496,8 @@ PreFold(V, a, i, acc) ==
         c == VictimFor(V, Victims(V, b, r))
         g == Grp("pre", b, c, r, 0, 0, V)
     IN IF ~BlockerDue(V, b) THEN PreFold(V, a, i + 1, acc)
-       ELSE IF ServingOpen(V, b) = {}
-       THEN PreFold(V, a, i + 1, [acc EXCEPT !.uns = @ \cup {TierName(Tier[b])}])
+       ELSE IF WorkOpen(V, b) = {}
+       THEN PreFold(V, a, i + 1, [acc EXCEPT !.uns = @ \cup {UnservedAbout(b)}])
        ELSE IF R = {} THEN PreFold(V, a, i + 1, acc)
        ELSE PreFold(V, a, i + 1,
                     [acc EXCEPT !.gs = Append(@, g), !.used = @ \cup {r},
@@ -560,6 +577,7 @@ Eligible(V, x, r, t) ==
   /\ V.up[r]
   /\ bus[r]   \* on the bus this tick: a configured row is not a present one (D1')
   /\ Serves(r, x.p)
+  /\ (x.kind = "work" => Pinned(r, x.p))   \* the AI pin: work only
   /\ Used(V, r, t) < Width[r]
   /\ (x.kind = "read" => r # V.ps[x.p].author)
 \* The default: the desired rank exactly, then above it, then an idle
@@ -579,7 +597,8 @@ MayMove(V, x, r) == IF x.kind = "work" THEN StartOK(V, x.p, r) ELSE ReadOK(V, x.
 \* candidate, not a read's author) while no row has room is no miss: the
 \* candidate waits for room, which is no failure of policy (the code's
 \* pickRows, TestTickRowsMissNamesNoRoom). With room on another row it is.
-Offered(V, x, r) == V.up[r] /\ bus[r] /\ Serves(r, x.p) /\ (x.kind = "read" => r # V.ps[x.p].author)
+Offered(V, x, r) == V.up[r] /\ bus[r] /\ Serves(r, x.p) /\ (x.kind = "work" => Pinned(r, x.p))
+                    /\ (x.kind = "read" => r # V.ps[x.p].author)
 FullAnswer(V, x, ar, t) == ar \in Rows /\ Offered(V, x, ar) /\ DefaultRow(V, x, t) = NoR
 \* What layer 5 hands a version as rows' third argument for x: the deal's
 \* own list, row for row (layer 6 passes layer 3's candidates through, the
@@ -607,7 +626,7 @@ DealFold(V, cands, i, acc, ar, useAns) ==
         ok == r # NoR /\ MayMove(V, x, r)
         g  == Grp(IF x.kind = "work" THEN "start" ELSE "read", x.p, NoC, r, 0, 0, V)
         mi == IF InDomain(V, x, ar, acc.t) \/ FullAnswer(V, x, ar, acc.t) THEN {} ELSE {"rows"}
-        un == IF x.kind = "work" /\ ServingOpen(V, x.p) = {} THEN {TierName(Tier[x.p])} ELSE {}
+        un == IF x.kind = "work" /\ WorkOpen(V, x.p) = {} THEN {UnservedAbout(x.p)} ELSE {}
         cr == IF x.kind = "read" /\ ServingOpen(V, x.p) \subseteq {V.ps[x.p].author}
               THEN {x.p} ELSE {}
     IN DealFold(V, cands, i + 1,
@@ -722,7 +741,7 @@ AsApplied(W, W1, g) == \A k \in g.cards : Same(ApplyG(W, g), W1, k)
 DueByDesign(V, b) ==
   /\ V.ps[b].prio = "blocker" /\ V.ps[b].st = "ready" /\ ~V.sh[Stream[b]] /\ admitted[b]
   /\ V.ps[b].att < MaxAtt /\ V.ps[b].ncut < K
-  /\ \A r \in Rows : (V.up[r] /\ bus[r] /\ Serves(r, b)) =>
+  /\ \A r \in Rows : (V.up[r] /\ bus[r] /\ Serves(r, b) /\ Pinned(r, b)) =>
        Cardinality({c \in CIds : V.cs[c].st = "working" /\ V.cs[c].row = r}) >= Width[r]
 RECURSIVE SumSize(_, _)
 SumSize(s, k) == IF k = 0 THEN 0 ELSE Size(s[k]) + SumSize(s, k - 1)
@@ -763,7 +782,7 @@ TickChecks(V, W, W1, a, E, adm, ops, ap, pre, dl, cl3, jsn, jv, picks, proms, cl
         [] n = "BlockerPreemptsInOneTick" ->
              \A b \in Prods : DueByDesign(V, b) =>
                \/ \E g \in pres : g.p = b
-               \/ ServingOpen(V, b) = {} /\ [kind |-> "unserved", about |-> TierName(Tier[b])] \in jsn
+               \/ WorkOpen(V, b) = {} /\ [kind |-> "unserved", about |-> UnservedAbout(b)] \in jsn
                \/ ~V.pol /\ [kind |-> "no-policy", about |-> "coord"] \in jsn
         [] n = "PreemptYoungest" ->
              \A g \in pres : g.c = Youngest(V, Victims(V, g.p, g.r))
@@ -858,7 +877,8 @@ Unadmitted(V, s) == {p \in Prods : Stream[p] = s /\ V.ps[p].st \in {"waiting", "
 \* Judgements the tick opens (unserved per tier, cannot-read per producer,
 \* policy per question, no-policy on the coordinator's row) and expires when the cause clears in the view.
 Expired(V, J) ==
-  {j \in J : \/ j.kind = "unserved" /\ \E r \in Rows : V.up[r] /\ bus[r] /\ \E t \in RowTiers[r] : TierName(t) = j.about
+  {j \in J : \/ j.kind = "unserved" /\ \E r \in Rows : V.up[r] /\ bus[r] /\ \E t \in RowTiers[r] :
+                                         j.about \in {TierName(t), TierName(t) \o "@" \o r}   \* a pinned card's: its row alone
              \/ j.kind = "cannot-read" /\ \E p \in Prods :
                   p = j.about /\ ~(ReadOwed(V, p) /\ ServingOpen(V, p) \subseteq {V.ps[p].author})
              \/ j.kind = "no-policy" /\ V.pol
@@ -1191,6 +1211,10 @@ HandEmptyWhenClosed == \A r \in Rows : ~w.up[r] => Load(w, r) = {}
 (* Escalation is row choice, never a tier write: every live consumer is  *)
 (* on a row that serves its card's tier.                                  *)
 NeverBelowTier == \A c \in CIds : Live(w, c) => Serves(w.cs[c].row, c[1])
+
+(* The AI pin: a pinned producer's live work is on its row alone, on     *)
+(* every attempt (escalation and bounces included).                       *)
+NeverOffPin == \A c \in CIds : Live(w, c) /\ w.cs[c].kind = "work" => Pinned(w.cs[c].row, c[1])
 
 (* Guarantee 7, the carry: the inbox is in arrival order and nothing is  *)
 (* lost (every item that arrived is consumed or still in the inbox).     *)

@@ -298,6 +298,17 @@ The card id is the file's name without `.md`: 1 to 104 of a-z A-Z 0-9 _ -, not s
      brief defect no machine catches before the deal: write it red at base, green at head. Each
      gate's negative control plants its fault in the real artifact the gate covers. A gate names
      the facts it needs (an OS, a tool), never a host.
+   - `AI: <row>`: optional, once; pins the card's work to that one row (a friend or a bench
+     nova-config lists), on every attempt, bounce and escalation included. `add` refuses a row
+     nova-config does not list or one that does not serve the card's tier. While the row is down,
+     held or full the card waits ready and the `unserved` judgement about `<tier>@<row>` says so:
+     wait for the row, replace the card with a brief naming another AI, or drop it. Reads are not
+     pinned (a read is never on its author's row).
+   - `EFFORT: <low|medium|high|xhigh|max>`: optional, once; the effort the work runs at. It rides
+     on the DEAL (`effort=`), take (`effort=`, `"effort"` in `--json`) and show; a friend runs the
+     attempt at it, and a bench's worker passes it to claude (`--effort`) and codex
+     (`model_reasoning_effort`; codex refuses a level it lacks, max among them, and the attempt
+     faults saying so); opencode takes no effort.
 3. The prose says what to build, cites the base-reds table instead of asking for a tree run at
    base, tells the worker to run the whole package of every file it touches, and names a landed
    worked example for every piece after the first.

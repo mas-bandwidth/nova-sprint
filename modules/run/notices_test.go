@@ -79,3 +79,22 @@ func TestJudgementCloseAndBoundedText(t *testing.T) {
 		t.Fatal("coordinator's own answer was echoed")
 	}
 }
+
+// TestDealNoticeCarriesAIAndEffort: a pinned work card's DEAL names its AI
+// row and effort (ai=, effort=); a read's, and an unpinned card's, neither.
+func TestDealNoticeCarriesAIAndEffort(t *testing.T) {
+	t.Parallel()
+	s := store.Stream{Name: "s", Repo: "o/r"}
+	w := store.Card{ID: "p.w1", Kind: "work", Stream: "s", Holder: "alice", Tier: "pro", Attempt: 1, Gen: 1, Brief: "tier: pro\nAI: alice\nEFFORT: max\n\ndo it"}
+	if line := dealNotice(w, s, 1).Line; !strings.Contains(line, " ai=alice effort=max") {
+		t.Fatalf("work DEAL: %s", line)
+	}
+	r := w
+	r.ID, r.Kind, r.Holder = "p.r1", "read", "bob"
+	w.Brief = "tier: pro\n\ndo it"
+	for _, c := range []store.Card{r, w} {
+		if line := dealNotice(c, s, 1).Line; strings.Contains(line, " ai=") || strings.Contains(line, " effort=") {
+			t.Fatalf("%s DEAL: %s", c.ID, line)
+		}
+	}
+}

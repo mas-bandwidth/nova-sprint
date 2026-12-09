@@ -162,6 +162,25 @@ restored (an `ADMIT` line each). The parse refuses:
   (`nova-config machine set <bench> --routes <a,b>`); kin serve no routes. The one parse is
   `card.NeedsRoutes`, which the tick, the unserved judgement and admission all
   read. Uppercase like every other key.
+- **AI: <row>** (once). The card's work is dealt only to that row, on every
+  attempt, bounce and escalation included; never to another row. Admission
+  refuses a row nova-config lists as neither friend nor bench, and one that
+  does not serve the card's tier (and routes) at a width above 0. While the
+  row is down, held or full the card waits ready, and the unserved judgement
+  about `<tier>@<row>` (cleared only by that row) offers the coordinator to
+  wait, to replace the card with a brief naming another AI, or to drop it.
+  A read is not pinned: it is never on its author's row. The model is
+  `tla/Steps.tla` Pin and NeverOffPin, its reversed witness
+  StepsDealtOffPin; the trace walk pins q to r2 in the deal scenario.
+- **EFFORT: <low|medium|high|xhigh|max>** (once). The effort the card's work
+  runs at. It rides with the card: the DEAL (`ai=`, `effort=`), the take
+  receipt (`ai`, `effort`; the text's `effort=` line) and show (`ai`,
+  `effort`). A bench's worker passes it to claude as `--effort <level>` and
+  to codex as `-c model_reasoning_effort="<level>"` (codex refuses a level it
+  lacks, max among them, and the attempt faults saying so; never a quieter
+  effort than asked); opencode has no effort flag and runs at its own. The
+  harness records in nova-config carry no efforts, so admission checks the
+  five levels only. The parse is `card.PinnedAI` and `card.Effort`.
 - **DONE-WHEN** that is not one command. A DONE-WHEN is one argv: words
   split at white space, a single or double quote joining what it encloses,
   run directly with no shell. So the line is refused (decided 2026-11-07,

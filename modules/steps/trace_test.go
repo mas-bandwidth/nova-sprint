@@ -158,6 +158,8 @@ func newTraceWalk(t *testing.T, scen string, seed int64) *traceWalk {
 	q := store.PutCard{ID: "q", Kind: "producer", Stream: qStream, Tier: "pro", Brief: "do q", Paths: []string{qPath, "a/*"}}
 	if landLike {
 		q.After = []string{"p"}
+	} else if scen == "deal" {
+		q.Brief += "\n" + card.AIField + ": r2" // the model's Pin: q's work on r2 alone, though r1 serves its tier
 	}
 	w.must("add", q)
 	if !landLike {
