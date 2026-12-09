@@ -204,6 +204,14 @@ func TestCheckWhyNothingDeals(t *testing.T) {
 		{name: "a held stream", args: []string{"check"}, exit: 1, prep: healthy,
 			snap: func(s *store.Snapshot) { undealtSprint(s); st := s.Streams["s"]; st.Held = true; s.Streams["s"] = st },
 			want: []string{"CHECK RED " + width + "1 ready in held streams (s): nova-sprint unhold <stream>"}},
+		{name: "a pinned row not open", args: []string{"check"}, exit: 1, prep: healthy,
+			snap: func(s *store.Snapshot) {
+				undealtSprint(s)
+				c := s.Cards["p1"]
+				c.Brief += "\nAI: dave"
+				s.Cards["p1"] = c
+			},
+			want: []string{"CHECK RED " + width + "1 ready pinned by their AI line to rows not open for their tier (dave): hook or unhold that row"}},
 		{name: "no cause visible", args: []string{"check"}, exit: 1, prep: healthy, snap: undealtSprint,
 			want: []string{"CHECK RED " + width + "1 ready with no cause visible from here: nova-sprint show run, then the run service's log"}},
 		{name: "no base head", args: []string{"check"}, exit: 1, prep: then(healthy, func(_ *testing.T, w *world) { delete(w.origin.tips, "o/r main") }), snap: undealtSprint,

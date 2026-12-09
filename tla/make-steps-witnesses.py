@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Every invariant of the passing runs, in cfg order.
 INVARIANTS = [
     "TypeOK", "NeverDealtTwice", "WidthKept", "ReadyNeverFlipsWithLoad",
-    "NeverBelowTier", "CarryFIFO", "EdgeAfterAccepted",
+    "NeverBelowTier", "NeverOffPin", "CarryFIFO", "EdgeAfterAccepted",
     "OneGroupPerCard", "GroupWhole", "NeverHalfApplied", "RefusalChangesNothing",
     "RefusedOnlyByRace", "BudgetKept", "BlockerPreemptsInOneTick", "PreemptYoungest",
     "PolicyFailsToDefault", "AfterKept", "AfterNeverHolds", "MergingCovered", "NoDealWithoutPolicy",
@@ -126,8 +126,8 @@ WITNESSES = [
      "The preemption step counts queue room (ready plus working under width\n"
      "plus ahead) as free width, so a ready blocker is queued behind full\n"
      "rows instead of preempting.",
-     [("NoFreeWidth(W, b) == \\A r \\in ServingOpen(W, b) : Cardinality(Working(W, r)) >= Width[r]",
-       "NoFreeWidth(W, b) == \\A r \\in ServingOpen(W, b) : Cardinality(Load(W, r)) >= Width[r] + 1   \\* FAULT", 1)]),
+     [("NoFreeWidth(W, b) == \\A r \\in WorkOpen(W, b) : Cardinality(Working(W, r)) >= Width[r]",
+       "NoFreeWidth(W, b) == \\A r \\in WorkOpen(W, b) : Cardinality(Load(W, r)) >= Width[r] + 1   \\* FAULT", 1)]),
     ("StepsHalfWrites", "GroupWhole", "pre",
      "A refused op is split by halves of writes: the preemption's Withdraw\n"
      "is applied without the blocker's Start.",
@@ -184,15 +184,23 @@ WITNESSES = [
      "with room under width.",
      [("  /\\ NeedsLanded(W, p)\n  /\\ ~W.sh[Stream[p]]\n",
        "  /\\ NeedsLanded(W, p)\n  /\\ ~W.sh[Stream[p]]\n"
-       "  /\\ \\E r \\in ServingOpen(W, p) : Cardinality(Load(W, r)) < Width[r]   \\* FAULT\n", 1)]),
+       "  /\\ \\E r \\in WorkOpen(W, p) : Cardinality(Load(W, r)) < Width[r]   \\* FAULT\n", 1)]),
     ("StepsTierUnchecked", "NeverBelowTier", "deal",
      "The tier is checked nowhere: policy's rows answer is taken for any up\n"
      "row, and Start does not check that the row serves the card's tier.",
      [("InDomain(V, x, ar, t) == ar \\in Rows /\\ Eligible(V, x, ar, t)",
        "InDomain(V, x, ar, t) == ar \\in Rows /\\ V.up[ar] /\\ bus[ar] /\\ Used(V, ar, t) < Width[ar]\n"
-       "                          /\\ (x.kind = \"read\" => ar # V.ps[x.p].author)   \\* FAULT: Eligible without Serves", 1),
-      ("  /\\ ~W.sh[Stream[p]]\n  /\\ Serves(r, p)\n  /\\ W.ps[p].att < MaxAtt\n",
-       "  /\\ ~W.sh[Stream[p]]\n  /\\ TRUE   \\* FAULT: was Serves(r, p)\n  /\\ W.ps[p].att < MaxAtt\n", 1)]),
+       "                          /\\ (x.kind = \"work\" => Pinned(ar, x.p)) /\\ (x.kind = \"read\" => ar # V.ps[x.p].author)   \\* FAULT: Eligible without Serves", 1),
+      ("  /\\ ~W.sh[Stream[p]]\n  /\\ Serves(r, p)\n  /\\ Pinned(r, p)\n",
+       "  /\\ ~W.sh[Stream[p]]\n  /\\ TRUE   \\* FAULT: was Serves(r, p)\n  /\\ Pinned(r, p)\n", 1)]),
+    ("StepsDealtOffPin", "NeverOffPin", "deal",
+     "The AI pin is read nowhere (2026-12-09): q, pinned to r2, is offered\n"
+     "and dealt to r1, which serves its tier, so a card meant for one AI\n"
+     "runs on another.",
+     [("  /\\ (x.kind = \"work\" => Pinned(r, x.p))   \\* the AI pin: work only\n",
+       "  /\\ TRUE   \\* FAULT: was the AI pin\n", 1),
+      ("  /\\ Serves(r, p)\n  /\\ Pinned(r, p)\n",
+       "  /\\ Serves(r, p)\n  /\\ TRUE   \\* FAULT: was Pinned(r, p)\n", 1)]),
     ("StepsAfterIgnored", "AfterKept", "land",
      "The land step ignores after: a producer is sent to land while its\n"
      "after target is queued to land.",
@@ -282,7 +290,7 @@ WITNESSES = [
      "the bus is offered, the default policy names it, and the deal refuses\n"
      "the whole answer for a row it never accepted.",
      [("PolicyOffered(V, x, r) == Offered(V, x, r)",
-       "PolicyOffered(V, x, r) == V.up[r] /\\ Serves(r, x.p) /\\ (x.kind = \"read\" => r # V.ps[x.p].author)   \\* FAULT: was Offered(V, x, r), which reads the bus", 1)]),
+       "PolicyOffered(V, x, r) == V.up[r] /\\ Serves(r, x.p) /\\ (x.kind = \"work\" => Pinned(r, x.p)) /\\ (x.kind = \"read\" => r # V.ps[x.p].author)   \\* FAULT: was Offered(V, x, r), which reads the bus", 1)]),
     ("StepsDealtUnadmitted", "NeverDealtUnadmitted", "deal",
      "The deal reads no admission (item 4, 2026-11-08): a producer whose\n"
      "PATHS left its stream's base is dealt, and fails on its row.",

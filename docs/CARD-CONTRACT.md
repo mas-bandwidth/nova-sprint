@@ -162,6 +162,38 @@ restored (an `ADMIT` line each). The parse refuses:
   (`nova-config machine set <bench> --routes <a,b>`); kin serve no routes. The one parse is
   `card.NeedsRoutes`, which the tick, the unserved judgement and admission all
   read. Uppercase like every other key.
+- **AI: <row>** (once). The card's work is dealt only to that row, on every
+  attempt, bounce and escalation included; never to another row. Admission
+  refuses a row nova-config lists as neither friend nor bench, and one that
+  does not serve the card's tier (and routes) at a width above 0. While the
+  row is down, held, absent or resting the card waits ready on the unserved
+  judgement about `<tier>@<row>`, which only that row clears; its one choice
+  is retry (deal again when the row is back). To move the card the
+  coordinator runs `nova-sprint replace <card> --by <card> --reason <why>`
+  with a brief naming another AI; to end it, `nova-sprint drop <card>
+  --reason <why>`. While the row is up but full the card queues ready with
+  no judgement and is dealt to the row when a slot frees
+  (`TestTickAIPinQueuesOnAFullRow`); check names a ready card whose pinned
+  row is not open for its tier.
+  A read is not pinned: it is never on its author's row. The model is
+  `tla/Steps.tla` Pin and NeverOffPin, its reversed witness
+  StepsDealtOffPin; the trace walk pins q to r2 in the deal scenario.
+- **EFFORT: <low|medium|high|xhigh|max>** (once). The effort the card's work
+  runs at. It rides with the card: the DEAL (`ai=`, `effort=`), the take
+  receipt (`ai`, `effort`; the text's `effort=` line) and show (`ai`,
+  `effort`). Admission refuses, for a card pinned to a friend, a level the
+  friend's harness does not take (`card.HarnessEfforts`: claude all five,
+  codex up to xhigh, opencode none). A bench's harness is its worker's
+  choice and nova-config does not record it, so a bench checks at the run:
+  its worker passes the level to claude as `--effort <level>` and to codex
+  as `-c model_reasoning_effort="<level>"`, and refuses before running a
+  level its harness does not take (codex max; any level on opencode). That
+  refusal, and a provider's refusal of the level after the run (its words
+  name the effort), are faults, never fails: missing-route faults naming
+  the route `effort-<level>`, so the card waits held for the coordinator
+  (replace with another EFFORT or AI, unhold, or drop) instead of coming
+  back to its pinned row, and never runs at a quieter effort than asked.
+  The parse is `card.PinnedAI` and `card.Effort`.
 - **DONE-WHEN** that is not one command. A DONE-WHEN is one argv: words
   split at white space, a single or double quote joining what it encloses,
   run directly with no shell. So the line is refused (decided 2026-11-07,

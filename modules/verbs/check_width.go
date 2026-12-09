@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mas-bandwidth/nova-sprint/modules/card"
 	"github.com/mas-bandwidth/nova-sprint/modules/roster"
 	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
@@ -19,6 +20,7 @@ type widthFacts struct {
 	open, working, dealt, rows int
 	ready                      []store.Card
 	serves                     map[string]bool // tier -> some open row serves it
+	rowServes                  map[string]bool // row + "\x00" + tier -> that open row serves it (the AI pin)
 }
 
 // checkWidth is the width line: working against the open width, with the
@@ -63,7 +65,7 @@ func (e *Engine) checkWidth(ctx context.Context, r *checkReport, snap store.Snap
 // Live), so a row counts as the deal counts it.
 func widthOf(snap store.Snapshot, ro roster.Roster, now time.Time) widthFacts {
 	v := steps.Build(snap, now)
-	f := widthFacts{serves: map[string]bool{}}
+	f := widthFacts{serves: map[string]bool{}, rowServes: map[string]bool{}}
 	for name, row := range snap.Rows {
 		if !v.Open(row) {
 			continue
@@ -75,6 +77,7 @@ func widthOf(snap store.Snapshot, ro roster.Roster, now time.Time) widthFacts {
 		f.dealt += len(v.Live(name))
 		for _, t := range tiers {
 			f.serves[t] = width > 0 || f.serves[t]
+			f.rowServes[name+"\x00"+t] = width > 0
 		}
 	}
 	for _, id := range v.Producers("ready") {
@@ -114,14 +117,17 @@ func undealt(snap store.Snapshot, f widthFacts, heads map[string]string, running
 // streams or tiers; with unexplained (no machine cause above), it also
 // counts the producers with none.
 func readyCauses(snap store.Snapshot, f widthFacts, heads map[string]string, unexplained bool) []dealCause {
-	held, headless, unserved := map[string]int{}, map[string]int{}, map[string]int{}
+	held, headless, unserved, pinned := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	for _, c := range f.ready {
+		ai := card.PinnedAI(c.Brief)
 		switch {
 		case snap.Streams[c.Stream].Held:
 			held[c.Stream]++
 		case heads[c.Stream] == "" || engineJudged(snap, c.Stream):
 			headless[c.Stream]++
-		case !f.serves[c.Tier]:
+		case ai != "" && !f.rowServes[ai+"\x00"+c.Tier]:
+			pinned[ai]++
+		case ai == "" && !f.serves[c.Tier]:
 			unserved[c.Tier]++
 		}
 	}
@@ -135,7 +141,10 @@ func readyCauses(snap store.Snapshot, f widthFacts, heads map[string]string, une
 	if n, names := tally(unserved); n > 0 {
 		out = append(out, dealCause{fmt.Sprintf("%d ready at tiers no open row serves (%s)", n, names), "hook a row that serves the tier: nova-sprint hook --as <row> --role worker"})
 	}
-	if n := len(f.ready) - sum(held, headless, unserved); unexplained && n > 0 {
+	if n, names := tally(pinned); n > 0 {
+		out = append(out, dealCause{fmt.Sprintf("%d ready pinned by their AI line to rows not open for their tier (%s)", n, names), "hook or unhold that row (nova-sprint hook --as <row> --role worker; nova-sprint unhold <row> --reason \"<why>\"), or move the card: nova-sprint replace <card> --by <card> --reason <why>"})
+	}
+	if n := len(f.ready) - sum(held, headless, unserved, pinned); unexplained && n > 0 {
 		out = append(out, dealCause{fmt.Sprintf("%d ready with no cause visible from here", n), "nova-sprint show run, then the run service's log"})
 	}
 	return out

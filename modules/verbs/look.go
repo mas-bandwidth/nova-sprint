@@ -74,6 +74,10 @@ func runShow(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 type shownCard struct {
 	store.Card
 	Prose string `json:"prose,omitempty"`
+	// AI and Effort are the brief's AI and EFFORT lines (card.PinnedAI,
+	// card.Effort), for a card whose brief names them.
+	AI     string `json:"ai,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // wholeView is the snapshot with each card shown once.
@@ -83,10 +87,11 @@ type wholeView struct {
 }
 
 func briefOnce(c store.Card) shownCard {
-	if strings.Contains(c.Brief, c.Prose) {
-		return shownCard{Card: c}
+	s := shownCard{Card: c, AI: card.PinnedAI(c.Brief), Effort: card.Effort(c.Brief)}
+	if !strings.Contains(c.Brief, c.Prose) {
+		s.Prose = c.Prose
 	}
-	return shownCard{Card: c, Prose: c.Prose}
+	return s
 }
 
 func record(snap store.Snapshot, name string) (any, bool) {

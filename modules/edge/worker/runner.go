@@ -577,7 +577,7 @@ func buildJob_internal(rowInfo NextResponse, info TakeInfo, jobDir, proxyAddr st
 		Row: rowInfo.Row, Stream: info.Stream, Repo: info.Repo, Base: info.Base,
 		StreamRef: info.StreamRef, Branch: info.Branch, BaseSHA: info.BaseSHA,
 		PriorHead: info.PriorHead, Head: info.Head, Tier: info.Tier,
-		Model: info.Model, HarnessName: rowInfo.Harness, Brief: info.Brief,
+		Model: info.Model, Effort: info.Effort, HarnessName: rowInfo.Harness, Brief: info.Brief,
 		Prose: info.Prose, Finding: info.Finding, Paths: info.Paths,
 		DoneWhen: info.DoneWhen, StreamGates: info.StreamGates, Gen: info.Gen, Attempt: info.Attempt,
 		Review: info.Review, JobDir: jobDir, WorktreeDir: wt,
@@ -645,6 +645,9 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 		return WallRunResult{}, err
 	}
 	job.Needs, job.Routes = h.Needs(), r.Proxy.RouteNames()
+	if why := effortRefusal_internal(h.Name(), job); why != "" {
+		return WallRunResult{}, &effortRefusedError{why} // never run at a quieter effort than the card asked
+	}
 	if err := wallRefusal_internal(h, job); err != nil {
 		r.report("harness config for "+job.Consumer, err)
 		if ch, ok := h.(*ClaudeHarness); ok && ch.Proxied {
@@ -808,6 +811,9 @@ func (r *Runner) harvestStep_internal(ctx context.Context, job Job, rec *JobReco
 	out := ClassifyJob(h, job, res.ExitCode, res.Elapsed, r.Timeouts.LaunchGrace, res.Output)
 	if fault, why := isInfraFault_internal(res, runErr); fault && out.Result != "fault" && (runErr != nil || (out.Result != "ok" && out.Result != "yes" && out.Result != "fix")) {
 		out = Outcome{Result: "fault", Reason: why}
+	}
+	if er := (*effortRefusedError)(nil); errors.As(runErr, &er) {
+		out = Outcome{Result: "fault", Reason: er.why}
 	}
 	if out.Result != "ok" && out.Result != "yes" && out.Result != "fix" {
 		out.Reason = withHarnessLog_internal(out.Reason, harnessLogErrors_internal(job.JobDir, h.Needs().LogDir))

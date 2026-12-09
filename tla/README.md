@@ -1120,6 +1120,7 @@ Named as the design names its guarantees. State invariants:
 | `WidthKept` | guarantee 2 | working consumers on a row never exceed its width |
 | `ReadyNeverFlipsWithLoad` | guarantee 8, LESSONS 2.20, 3.2 | the ready rule answers the same for the store and for the store with no consumers and every row down |
 | `NeverBelowTier` | Escalation | every live consumer is on a row that serves its card's tier (no tier is ever written) |
+| `NeverOffPin` | the AI pin (2026-12-09) | every live work consumer of a producer whose brief names an AI row (Pin; q on r2 in deal) is on that row, escalation and bounces included |
 | `CarryFIFO` | guarantee 7, list item 6 | the inbox is in arrival order and nothing that arrived is lost |
 | `EdgeAfterAccepted` | Plan.Edges | an in-flight stop names a withdrawn consumer; an in-flight land a producer merging at that head |
 
@@ -1180,6 +1181,7 @@ serving row with room is dealt, or has an open undealt judgement (`ju`).
 | `witnesses/StepsStopEarly` | pre | stop requests from refused ops too | EdgeAfterAccepted |
 | `witnesses/StepsReadyOnRoom` | deal | Resolve requires room on a row | ReadyNeverFlipsWithLoad |
 | `witnesses/StepsTierUnchecked` | deal | the tier checked nowhere (answer and Start) | NeverBelowTier |
+| `witnesses/StepsDealtOffPin` | deal | the AI pin read nowhere (Eligible and Start): q, pinned to r2, dealt to r1 | NeverOffPin |
 | `witnesses/StepsAfterIgnored` | land | the land step ignores after | AfterKept |
 | `witnesses/StepsAfterHolds` | land | the land step holds on any target not landed | AfterNeverHolds |
 | `witnesses/StepsPolicyStall` | deal | a failed rows answer plans nothing | PolicyFailsToDefault |
@@ -1244,6 +1246,14 @@ violated, all 25 trace fixtures as their cfgs expect (13 of the model's own,
 12 of the walk's). The table below is the model child's run before those
 two changes (vision, 2026-11-07 UTC, 4 workers for the passing runs, 1 for
 witnesses and reach checks); state counts move a little with `rg`.
+
+The AI pin (2026-12-09, hetzner2, 4 workers for the passing runs, 2 for
+the rest): all six passing runs pass (StepsDeal 608,782 / 174,918, depth
+42, 27m14s; StepsPre 63,628 / 14,877, 4m27s; StepsPrePack1 63,518 / 14,843;
+StepsLand 5,094 / 1,362; StepsLandBase 5,746 / 1,329; StepsBurst 42,794 /
+13,669), all 39 witnesses violated as required (StepsDealtOffPin 54 / 28,
+depth 6, 4s), all 34 reach checks violated, and every steps trace (the 16
+fixtures and the 15 walks) as its cfg expects. The table below is older.
 
 | Run | Result | Generated / distinct | Depth | Time |
 |---|---|---|---|---|

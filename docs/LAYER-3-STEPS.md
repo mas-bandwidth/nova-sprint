@@ -796,6 +796,25 @@ tier-only row no longer clears it each tick. Test:
 `TestTickRoutesDealOnlyToServingRows`. No TLA model names routes; the
 candidate filter narrows the row set the model already chooses from.
 
+## Built: the AI pin in the deal (2026-12-09)
+
+A producer whose brief carries `AI: <row>` (read once, by `card.PinnedAI`)
+is a work candidate for that row alone, on every attempt: escalation and
+bounces choose among the candidates, so they never leave it. A read is not
+pinned. With the row down, held, absent or resting, the `unserved`
+judgement's About is the tier (and routes) then `@<row>`, which only that
+row clears; its one choice is retry, and its question names `replace` (a
+brief naming another AI) and `drop`. With the row up but full the card
+queues ready, no judgement, and is dealt there when a slot frees. Policy is
+offered only the pinned row, so no answer can
+override the pin. Model: `tla/Steps.tla` Pin, Pinned, WorkOpen,
+UnservedAbout and the invariant NeverOffPin (in deal q is pinned to r2,
+which r1's tier would otherwise also take); reversed witness
+StepsDealtOffPin; the trace walk adds `AI: r2` to q's brief in deal.
+Tests: `TestTickAIPinDealsOnlyToItsRow`, `TestTickAIPinQueuesOnAFullRow`. `EFFORT: <level>` (`card.Effort`)
+moves nothing in the steps: it rides with the card to the DEAL, take and
+show.
+
 **Stitch, what the deal carries and when the tick deals (2026-11-07, branch
 `v2-stitch-w2D1`).**
 - *The deal names the model (defects 54, 57).* A consumer is cut with the

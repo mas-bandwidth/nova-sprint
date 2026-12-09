@@ -1,6 +1,7 @@
 package verbs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -128,10 +129,14 @@ func treeSet(files []string) map[string]bool {
 }
 
 // cardLint is the checks that need no repository: the tier and routes
-// served by a row in nova-config, DONE-WHEN parsing, and no bench named (a stored brief is re-linted the same way).
+// served by a row in nova-config (the AI row, when the brief pins one), DONE-WHEN parsing, and no bench named (a stored brief is re-linted the same way).
 func cardLint(f cardFacts, ro roster.Roster) error {
 	routes := card.NeedsRoutes(f.Brief)
-	if !served(ro, f.Tier, routes) {
+	if ai := card.PinnedAI(f.Brief); ai != "" {
+		if err := aiServes(ro, f.ID, ai, f.Tier, card.Effort(f.Brief), routes); err != nil {
+			return err
+		}
+	} else if !served(ro, f.Tier, routes) {
 		return refuse(fmt.Sprintf("card %s: no row in nova-config serves tier %s%s", f.ID, f.Tier, routeWords(routes)), serveFix(f.Tier, routes))
 	}
 	for _, d := range f.DoneWhen {
@@ -156,6 +161,31 @@ func served(ro roster.Roster, tier string, routes []string) bool {
 		}
 	}
 	return false
+}
+
+// aiServes refuses a card whose AI line names a row nova-config does not
+// list, or one that does not serve the card's tier and routes at a width
+// above 0: the pinned card would wait for ever; and an EFFORT a friend's
+// harness does not take (card.EffortServed). A bench's harness is its
+// worker's choice, which nova-config does not record, so a bench refuses an
+// EFFORT it cannot run when it takes the card (a missing-route fault).
+func aiServes(ro roster.Roster, id, ai, tier, effort string, routes []string) error {
+	_, width, tiers, ok := ro.Row(ai)
+	if !ok {
+		return refuse(fmt.Sprintf("card %s: %s %s is no row in nova-config (no friend, no bench of that name)", id, card.AIField, ai),
+			"name a friend or bench nova-config lists (nova-config friend list, nova-config machine list), or drop the "+card.AIField+" line, then add the card again")
+	}
+	if width <= 0 || !slices.Contains(tiers, tier) || !ro.ServesRoutes(ai, routes) {
+		return refuse(fmt.Sprintf("card %s: %s %s does not serve tier %s%s", id, card.AIField, ai, tier, routeWords(routes)),
+			"give "+ai+" the tier (nova-sprint friend set "+ai+" --tiers ...,"+tier+"), name another row on the "+card.AIField+" line, or change the brief's tier line, then add the card again")
+	}
+	if k, ok := ro.Kin[ai]; ok && effort != "" {
+		if served, _ := card.EffortServed(k.Harness, effort); !served {
+			return refuse(fmt.Sprintf("card %s: %s %s runs %s, which takes no %s %s (it takes: %s)", id, card.AIField, ai, k.Harness, card.EffortField, effort, cmp.Or(strings.Join(card.HarnessEfforts[k.Harness], ", "), "none")),
+				"name an "+card.EffortField+" "+ai+"'s harness takes, drop the "+card.EffortField+" line, or name another row on the "+card.AIField+" line, then add the card again")
+		}
+	}
+	return nil
 }
 
 func routeWords(routes []string) string {

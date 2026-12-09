@@ -54,8 +54,13 @@ type takeReceipt struct {
 	Attempt     int      `json:"attempt"`
 	Review      int      `json:"review"`
 	Model       string   `json:"model"`
-	Deadline    int      `json:"deadline"`
-	Forge       string   `json:"forge"`
+	// AI and Effort are the brief's AI and EFFORT lines (card.PinnedAI,
+	// card.Effort) for work, "" for a read or a brief without them: the row
+	// the card is pinned to, and the effort the attempt runs at.
+	AI       string `json:"ai"`
+	Effort   string `json:"effort"`
+	Deadline int    `json:"deadline"`
+	Forge    string `json:"forge"`
 	// CommitName and CommitEmail are the sprint's commit identity
 	// (store.Identity): the worker writes them into the job's clone.
 	CommitName  string `json:"commit_name"`
@@ -179,6 +184,9 @@ func (e *Engine) takenOutput(ctx context.Context, in *input, snap store.Snapshot
 		Paths: nonNil(c.Paths), DoneWhen: nonNil(c.DoneWhen), StreamGates: nonNil(s.Gates), Epoch: snap.Epoch, Gen: c.Gen, Attempt: c.Attempt,
 		Review: c.Review, Model: c.Model, Deadline: a.Timeouts.Consumer[c.Tier], Forge: s.Forge,
 		CommitName: snap.Identity.Name, CommitEmail: snap.Identity.Email}
+	if c.Kind == "work" {
+		t.AI, t.Effort = card.PinnedAI(c.Brief), card.Effort(c.Brief)
+	}
 	if in.has("json") {
 		b, err := json.Marshal(t)
 		return string(b) + "\n", err
@@ -191,6 +199,12 @@ func (e *Engine) takenOutput(ctx context.Context, in *input, snap store.Snapshot
 func takenText(t takeReceipt, row string) string {
 	ref := fmtCard(t.Consumer, t.Gen)
 	terms := fmt.Sprintf("deadline=%ds forge=%s", t.Deadline, orWord(t.Forge, "none"))
+	if t.AI != "" {
+		terms += " ai=" + t.AI
+	}
+	if t.Effort != "" {
+		terms += " effort=" + t.Effort + " (run this attempt at effort " + t.Effort + ")"
+	}
 	rules := "How this card finishes:\n" + strings.TrimRight(worker.KinFinishRules(worker.Job{Kind: t.Kind, Branch: t.Branch, Head: t.Head, Stream: t.Stream, BaseSHA: t.BaseSHA,
 		StreamGates: t.StreamGates, CommitName: t.CommitName, CommitEmail: t.CommitEmail}, worker.KinFinish{Ref: ref, Row: row, Epoch: t.Epoch}), "\n")
 	brief := t.Brief

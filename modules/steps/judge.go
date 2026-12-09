@@ -355,9 +355,10 @@ const repeated = ", ESCALATED: "
 func (t *tick) cleared(j store.Judgement) string {
 	switch j.Kind {
 	case "unserved":
-		parts := strings.Split(j.About, "+") // the tier, then the routes (unservedAbout)
+		served, ai, _ := strings.Cut(j.About, "@") // the tier and routes, then the AI row (unservedAbout)
+		parts := strings.Split(served, "+")        // the tier, then the routes
 		for _, n := range t.rowNames {
-			if _, resting := t.rested[n]; resting { // a resting row serves no deal (serving)
+			if _, resting := t.rested[n]; resting || (ai != "" && n != ai) { // a resting row serves no deal (serving); a pinned card no other row
 				continue
 			}
 			if t.v.Open(t.v.Rows[n]) && t.present(n) && contains(t.tiers(n), parts[0]) && t.in.Roster.ServesRoutes(n, parts[1:]) {

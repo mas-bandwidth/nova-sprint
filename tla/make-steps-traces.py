@@ -49,6 +49,7 @@ FIXTURES = {
     "bad-tier":         ("w-StepsTierUnchecked.log", "deal", "forbidden"),
     "bad-carry-dropped": ("w-StepsCarryDropped.log", "burst", "forbidden"),
     "bad-dealt-absent": ("w-StepsDealtAbsent.log", "deal", "forbidden"),
+    "bad-off-pin":      ("w-StepsDealtOffPin.log", "deal", "forbidden"),
 }
 
 LOGGED = ["w", "inbox", "inflight", "js", "bus"]
