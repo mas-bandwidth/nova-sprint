@@ -9,9 +9,8 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 )
 
-// Ran names every check read on a commit; one settled by GitHub's counts
-// without every page read is RanPartial, so the landing never calls a
-// check missing from Ran "not run" (LANDING.md, "A red base").
+// Ran names every check read on a commit: every page is read, failing or
+// green, so it is never RanPartial.
 func TestChecksNameEveryCheckThatRan(t *testing.T) {
 	t.Parallel()
 	green := func(int) string { return "SUCCESS" }
@@ -23,8 +22,8 @@ func TestChecksNameEveryCheckThatRan(t *testing.T) {
 	}
 	cl, _ = pagedClient_internal("SUCCESS", 326, map[string]int{"SUCCESS": 326}, checkRuns_internal(326, green))
 	m, err = cl.Checks(context.Background(), "mas-bandwidth/nova-sprint", []string{breakSHA})
-	if r := m[breakSHA]; err != nil || len(r.Ran) != 100 || !r.RanPartial {
-		t.Fatalf("settled by its counts: ran %d (partial %v), err %v; want the first page and partial", len(r.Ran), r.RanPartial, err)
+	if r := m[breakSHA]; err != nil || len(r.Ran) != 326 || r.RanPartial {
+		t.Fatalf("all green: ran %d (partial %v), err %v; want every page read", len(r.Ran), r.RanPartial, err)
 	}
 }
 
