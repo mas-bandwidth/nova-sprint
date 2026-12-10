@@ -238,9 +238,10 @@ with none rests it until the bucket's reset, read once from `gh api
 rate_limit` (60 s when that read fails or shows calls left). A rested call
 is a fault to its caller that spends nothing. The landing asks a pass whose PR or checks read was rate-limited
 again, as it does a pending CI (`forge_rested`): never a land judgement.
-A checks read pages past a commit's first 100 checks only when GitHub's
-per-state counts show a failed or faulted check (or do not account for
-every check), so a poll of a commit with nothing failed is one call. Rung 2's one PR per group keeps a backlog inside GitHub's documented
+A checks read reads every page of a commit's checks whenever there is a
+next one, 100 a page, in any state: GitHub's per-state counts never stand
+in for the pages, since a not-verified check concludes SUCCESS and is
+counted green. A page that cannot be read is a fault, never a short read. Rung 2's one PR per group keeps a backlog inside GitHub's documented
 limits (5,000 requests an hour; PR opens far fewer).
 
 ## The runner: nova-worker

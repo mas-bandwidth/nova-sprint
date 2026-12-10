@@ -54,10 +54,10 @@ func (f ExecFunc) Run(ctx context.Context, cmd edge.Cmd) (edge.Result, error) { 
 // directive 76), Pending of them. A red rollup that is still waiting is no
 // verdict yet: the landing reads it as unfinished, never as red (LANDING.md
 // "A verdict only from completed checks"). Ran names every check read on
-// the commit, in any state; RanPartial is set when GitHub's counts settled
-// it without reading every page, so a check missing from Ran may still
-// have run (the landing then never calls a check "not run": LANDING.md,
-// "A red base").
+// the commit, in any state. Checks reads every page, so it never sets
+// RanPartial; a rollup that has it (one not read in full) may be missing
+// from Ran a check that ran, so the landing then never calls a check
+// "not run" (LANDING.md, "A red base").
 type CheckRollup struct {
 	SHA, URL, Reason string
 	State            CheckState
@@ -404,7 +404,7 @@ func (c *Client) Checks(ctx context.Context, repo string, shas []string) (map[st
 	var b strings.Builder
 	fmt.Fprintf(&b, "query { repository(owner: %q, name: %q) {", owner, name)
 	for i, sha := range shas {
-		fmt.Fprintf(&b, ` c%d: object(oid: %q) { ... on Commit { oid statusCheckRollup { state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } }`, i, sha)
+		fmt.Fprintf(&b, ` c%d: object(oid: %q) { ... on Commit { oid statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } }`, i, sha)
 	}
 	b.WriteString(" } }")
 	stdout, _, err := c.runGH_internal(ctx, "api", "graphql", "-f", "query="+b.String())
@@ -423,15 +423,9 @@ type gqlPageInfo struct {
 	HasNextPage bool
 	EndCursor   string
 }
-type gqlStateCount struct {
-	State string
-	Count int
-}
 type gqlContexts struct {
-	TotalCount                                        int
-	CheckRunCountsByState, StatusContextCountsByState []gqlStateCount
-	PageInfo                                          gqlPageInfo
-	Nodes                                             []gqlNode
+	PageInfo gqlPageInfo
+	Nodes    []gqlNode
 }
 type gqlChecksEnvelope struct {
 	Data struct {
@@ -443,39 +437,6 @@ type gqlChecksEnvelope struct {
 			}
 		}
 	}
-}
-
-// The states of GitHub's per-state counts that classifyNode_internal reads
-// as green and as pending; any other (failed, faulted, or one this build
-// does not know) is read from the checks themselves.
-var (
-	countGreen   = []string{"SUCCESS", "NEUTRAL", "SKIPPED"}
-	countPending = []string{"IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "COMPLETED", "EXPECTED"}
-)
-
-// settled_internal is whether GitHub's counts alone classify a commit whose
-// checks run past the first page: they account for every check and none
-// failed or faulted, so no later page changes the answer or names a check.
-// pending is whether any is still queued or running; ran, whether any ran
-// green (SUCCESS: a skipped check ran nothing). The landing asks a
-// pending CI again every poll, so this keeps one read of a commit with
-// nothing failed at one gh call however many checks it has.
-func settled_internal(c gqlContexts) (pending, ran, ok bool) {
-	sum := 0
-	for _, sc := range slices.Concat(c.CheckRunCountsByState, c.StatusContextCountsByState) {
-		st := strings.ToUpper(sc.State)
-		switch {
-		case sc.Count == 0:
-		case slices.Contains(countPending, st):
-			pending = true
-		case !slices.Contains(countGreen, st):
-			return false, false, false
-		case st == "SUCCESS":
-			ran = true
-		}
-		sum += sc.Count
-	}
-	return pending, ran, sum > 0 && sum == c.TotalCount
 }
 
 func (c *Client) parseChecksGraphQL_internal(ctx context.Context, owner, name, raw string, shas []string) (map[string]CheckRollup, error) {
@@ -494,27 +455,22 @@ func (c *Client) parseChecksGraphQL_internal(ctx context.Context, owner, name, r
 			out[sha] = CheckRollup{SHA: sha, State: CheckFault, Reason: fmt.Sprintf("graphql returned oid %s for requested sha %s", commit.OID, sha)}
 			continue
 		}
+		// Every page is read whenever there is a next one. GitHub's per-state
+		// counts never stand in for the pages: a not-verified check concludes
+		// SUCCESS and is counted green, so only reading it by name keeps it
+		// from being read as green.
 		nodes, pi := commit.StatusCheckRollup.Contexts.Nodes, commit.StatusCheckRollup.Contexts.PageInfo
-		partial := false
-		if pending, ran, ok := settled_internal(commit.StatusCheckRollup.Contexts); ok && pi.HasNextPage {
-			pi, partial = gqlPageInfo{}, true // the pages not read hold only green and pending checks
-			if pending {
-				nodes = append(slices.Clone(nodes), gqlNode{Typename: "CheckRun", Status: "IN_PROGRESS"})
+		for pi.HasNextPage {
+			if pi.EndCursor == "" {
+				return nil, fmt.Errorf("forge: checks of %s: GitHub says there is a next page but gave no cursor: not every check could be read", sha)
 			}
-			if ran { // a check on a page not read ran green (classifyStates_internal: skipped alone is no verdict)
-				nodes = append(slices.Clone(nodes), gqlNode{Typename: "CheckRun", Status: "COMPLETED", Conclusion: "SUCCESS"})
-			}
-		}
-		for pi.HasNextPage && pi.EndCursor != "" {
 			more, nextPI, err := c.fetchMoreContexts_internal(ctx, owner, name, sha, pi.EndCursor)
 			if err != nil {
 				return nil, err
 			}
 			nodes, pi = append(nodes, more...), nextPI
 		}
-		r := classifyRollup_internal(sha, commit.StatusCheckRollup.State, nodes)
-		r.RanPartial = partial
-		out[sha] = r
+		out[sha] = classifyRollup_internal(sha, commit.StatusCheckRollup.State, nodes)
 	}
 	return out, nil
 }
@@ -531,7 +487,7 @@ func (c *Client) fetchMoreContexts_internal(ctx context.Context, owner, name, sh
 	if commit := env.Data.Repository["c0"]; commit != nil && commit.StatusCheckRollup != nil {
 		return commit.StatusCheckRollup.Contexts.Nodes, commit.StatusCheckRollup.Contexts.PageInfo, nil
 	}
-	return nil, gqlPageInfo{}, nil
+	return nil, gqlPageInfo{}, fmt.Errorf("forge: checks of %s after %s: GitHub gave no page: not every check could be read", sha, cursor)
 }
 func classifyNode_internal(n gqlNode) (CheckState, string, string) {
 	if n.Typename == "StatusContext" || (n.Context != "" && n.Name == "") {
@@ -551,6 +507,9 @@ func classifyNode_internal(n gqlNode) (CheckState, string, string) {
 	}
 	switch strings.ToUpper(n.Conclusion) {
 	case "SUCCESS", "NEUTRAL", "SKIPPED":
+		if _, ok := NotVerified(n.Name); ok { // green, but its legs did not all finish: no verdict, run again
+			return CheckFault, n.Name, n.DetailsURL
+		}
 		return CheckGreen, n.Name, n.DetailsURL
 	case "FAILURE":
 		return CheckRed, n.Name, n.DetailsURL
@@ -719,6 +678,24 @@ func (c *Client) FailedLines(ctx context.Context, repo, url string) ([]string, e
 	return FirstFailing(stdout, 5), nil
 }
 
+// notVerifiedMark opens the marker a check puts in its own title when the
+// legs it stands for did not all finish: nexus's -everywhere checks
+// (.github/everywhere.py), as "app-ui-kit-everywhere (not verified: 1 timed
+// out at 2m, 2 did not run)". A timeout is never a failure, so such a check
+// ends green; it is no verdict about the code either.
+const notVerifiedMark = " (not verified: "
+
+// NotVerified is whether a check's name carries the not-verified marker,
+// and the marker's words ("not verified: 2 did not run"). A check so named
+// is never read as passed and never as red: it is stopped, to be run again.
+func NotVerified(name string) (string, bool) {
+	i := strings.LastIndex(name, notVerifiedMark)
+	if i < 0 || !strings.HasSuffix(name, ")") {
+		return "", false
+	}
+	return name[i+2 : len(name)-1], true
+}
+
 // stopLines are GitHub's own words for a job stopped rather than failed,
 // as its failure annotations say them, and what the landing calls each.
 // Exit codes 137 and 143 are the runner's report of a step killed by
@@ -820,7 +797,11 @@ func (c *Client) Failures(ctx context.Context, repo, sha string) ([]Failure, err
 					msgs = append(msgs, a.Message)
 				}
 			}
-			out = append(out, Failure{Name: nm, URL: url, Stop: StopOf(n.Conclusion, msgs)})
+			stop := StopOf(n.Conclusion, msgs)
+			if words, ok := NotVerified(nm); ok && st == CheckFault {
+				stop = words
+			}
+			out = append(out, Failure{Name: nm, URL: url, Stop: stop})
 		}
 		pi := commit.StatusCheckRollup.Contexts.PageInfo
 		if !pi.HasNextPage || pi.EndCursor == "" {
