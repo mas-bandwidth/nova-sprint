@@ -551,6 +551,9 @@ func classifyNode_internal(n gqlNode) (CheckState, string, string) {
 	}
 	switch strings.ToUpper(n.Conclusion) {
 	case "SUCCESS", "NEUTRAL", "SKIPPED":
+		if _, ok := NotVerified(n.Name); ok { // green, but its legs did not all finish: no verdict, run again
+			return CheckFault, n.Name, n.DetailsURL
+		}
 		return CheckGreen, n.Name, n.DetailsURL
 	case "FAILURE":
 		return CheckRed, n.Name, n.DetailsURL
@@ -719,6 +722,24 @@ func (c *Client) FailedLines(ctx context.Context, repo, url string) ([]string, e
 	return FirstFailing(stdout, 5), nil
 }
 
+// notVerifiedMark opens the marker a check puts in its own title when the
+// legs it stands for did not all finish: nexus's -everywhere checks
+// (.github/everywhere.py), as "app-ui-kit-everywhere (not verified: 1 timed
+// out at 2m, 2 did not run)". A timeout is never a failure, so such a check
+// ends green; it is no verdict about the code either.
+const notVerifiedMark = " (not verified: "
+
+// NotVerified is whether a check's name carries the not-verified marker,
+// and the marker's words ("not verified: 2 did not run"). A check so named
+// is never read as passed and never as red: it is stopped, to be run again.
+func NotVerified(name string) (string, bool) {
+	i := strings.LastIndex(name, notVerifiedMark)
+	if i < 0 || !strings.HasSuffix(name, ")") {
+		return "", false
+	}
+	return name[i+2 : len(name)-1], true
+}
+
 // stopLines are GitHub's own words for a job stopped rather than failed,
 // as its failure annotations say them, and what the landing calls each.
 // Exit codes 137 and 143 are the runner's report of a step killed by
@@ -820,7 +841,11 @@ func (c *Client) Failures(ctx context.Context, repo, sha string) ([]Failure, err
 					msgs = append(msgs, a.Message)
 				}
 			}
-			out = append(out, Failure{Name: nm, URL: url, Stop: StopOf(n.Conclusion, msgs)})
+			stop := StopOf(n.Conclusion, msgs)
+			if words, ok := NotVerified(nm); ok && st == CheckFault {
+				stop = words
+			}
+			out = append(out, Failure{Name: nm, URL: url, Stop: stop})
 		}
 		pi := commit.StatusCheckRollup.Contexts.PageInfo
 		if !pi.HasNextPage || pi.EndCursor == "" {
