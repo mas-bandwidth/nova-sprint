@@ -78,20 +78,23 @@ func TestStreamAddForgejo(t *testing.T) {
 	}
 }
 
-// Every refusal of a forgejo stream's settings and admission, each naming
-// its fix, none writing, none printing the token.
-func TestStreamForgejoRefusals(t *testing.T) {
-	t.Parallel()
+// fjRefusal is one refusal of a forgejo stream's settings or admission.
+type fjRefusal struct {
+	name  string
+	setup func(w *fjWorld)
+	args  []string
+	exit  int
+	want  []string
+}
+
+// fjRefusals is every refusal of a forgejo stream's settings and
+// admission, each naming its fix; the unit test runs them on store.Fake,
+// the functional test on PostgreSQL.
+func fjRefusals() []fjRefusal {
 	add := func(extra ...string) []string {
 		return append([]string{"stream", "add", "f", "--repo", fjRepo, "--forge", "forgejo", "--api", fjAPI}, extra...)
 	}
-	for _, c := range []struct {
-		name  string
-		setup func(w *fjWorld)
-		args  []string
-		exit  int
-		want  []string
-	}{
+	return []fjRefusal{
 		{"no api", nil, []string{"stream", "add", "f", "--repo", fjRepo, "--forge", "forgejo"}, 2,
 			[]string{"--forge forgejo needs --api https://<host>/api/v1", "nova-sprint help stream add"}},
 		{"an http api", nil, []string{"stream", "add", "f", "--repo", fjRepo, "--forge", "forgejo", "--api", "http://forge.example/api/v1"}, 2,
@@ -126,7 +129,16 @@ func TestStreamForgejoRefusals(t *testing.T) {
 			[]string{"--api is a forgejo forge's API"}},
 		{"set forgejo with no api", nil, []string{"stream", "set", "s", "--forge", "forgejo"}, 2,
 			[]string{"--forge forgejo needs --api"}},
-	} {
+		{"set forgejo with no token", func(w *fjWorld) { delete(w.env, fjToken) }, []string{"stream", "set", "s", "--repo", fjRepo, "--forge", "forgejo", "--api", fjAPI}, 1,
+			[]string{fjToken + " is not in this process's environment", "then set the stream again"}},
+	}
+}
+
+// Every refusal of a forgejo stream's settings and admission, each naming
+// its fix, none writing, none printing the token.
+func TestStreamForgejoRefusals(t *testing.T) {
+	t.Parallel()
+	for _, c := range fjRefusals() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			w := newFJWorld(t, settled)
