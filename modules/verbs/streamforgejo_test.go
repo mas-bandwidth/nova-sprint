@@ -129,6 +129,11 @@ func fjRefusals() []fjRefusal {
 			[]string{"--api is a forgejo forge's API"}},
 		{"set forgejo with no api", nil, []string{"stream", "set", "s", "--forge", "forgejo"}, 2,
 			[]string{"--forge forgejo needs --api"}},
+		{"promotion to an ungated main", func(w *fjWorld) {
+			w.origin.tips[fjRepo+" dev"] = base
+			w.r.Rules = []forgejotest.Rule{{Name: "dev", StatusCheck: true, Contexts: []string{fjCheck}, BlockOutdated: true}}
+		}, add("--base", "dev"), 1,
+			[]string{"stream f's cards are promoted from dev to main on " + fjRepo + " (it lands on main), and main is not gated by Forgejo: no branch protection rule covers it", "or land the stream on its base (--land base)"}},
 		{"set forgejo with no token", func(w *fjWorld) { delete(w.env, fjToken) }, []string{"stream", "set", "s", "--repo", fjRepo, "--forge", "forgejo", "--api", fjAPI}, 1,
 			[]string{fjToken + " is not in this process's environment", "then set the stream again"}},
 	}
@@ -154,6 +159,22 @@ func TestStreamForgejoRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stream on a base that is not main is admitted with --land base on its
+// base's gate alone; one that lands on main needs main gated too, and
+// switching it to --land main is admitted again. Rules that refuse every
+// merge the landing makes are warned of, never refused.
+func TestStreamForgejoPromotionAndWarnings(t *testing.T) {
+	t.Parallel()
+	w := newFJWorld(t, nil)
+	w.origin.tips[fjRepo+" dev"] = base
+	w.r.Rules = []forgejotest.Rule{{Name: "dev", StatusCheck: true, Contexts: []string{fjCheck}, BlockOutdated: true, Approvals: 1}}
+	want(t, w.do("carol", "stream", "add", "f", "--repo", fjRepo, "--forge", "forgejo", "--api", fjAPI, "--base", "dev", "--land", "base"), 0,
+		"forge=forgejo api="+fjAPI, "WARN stream f: dev on "+fjRepo+": its protection rule dev requires 1 approvals")
+	want(t, w.do("carol", "stream", "set", "f", "--land", "main"), 1, "main is not gated by Forgejo")
+	w.r.Rules = append(w.r.Rules, forgejotest.Rule{Name: "main", StatusCheck: true, Contexts: []string{fjCheck}, BlockOutdated: true})
+	want(t, w.do("carol", "stream", "set", "f", "--land", "main"), 0, "forge=forgejo api="+fjAPI)
 }
 
 // stream set moves a github stream to a Forgejo instance (its repository,

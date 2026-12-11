@@ -257,7 +257,13 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 				res.OwnRed = true
 			}
 		}
+		if res.Incident != "" {
+			e.fault("land "+r.ID+" stream "+r.Stream+" incident", errors.New(res.Incident))
+		}
 		it := landItem(r.ID, res, err, wait)
+		if err == nil && res.Outcome == git.OutcomeBaseMoved && res.Stale {
+			it = steps.InboxItem{Kind: "land", Request: r.ID, Outcome: "fault", Reason: fmt.Sprintf("for %s the forge kept refusing the merge as behind a base that had not moved: %s", wait, res.Reason)}
+		}
 		it.Main = r.Kind == "promote" || it.Landed != nil && e.isMain(ctx, dir, s.Base)
 		if err != nil {
 			e.fault("land "+r.ID+" stream "+r.Stream, err)
@@ -312,7 +318,13 @@ func askAgain_internal(res git.LandResult, err error, absent, wait time.Duration
 	switch res.Outcome {
 	case git.OutcomeRested:
 		return true, absent
-	case git.OutcomePending, git.OutcomeBaseMoved:
+	case git.OutcomeBaseMoved:
+		if res.Stale { // the forge's stored view of the base, not a move: bounded as an absent CI is
+			absent += LandPoll
+			return absent < wait, absent
+		}
+		return true, 0
+	case git.OutcomePending:
 		return true, 0
 	case git.OutcomeAbsent, git.OutcomeUnfinished:
 		absent += LandPoll

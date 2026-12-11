@@ -50,7 +50,7 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			return "", err
 		}
 	}
-	tip, err := e.admitStream(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge, ForgeAPI: api}, "add the stream again")
+	tip, err := e.admitStream(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge, ForgeAPI: api, Land: land}, "add the stream again")
 	if err != nil {
 		return "", err
 	}
@@ -106,6 +106,7 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if redLine != "" {
 		lines = append(lines, redLine)
 	}
+	lines = append(lines, e.forgejoWarnings(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge, ForgeAPI: api, Land: land})...)
 	if what, fix := e.agreementWarning(ctx, snap, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge}); what != "" {
 		lines = append(lines, "WARN "+oneLine(what)+": "+oneLine(fix))
 	}
@@ -231,7 +232,9 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if api != s.ForgeAPI { // after a PutStream, which keeps the stream's API
 		ws = append(ws, store.SetStreamForgeAPI{Stream: name, API: api})
 	}
-	landing := len(ws) > 0
+	// a forgejo stream switched to land on main is admitted again: its
+	// promotion to main is gated by main's protection (forgejoActs)
+	landing := len(ws) > 0 || forge == forgejo.Kind && land != s.Land && land != store.StreamLandBase
 	if land != s.Land { // after a PutStream, which keeps the stream's land
 		ws = append(ws, store.SetStreamLand{Stream: name, Land: land})
 	}
@@ -243,8 +246,10 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	// the stream it makes is admitted as stream add admits one
 	s.Mode, s.Forge, s.ForgeAPI, s.Base, s.Repo = mode, forge, api, base, repo
+	adm := s // as admitted: with the land it will have (s.Land stays the land read, for the plan)
+	adm.Land = land
 	if landing {
-		tip, err := e.admitStream(ctx, s, "set the stream again")
+		tip, err := e.admitStream(ctx, adm, "set the stream again")
 		if err != nil {
 			return "", err
 		}
@@ -321,7 +326,11 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			moved = append(moved, "NOTE cards working ("+strings.Join(working, ", ")+"): each finishes its attempt on "+oldBase+" and its head lands onto "+base+"; cards taken from now on, and every retry, start from "+base)
 		}
 	}
-	return done(waitNext, append(append(append([]string{line}, moved...), gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)...), nil
+	var warns []string
+	if landing {
+		warns = e.forgejoWarnings(ctx, adm)
+	}
+	return done(waitNext, append(append(append(append([]string{line}, moved...), gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...), warns...)...), nil
 }
 
 // runStreamRemove is `stream remove`: a stream no card of the epoch names

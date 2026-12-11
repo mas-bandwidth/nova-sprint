@@ -258,3 +258,84 @@ func TestLandAForgejoStreamThroughItsOwnForge(t *testing.T) {
 		t.Fatalf("a seat with no token: %+v, faults %v", got, faults)
 	}
 }
+
+// mergeOntoForge is a forge whose checks are green and whose MergeOnto
+// answers merge (Forgejo's: forge.BaseMerger).
+type mergeOntoForge struct {
+	forge.Forge
+	merge func() (string, error)
+}
+
+func (mergeOntoForge) Runs(context.Context, string) ([]forge.Run, error) { return nil, nil }
+func (mergeOntoForge) RunsAt(context.Context, string, string, string) ([]forge.Run, error) {
+	return nil, nil
+}
+func (mergeOntoForge) PR(context.Context, string, string, string) (forge.PRInfo, bool, error) {
+	return forge.PRInfo{Number: 1, HeadSHA: strings.Repeat("a", 40), Mergeable: "MERGEABLE"}, true, nil
+}
+func (mergeOntoForge) Checks(_ context.Context, _ string, shas []string) (map[string]forge.CheckRollup, error) {
+	return map[string]forge.CheckRollup{shas[0]: {SHA: shas[0], State: forge.CheckGreen}}, nil
+}
+func (f mergeOntoForge) MergeOnto(context.Context, string, int, string, string, string) (string, error) {
+	return f.merge()
+}
+
+// A forge that keeps refusing a merge as behind a base that has not moved
+// (Forgejo's stale stored count) is asked again only until the request's
+// wait, then answers layer 3 a fault, never base_moved without bound; a
+// merge that landed off the gated base is landed and said as an incident.
+func TestLandBoundsAStaleBehindAndSaysAnIncident(t *testing.T) {
+	t.Parallel()
+	landed := false
+	req := steps.EdgeRequest{ID: "land.s1.x", Kind: "land", Stream: "s1", Heads: []string{strings.Repeat("a", 40)}, Branches: []string{"sprint/s1/x"}, Wait: int((3 * LandPoll).Seconds())}
+	s := store.Stream{Name: "s1", Repo: "https://forge.example/o/r.git", Base: "main", Forge: "forgejo", ForgeAPI: "https://forge.example/api/v1"}
+	pauses, merges := 0, 0
+	var said []string
+	behind := mergeOntoForge{merge: func() (string, error) {
+		merges++
+		return "", fmt.Errorf("%w: not allowed to merge [reason: The head branch is behind the base branch]", forge.ErrBehind)
+	}}
+	e := &Edges{Git: restGit{landed: &landed}, Forgejo: func(string) (forge.Forge, error) { return behind, nil }, ReposDir: t.TempDir(),
+		Fault: func(what string, err error) { said = append(said, what+": "+err.Error()) },
+		Pause: func(context.Context, time.Duration) error { pauses++; return nil }}
+	e.land(context.Background(), req, s)
+	got := e.Results()
+	if len(got) != 1 || got[0].Outcome != "fault" || !strings.Contains(got[0].Reason, "behind a base that had not moved") || merges != 3 || pauses != 2 {
+		t.Fatalf("results %+v after %d merges, %d pauses; want a fault after the wait", got, merges, pauses)
+	}
+	off := mergeOntoForge{merge: func() (string, error) {
+		return strings.Repeat("e", 40), fmt.Errorf("%w: merge eee has first parent fff, not the gated base tip", forge.ErrMergedOffBase)
+	}}
+	said = nil
+	e = &Edges{Git: restGit{landed: &landed}, Forgejo: func(string) (forge.Forge, error) { return off, nil }, ReposDir: t.TempDir(),
+		Fault: func(what string, err error) { said = append(said, what+": "+err.Error()) },
+		Pause: func(context.Context, time.Duration) error { return nil }}
+	e.land(context.Background(), req, s)
+	got = e.Results()
+	if len(got) != 1 || got[0].Outcome != "landed" || got[0].Merge != strings.Repeat("e", 40) || len(said) != 1 || !strings.Contains(said[0], "incident") || !strings.Contains(said[0], "first parent") {
+		t.Fatalf("results %+v, said %q; want landed and the incident said", got, said)
+	}
+	if again, _ := askAgain_internal(git.LandResult{Outcome: git.OutcomeBaseMoved}, nil, 10*LandPoll, LandPoll); !again {
+		t.Fatal("a base that moved is not asked again")
+	}
+}
+
+// A forge still checking whether the pull merges (forge.ErrNotYet) is a
+// pending pass, asked again, never merge_refused.
+func TestLandAsksAgainAForgeStillChecking(t *testing.T) {
+	t.Parallel()
+	landed, tries := false, 0
+	f := mergeOntoForge{merge: func() (string, error) {
+		if tries++; tries < 3 {
+			return "", fmt.Errorf("%w: HTTP 405: Please try again later", forge.ErrNotYet)
+		}
+		return strings.Repeat("e", 40), nil
+	}}
+	e := &Edges{Git: restGit{landed: &landed}, Forgejo: func(string) (forge.Forge, error) { return f, nil }, ReposDir: t.TempDir(),
+		Pause: func(context.Context, time.Duration) error { return nil }}
+	e.land(context.Background(), steps.EdgeRequest{ID: "land.s1.x", Kind: "land", Stream: "s1", Heads: []string{strings.Repeat("a", 40)}, Branches: []string{"sprint/s1/x"}},
+		store.Stream{Name: "s1", Repo: "https://forge.example/o/r.git", Base: "main", Forge: "forgejo", ForgeAPI: "https://forge.example/api/v1"})
+	if got := e.Results(); len(got) != 1 || got[0].Outcome != "landed" || tries != 3 {
+		t.Fatalf("results %+v after %d tries; want landed on the third", got, tries)
+	}
+}

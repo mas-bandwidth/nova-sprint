@@ -107,6 +107,28 @@ type PRInfo struct {
 // Forgejo").
 var ErrBehind = errors.New("the head is behind the base: the base moved after the gate")
 
+// ErrNotYet is a merge the forge put off because it is still computing
+// whether the pull request merges (Forgejo's "Please try again later"):
+// no fact about the head, so the landing asks again (pending).
+var ErrNotYet = errors.New("the forge is still checking whether the pull request merges")
+
+// ErrMergedOffBase is a merge that happened, but not onto the base tip the
+// head was gated on: something outside this process moved the base between
+// the forge's last check and its merge. The head is on the base (landed);
+// the run reports it as an incident, since the base now holds a merge its
+// CI never saw.
+var ErrMergedOffBase = errors.New("the merge landed onto a base tip the gate never saw")
+
+// BaseMerger is a forge that merges only onto the base tip the gate read
+// (Forgejo, whose outdated check reads a stored count a background task
+// updates): MergeOnto serialises the merges onto one base in this process,
+// reads the base's tip live under that lock and refuses (ErrBehind) unless
+// it is baseTip, merges pr at sha, and checks the merge commit's first
+// parent is baseTip (ErrMergedOffBase, with the merge's sha, otherwise).
+type BaseMerger interface {
+	MergeOnto(ctx context.Context, repo string, pr int, sha, base, baseTip string) (string, error)
+}
+
 type FaultError struct {
 	Kind             FaultKind
 	Identity, Reason string

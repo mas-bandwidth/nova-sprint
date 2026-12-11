@@ -40,6 +40,7 @@ type Forge interface {
 type ForgejoForge interface {
 	Forge
 	Protection(ctx context.Context, repo, branch string) (forgejo.Protection, bool, error)
+	DefaultBranch(ctx context.Context, repo string) (string, error)
 }
 
 // forgeOf is stream s's forge as admission reads it: the host's gh
@@ -223,11 +224,68 @@ func (e *Engine) forgejoActs(ctx context.Context, s store.Stream, again string) 
 	if err != nil {
 		return RefusalOr(err, refuse(errText(err), "make this seat's Forgejo account an admin of "+s.Repo+" (Forgejo shows branch protections to admins only), then "+again))
 	}
+	protect := func(branch string) string {
+		return "protect " + branch + " in the repository's settings (Branches): enable status checks listing the checks its workflows post, named as the commit's checks show them (\"<workflow> / <job> (<event>)\", e.g. \"ci / test (pull_request)\"), and block merge on outdated branch; then " + again
+	}
 	if why := forgejo.GateProblem(p, found); why != "" {
-		return refuse("stream "+s.Name+"'s base "+s.Base+" on "+s.Repo+" is not gated by Forgejo: "+why+" (Forgejo has no merge queue: its protection is the landing's gate)",
-			"protect "+s.Base+" in the repository's settings (Branches): enable status checks listing the checks its workflows post, named as the commit's checks show them (\"<workflow> / <job> (<event>)\", e.g. \"ci / test (pull_request)\"), and block merge on outdated branch; then "+again)
+		return refuse("stream "+s.Name+"'s base "+s.Base+" on "+s.Repo+" is not gated by Forgejo: "+why+" (Forgejo has no merge queue: its protection is the landing's gate)", protect(s.Base))
+	}
+	main, promoted, err := e.forgejoPromotion(ctx, fj, s)
+	if err != nil {
+		return RefusalOr(err, refuse(errText(err), "make "+s.Repo+"'s default branch readable to this seat, then "+again))
+	}
+	if promoted {
+		p, found, err := fj.Protection(ctx, s.Repo, main)
+		if err != nil {
+			return RefusalOr(err, refuse(errText(err), "make this seat's Forgejo account an admin of "+s.Repo+", then "+again))
+		}
+		if why := forgejo.GateProblem(p, found); why != "" {
+			return refuse("stream "+s.Name+"'s cards are promoted from "+s.Base+" to "+main+" on "+s.Repo+" (it lands on main), and "+main+" is not gated by Forgejo: "+why,
+				protect(main)+"; or land the stream on its base (--land base)")
+		}
 	}
 	return nil
+}
+
+// forgejoPromotion is the branch a forgejo stream's cards are promoted to
+// (the repository's default branch), and whether they are: a stream that
+// lands on main with another base.
+func (e *Engine) forgejoPromotion(ctx context.Context, fj ForgejoForge, s store.Stream) (string, bool, error) {
+	if s.Land == store.StreamLandBase {
+		return "", false, nil
+	}
+	main, err := fj.DefaultBranch(ctx, s.Repo)
+	if err != nil {
+		return "", false, err
+	}
+	return main, main != s.Base, nil
+}
+
+// forgejoWarnings are WARN lines for a forgejo stream whose base's (or,
+// promoted, main's) protection refuses merges the landing makes
+// (forgejo.GateWarnings); none for another forge, or when they cannot be
+// read (admission said so already).
+func (e *Engine) forgejoWarnings(ctx context.Context, s store.Stream) []string {
+	if s.Forge != forgejo.Kind || e.Forgejo == nil {
+		return nil
+	}
+	fj, err := e.Forgejo(s.ForgeAPI)
+	if err != nil {
+		return nil
+	}
+	branches := []string{s.Base}
+	if main, promoted, err := e.forgejoPromotion(ctx, fj, s); err == nil && promoted {
+		branches = append(branches, main)
+	}
+	var out []string
+	for _, b := range branches {
+		if p, found, err := fj.Protection(ctx, s.Repo, b); err == nil && found {
+			for _, w := range forgejo.GateWarnings(p) {
+				out = append(out, "WARN stream "+s.Name+": "+b+" on "+s.Repo+": "+w)
+			}
+		}
+	}
+	return out
 }
 
 // readerHint is who reads stream s's checks, for a message.

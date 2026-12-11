@@ -10,7 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +48,9 @@ type Config struct {
 	Timeout               time.Duration
 	Now                   func() int64
 	Sleep                 func(context.Context, time.Duration) error
+	// BeforeLock, when set, is called by MergeOnto before it takes the
+	// base's lock: a test's window between the gate and the merge.
+	BeforeLock func()
 }
 
 // Client is the Forgejo forge: forge.Forge, and admission's CanAct,
@@ -59,9 +62,13 @@ type Client struct {
 	mu       sync.Mutex
 	restTill int64
 	methods  map[string]string
+	bases    map[string]*sync.Mutex // repo + base -> the lock MergeOnto holds
 }
 
-var _ forge.Forge = (*Client)(nil)
+var (
+	_ forge.Forge      = (*Client)(nil)
+	_ forge.BaseMerger = (*Client)(nil)
+)
 
 // New is the client for cfg, refused when the API base is not one CheckAPI
 // takes or the token is empty (Seat names the fix).
@@ -84,9 +91,10 @@ func New(cfg Config) (*Client, error) {
 	if tr == nil {
 		tr = http.DefaultTransport
 	}
-	// A redirect to another host drops the Authorization header (net/http),
-	// so the token never leaves the instance it was made for.
-	return &Client{cfg: cfg, base: u, http: &http.Client{Transport: tr, Timeout: cfg.Timeout}, methods: map[string]string{}}, nil
+	// No redirect is followed: a 3xx is an answer like any other failure,
+	// so the Authorization header goes to the API's own address only.
+	hc := &http.Client{Transport: tr, Timeout: cfg.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{cfg: cfg, base: u, http: hc, methods: map[string]string{}, bases: map[string]*sync.Mutex{}}, nil
 }
 
 func sleep_internal(ctx context.Context, d time.Duration) error {
@@ -127,11 +135,17 @@ var ErrNotFound = errors.New("forgejo: not found")
 // ErrNotFound with the APIError; any other failure is an APIError. No
 // message carries the token or the request's headers.
 func (c *Client) do(ctx context.Context, method, p string, query url.Values, body, out any) error {
+	_, err := c.doTotal(ctx, method, p, query, body, out)
+	return err
+}
+
+// doTotal is do, and the X-Total-Count Forgejo gives a list (-1: none).
+func (c *Client) doTotal(ctx context.Context, method, p string, query url.Values, body, out any) (int, error) {
 	c.mu.Lock()
 	till := c.restTill
 	c.mu.Unlock()
 	if now := c.cfg.Now(); now < till {
-		return &forge.FaultError{Kind: forge.FaultRateLimit, Identity: c.identity(), RetryAfter: till, Reason: "the seat is resting after Forgejo's rate limit"}
+		return -1, &forge.FaultError{Kind: forge.FaultRateLimit, Identity: c.identity(), RetryAfter: till, Reason: "the seat is resting after Forgejo's rate limit"}
 	}
 	u := *c.base
 	u.Path += p
@@ -140,13 +154,13 @@ func (c *Client) do(ctx context.Context, method, p string, query url.Values, bod
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("forgejo: encode %s %s: %w", method, p, err)
+			return -1, fmt.Errorf("forgejo: encode %s %s: %w", method, p, err)
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 	if err != nil {
-		return fmt.Errorf("forgejo: %s %s: %w", method, p, err)
+		return -1, fmt.Errorf("forgejo: %s %s: %w", method, p, err)
 	}
 	req.Header.Set("Authorization", "token "+c.cfg.Token)
 	req.Header.Set("Accept", "application/json")
@@ -156,12 +170,12 @@ func (c *Client) do(ctx context.Context, method, p string, query url.Values, bod
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("forgejo: %s %s: %s", method, p, c.redact(err.Error()))
+		return -1, fmt.Errorf("forgejo: %s %s: %s", method, p, c.redact(err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }() // ignored: the body was read in full or abandoned
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return fmt.Errorf("forgejo: %s %s: read the answer: %s", method, p, c.redact(err.Error()))
+		return -1, fmt.Errorf("forgejo: %s %s: read the answer: %s", method, p, c.redact(err.Error()))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		till := c.cfg.Now() + DefaultRateLimitRestSec
@@ -171,7 +185,7 @@ func (c *Client) do(ctx context.Context, method, p string, query url.Values, bod
 		c.mu.Lock()
 		c.restTill = till
 		c.mu.Unlock()
-		return &forge.FaultError{Kind: forge.FaultRateLimit, Identity: c.identity(), RetryAfter: till, Reason: "Forgejo answered 429 to " + method + " " + p}
+		return -1, &forge.FaultError{Kind: forge.FaultRateLimit, Identity: c.identity(), RetryAfter: till, Reason: "Forgejo answered 429 to " + method + " " + p}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var m struct{ Message string }
@@ -181,17 +195,21 @@ func (c *Client) do(ctx context.Context, method, p string, query url.Values, bod
 		}
 		ae := &APIError{Method: method, Path: p, Status: resp.StatusCode, Message: c.redact(edge.RedactN(msg, edge.FailureMax))}
 		if resp.StatusCode == http.StatusNotFound {
-			return errors.Join(ErrNotFound, ae)
+			return -1, errors.Join(ErrNotFound, ae)
 		}
-		return ae
+		return -1, ae
+	}
+	total := -1
+	if n, err := strconv.Atoi(resp.Header.Get("X-Total-Count")); err == nil && n >= 0 {
+		total = n
 	}
 	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
-		return nil
+		return total, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("forgejo: decode %s %s: %s", method, p, edge.ParseFailure(err, raw))
+		return -1, fmt.Errorf("forgejo: decode %s %s: %s", method, p, c.redact(edge.ParseFailure(err, raw)))
 	}
-	return nil
+	return total, nil
 }
 
 // redact takes the token out of s, should anything ever echo it.
@@ -270,28 +288,104 @@ func (c *Client) CanAct(ctx context.Context, repo string) error {
 
 // Protection is the base branch's protection as the landing reads it: the
 // rule that applies (its name), whether it requires status checks and
-// which, whether it blocks a merge of an outdated branch, and whether it
-// binds repository admins too.
+// which, whether it blocks a merge of an outdated branch, whether it binds
+// repository admins too, and what in it refuses every merge the landing
+// makes (GateWarnings).
 type Protection struct {
 	Rule          string
 	StatusCheck   bool
 	Contexts      []string
 	BlockOutdated bool
 	ApplyToAdmins bool
+	Approvals     int64
+	SignedCommits bool
+	RejectedBlock bool
+	ProtectedFile string
 }
 
 type apiProtection struct {
 	BranchName    string   `json:"branch_name"`
 	RuleName      string   `json:"rule_name"`
+	Priority      *int64   `json:"priority"`
 	StatusCheck   bool     `json:"enable_status_check"`
 	Contexts      []string `json:"status_check_contexts"`
 	BlockOutdated bool     `json:"block_on_outdated_branch"`
 	ApplyToAdmins bool     `json:"apply_to_admins"`
+	Approvals     int64    `json:"required_approvals"`
+	SignedCommits bool     `json:"require_signed_commits"`
+	RejectedBlock bool     `json:"block_on_rejected_reviews"`
+	ProtectedFile string   `json:"protected_file_patterns"`
 }
 
-// Protection is branch's protection on repo: the rule named exactly
-// branch, else the first rule whose glob matches it; false when none
-// does. Forgejo lets only a repository admin read protections.
+// ruleSpecial are the characters that make a rule name a glob (Forgejo's
+// IsRuleNameSpecial: gobwas/glob syntax).
+const ruleSpecial = `*?[]{}\`
+
+// RuleMatches is whether Forgejo's protection rule named rule covers
+// branch (models/git/protected_branch.go Match): a plain name equal to it
+// in any case, else rule as a gobwas glob with / as the separator ("*" and
+// "?" within one path segment, "**" across them, "[...]" a class, "{a,b}"
+// alternatives). A glob this matcher cannot read covers nothing.
+func RuleMatches(rule, branch string) bool {
+	if !strings.ContainsAny(rule, ruleSpecial) {
+		return strings.EqualFold(rule, branch)
+	}
+	re, err := globRegexp_internal(rule)
+	return err == nil && re.MatchString(branch)
+}
+
+// globRegexp_internal is rule's gobwas glob as an anchored regexp.
+func globRegexp_internal(rule string) (*regexp.Regexp, error) {
+	var b strings.Builder
+	b.WriteString("^")
+	depth := 0
+	for i := 0; i < len(rule); i++ {
+		switch ch := rule[i]; {
+		case ch == '\\' && i+1 < len(rule):
+			i++
+			b.WriteString(regexp.QuoteMeta(rule[i : i+1]))
+		case ch == '*' && i+1 < len(rule) && rule[i+1] == '*':
+			i++
+			b.WriteString(".*")
+		case ch == '*':
+			b.WriteString("[^/]*")
+		case ch == '?':
+			b.WriteString("[^/]")
+		case ch == '[':
+			j := strings.IndexByte(rule[i:], ']')
+			if j < 0 {
+				return nil, fmt.Errorf("unclosed [ in %q", rule)
+			}
+			class := rule[i+1 : i+j]
+			if strings.HasPrefix(class, "!") {
+				class = "^" + class[1:]
+			}
+			b.WriteString("[" + class + "]")
+			i += j
+		case ch == '{':
+			depth++
+			b.WriteString("(?:")
+		case ch == '}' && depth > 0:
+			depth--
+			b.WriteString(")")
+		case ch == ',' && depth > 0:
+			b.WriteString("|")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(ch)))
+		}
+	}
+	if depth != 0 {
+		return nil, fmt.Errorf("unclosed { in %q", rule)
+	}
+	b.WriteString("$")
+	return regexp.Compile(b.String())
+}
+
+// Protection is branch's protection on repo, chosen as Forgejo chooses
+// it: a plain rule name that matches first, then the glob rules by
+// priority (the instance's priority field, lowest first, when it gives
+// one), else in the order the API lists them; false when none covers it.
+// Forgejo lets only a repository admin read protections.
 func (c *Client) Protection(ctx context.Context, repo, branch string) (Protection, bool, error) {
 	rp, err := repoAPI_internal(repo)
 	if err != nil {
@@ -305,22 +399,67 @@ func (c *Client) Protection(ctx context.Context, repo, branch string) (Protectio
 		}
 		return Protection{}, false, err
 	}
-	pick := -1
-	for i, r := range rules {
+	slices.SortStableFunc(rules, func(a, b apiProtection) int {
+		pa, pb := !strings.ContainsAny(cmp.Or(a.RuleName, a.BranchName), ruleSpecial), !strings.ContainsAny(cmp.Or(b.RuleName, b.BranchName), ruleSpecial)
+		switch {
+		case pa != pb && pa:
+			return -1
+		case pa != pb:
+			return 1
+		case a.Priority != nil && b.Priority != nil:
+			return cmp.Compare(*a.Priority, *b.Priority)
+		}
+		return 0
+	})
+	for _, r := range rules {
 		name := cmp.Or(r.RuleName, r.BranchName)
-		if name == branch {
-			pick = i
-			break
-		}
-		if ok, _ := path.Match(name, branch); ok && pick < 0 {
-			pick = i
+		if RuleMatches(name, branch) {
+			return Protection{Rule: name, StatusCheck: r.StatusCheck, Contexts: slices.Clone(r.Contexts), BlockOutdated: r.BlockOutdated, ApplyToAdmins: r.ApplyToAdmins,
+				Approvals: r.Approvals, SignedCommits: r.SignedCommits, RejectedBlock: r.RejectedBlock, ProtectedFile: r.ProtectedFile}, true, nil
 		}
 	}
-	if pick < 0 {
-		return Protection{}, false, nil
+	return Protection{}, false, nil
+}
+
+// GateWarnings is what in p refuses merges the landing makes, though it
+// is no gate (admission warns, never refuses): required approvals (the
+// landing approves nothing), signed commits (a merge Forgejo cannot sign
+// is refused), rejected reviews blocking, and protected files (a head that
+// changes one is refused).
+func GateWarnings(p Protection) []string {
+	var out []string
+	if p.Approvals > 0 {
+		out = append(out, fmt.Sprintf("its protection rule %s requires %d approvals, and the landing approves nothing: every merge waits for a person's review", p.Rule, p.Approvals))
 	}
-	r := rules[pick]
-	return Protection{Rule: cmp.Or(r.RuleName, r.BranchName), StatusCheck: r.StatusCheck, Contexts: slices.Clone(r.Contexts), BlockOutdated: r.BlockOutdated, ApplyToAdmins: r.ApplyToAdmins}, true, nil
+	if p.SignedCommits {
+		out = append(out, "its protection rule "+p.Rule+" requires signed commits: a merge the instance cannot sign is refused")
+	}
+	if p.RejectedBlock {
+		out = append(out, "its protection rule "+p.Rule+" blocks on rejected reviews: a head with one is refused until it is dismissed")
+	}
+	if strings.TrimSpace(p.ProtectedFile) != "" {
+		out = append(out, "its protection rule "+p.Rule+" protects files ("+p.ProtectedFile+"): a head that changes one is refused")
+	}
+	return out
+}
+
+// DefaultBranch is repo's default branch (where a stream's promotion to
+// main lands).
+func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error) {
+	rp, err := repoAPI_internal(repo)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.do(ctx, http.MethodGet, rp, nil, nil, &r); err != nil {
+		return "", err
+	}
+	if r.DefaultBranch == "" {
+		return "", fmt.Errorf("forgejo: %s names no default branch", repo)
+	}
+	return r.DefaultBranch, nil
 }
 
 // RequiredChecks are the status checks branch's protection requires (none
@@ -399,10 +538,12 @@ func (c *Client) PR(ctx context.Context, repo, head, base string) (forge.PRInfo,
 		return forge.PRInfo{}, false, err
 	}
 	own, _ := RepoPath(repo)
+	seen := 0
 	for page := 1; page <= MaxPages; page++ {
 		var prs []apiPull
 		q := url.Values{"state": {"open"}, "limit": {strconv.Itoa(PageLimit)}, "page": {strconv.Itoa(page)}}
-		if err := c.do(ctx, http.MethodGet, rp+"/pulls", q, nil, &prs); err != nil {
+		total, err := c.doTotal(ctx, http.MethodGet, rp+"/pulls", q, nil, &prs)
+		if err != nil {
 			return forge.PRInfo{}, false, err
 		}
 		for _, p := range prs {
@@ -410,7 +551,7 @@ func (c *Client) PR(ctx context.Context, repo, head, base string) (forge.PRInfo,
 				return p.info(), true, nil
 			}
 		}
-		if len(prs) < PageLimit {
+		if seen += len(prs); lastPage_internal(len(prs), seen, total) {
 			return forge.PRInfo{}, false, nil
 		}
 	}
@@ -454,19 +595,29 @@ type apiStatus struct {
 // but nothing failed.
 const cancelledDescription = "Has been cancelled"
 
+// lastPage_internal is whether a list read is done after a page of n items,
+// seen in all: an empty page, or every item X-Total-Count says there is
+// (total -1: Forgejo gave none). A short page is not the end: an instance
+// whose MAX_RESPONSE_ITEMS is below PageLimit answers every page short.
+func lastPage_internal(n, seen, total int) bool {
+	return n == 0 || total >= 0 && seen >= total
+}
+
 // statuses is sha's statuses, the newest of each context (Forgejo keeps
 // every status ever posted): every page read, the highest id kept, in the
 // order they were posted.
 func (c *Client) statuses(ctx context.Context, rp, sha string) ([]apiStatus, error) {
 	newest := map[string]apiStatus{}
 	var order []string
+	seen := 0
 	for page := 1; ; page++ {
 		if page > MaxPages {
-			return nil, fmt.Errorf("forgejo: %s has more than %d statuses: not every check could be read", sha, PageLimit*MaxPages)
+			return nil, fmt.Errorf("forgejo: %s has more statuses than %d pages hold: not every check could be read", sha, MaxPages)
 		}
 		var st []apiStatus
 		q := url.Values{"limit": {strconv.Itoa(PageLimit)}, "page": {strconv.Itoa(page)}}
-		if err := c.do(ctx, http.MethodGet, rp+"/commits/"+url.PathEscape(sha)+"/statuses", q, nil, &st); err != nil {
+		total, err := c.doTotal(ctx, http.MethodGet, rp+"/commits/"+url.PathEscape(sha)+"/statuses", q, nil, &st)
+		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return nil, nil // a commit Forgejo does not have yet: no checks
 			}
@@ -481,7 +632,7 @@ func (c *Client) statuses(ctx context.Context, rp, sha string) ([]apiStatus, err
 				newest[s.Context] = s
 			}
 		}
-		if len(st) < PageLimit {
+		if seen += len(st); lastPage_internal(len(st), seen, total) {
 			break
 		}
 	}
@@ -687,8 +838,10 @@ func (c *Client) BasePR(ctx context.Context, repo, sha string) (forge.BasePR, bo
 	return out, true, nil
 }
 
-// method is the first merge style repo allows (merge commit, then squash,
-// then rebase), read once per repo.
+// method is the first merge style repo allows of those whose result has
+// the base's tip as its first parent (a merge commit, then a squash), read
+// once per repo. A repository that allows only rebasing is refused: its
+// merge's first parent cannot be checked against the gated base.
 func (c *Client) method(ctx context.Context, repo, rp string) (string, error) {
 	c.mu.Lock()
 	m, ok := c.methods[repo]
@@ -705,10 +858,8 @@ func (c *Client) method(ctx context.Context, repo, rp string) (string, error) {
 		m = "merge"
 	case r.AllowSquash:
 		m = "squash"
-	case r.AllowRebase:
-		m = "rebase"
 	default:
-		return "", fmt.Errorf("forgejo refused: %s allows no merge style (merge commit, squash and rebase are all off)", repo)
+		return "", fmt.Errorf("forgejo refused: %s allows neither merge commits nor squash merges, the two whose result the landing can check lands on the base it gated", repo)
 	}
 	c.mu.Lock()
 	c.methods[repo] = m
@@ -718,21 +869,51 @@ func (c *Client) method(ctx context.Context, repo, rp string) (string, error) {
 
 // behind is Forgejo's word for a merge onto a base the head does not
 // contain: the protection's block-on-outdated-branch ("The head branch is
-// behind the base branch"), or the base moved while it merged ("merge
-// push out of date").
+// behind the base branch", from a count Forgejo stores and updates in the
+// background), or the base moved while it merged ("merge push out of
+// date").
 func behind_internal(msg string) bool {
 	m := strings.ToLower(msg)
 	return strings.Contains(m, "behind the base branch") || strings.Contains(m, "merge push out of date")
 }
 
-// Merge merges pull request pr only while its head is sha
-// (head_commit_id: Forgejo refuses "head out of date" otherwise) and only
-// as the base's protection allows: its required checks green, and the head
-// not behind the base. A refusal for a base the head is behind wraps
-// forge.ErrBehind (the landing reads it as base_moved and gates again); a
-// pull Forgejo is still checking is asked again, at most mergeTries
-// times. It returns the merge commit Forgejo recorded.
+// Merge is MergeOnto with no gated base to check (forge.Forge's merge, for
+// a caller that has none): the head must still be sha.
 func (c *Client) Merge(ctx context.Context, repo string, pr int, sha string) (string, error) {
+	return c.merge_internal(ctx, repo, pr, sha, "", "")
+}
+
+// lock is the lock of repo's base in this client (one per instance and
+// seat in a process: forgejoSeat), so two landings onto one base in this
+// process never merge at once.
+func (c *Client) lock(repo, base string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	k := repo + "\x00" + base
+	if c.bases[k] == nil {
+		c.bases[k] = &sync.Mutex{}
+	}
+	return c.bases[k]
+}
+
+// MergeOnto merges pull request pr only onto the base tip baseTip the head
+// was gated on (forge.BaseMerger). Forgejo's own outdated check reads a
+// behind-count it stores and updates in the background after each push, so
+// a merge just made by another landing is not yet in it: two landings gated
+// on one tip could both merge. So MergeOnto takes the base's lock (merges
+// onto one base in this process are serial), reads the base's tip live and
+// refuses (forge.ErrBehind) unless it is baseTip, merges, and checks the
+// merge commit's first parent is baseTip: one that is not (a merge outside
+// this process landed in between) is forge.ErrMergedOffBase, with the
+// merge's sha (it is on the base).
+func (c *Client) MergeOnto(ctx context.Context, repo string, pr int, sha, base, baseTip string) (string, error) {
+	if base == "" || !edge.IsFullSHA(baseTip) {
+		return "", fmt.Errorf("forgejo refused: MergeOnto requires the base and its gated 40-hex tip")
+	}
+	return c.merge_internal(ctx, repo, pr, sha, base, baseTip)
+}
+
+func (c *Client) merge_internal(ctx context.Context, repo string, pr int, sha, base, baseTip string) (string, error) {
 	if pr <= 0 || !edge.IsFullSHA(sha) || repo == "" {
 		return "", fmt.Errorf("forgejo refused: Merge requires a repo, pr > 0 and a 40-hex sha")
 	}
@@ -743,6 +924,25 @@ func (c *Client) Merge(ctx context.Context, repo string, pr int, sha string) (st
 	m, err := c.method(ctx, repo, rp)
 	if err != nil {
 		return "", err
+	}
+	if base != "" {
+		if c.cfg.BeforeLock != nil {
+			c.cfg.BeforeLock()
+		}
+		mu := c.lock(repo, base)
+		mu.Lock()
+		defer mu.Unlock()
+		var b struct {
+			Commit struct {
+				ID string `json:"id"`
+			} `json:"commit"`
+		}
+		if err := c.do(ctx, http.MethodGet, rp+"/branches/"+url.PathEscape(base), nil, nil, &b); err != nil {
+			return "", fmt.Errorf("forgejo: the tip of %s on %s could not be read before the merge: %w", base, repo, err)
+		}
+		if !strings.EqualFold(b.Commit.ID, baseTip) {
+			return "", fmt.Errorf("%w: %s is at %s, not the gated %s", forge.ErrBehind, base, b.Commit.ID, baseTip)
+		}
 	}
 	n := strconv.Itoa(pr)
 	for attempt := 0; ; attempt++ {
@@ -757,7 +957,10 @@ func (c *Client) Merge(ctx context.Context, repo string, pr int, sha string) (st
 		if behind_internal(ae.Message) {
 			return "", fmt.Errorf("%w: %w", forge.ErrBehind, err)
 		}
-		if attempt < mergeTries && ae.Status == http.StatusMethodNotAllowed && strings.Contains(strings.ToLower(ae.Message), "try again later") {
+		if ae.Status == http.StatusMethodNotAllowed && strings.Contains(strings.ToLower(ae.Message), "try again later") {
+			if attempt >= mergeTries {
+				return "", fmt.Errorf("%w: %w", forge.ErrNotYet, err)
+			}
 			if serr := c.cfg.Sleep(ctx, mergeBackoff); serr != nil {
 				return "", serr
 			}
@@ -772,5 +975,24 @@ func (c *Client) Merge(ctx context.Context, repo string, pr int, sha string) (st
 	if !p.Merged || !edge.IsFullSHA(p.MergeCommitSHA) {
 		return "", fmt.Errorf("forgejo: the merge of pull request #%d on %s was answered, but it is %s with no merge commit", pr, repo, cmp.Or(p.State, "in no state"))
 	}
-	return strings.ToLower(p.MergeCommitSHA), nil
+	merge := strings.ToLower(p.MergeCommitSHA)
+	if base == "" {
+		return merge, nil
+	}
+	var mc struct {
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	if err := c.do(ctx, http.MethodGet, rp+"/git/commits/"+url.PathEscape(merge), nil, nil, &mc); err != nil {
+		return merge, fmt.Errorf("%w: merge %s of pull request #%d on %s: its parents could not be read to check it: %w", forge.ErrMergedOffBase, merge, pr, repo, err)
+	}
+	if len(mc.Parents) == 0 || !strings.EqualFold(mc.Parents[0].SHA, baseTip) {
+		first := "none"
+		if len(mc.Parents) > 0 {
+			first = mc.Parents[0].SHA
+		}
+		return merge, fmt.Errorf("%w: merge %s of pull request #%d on %s has first parent %s, not the gated base tip %s: something outside this process moved %s between the live read and the merge", forge.ErrMergedOffBase, merge, pr, repo, first, baseTip, base)
+	}
+	return merge, nil
 }

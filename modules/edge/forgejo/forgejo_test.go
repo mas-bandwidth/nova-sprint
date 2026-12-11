@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,33 +343,40 @@ func TestMergeOnlyAsTheProtectionAllows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// required check not green: Forgejo refuses, and it is no base move
-	_, err = w.c.Merge(t.Context(), repo, pr.Number, head)
+	_, err = w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root)
 	if err == nil || errors.Is(err, forge.ErrBehind) || !strings.Contains(err.Error(), "Not all required status checks successful") {
 		t.Fatalf("a merge with its check not green: %v", err)
 	}
 	w.green(head)
-	// the base moved (another landing merged): the forge's outdated block
-	w.git.Branches["main"] = w.git.Commit(w.root)
-	_, err = w.c.Merge(t.Context(), repo, pr.Number, head)
-	if !errors.Is(err, forge.ErrBehind) {
-		t.Fatalf("a merge onto a moved base: %v; want ErrBehind", err)
+	// the base moved (another landing merged): Forgejo's stored count has
+	// not caught up, so Merge alone would merge; MergeOnto reads the base
+	// live under its lock and refuses before the merge call
+	moved := w.git.Commit(w.root)
+	w.git.Branches["main"] = moved
+	n := len(w.srv.CallsOf())
+	_, err = w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root)
+	if !errors.Is(err, forge.ErrBehind) || slices.ContainsFunc(w.srv.CallsOf()[n:], func(c string) bool { return strings.HasSuffix(c, "/merge") }) {
+		t.Fatalf("a merge onto a moved base: %v (calls %v); want ErrBehind and no merge call", err, w.srv.CallsOf()[n:])
+	}
+	// once Forgejo rechecks, its own block says so too
+	w.srv.Recheck(owner, "")
+	if _, err = w.c.Merge(t.Context(), repo, pr.Number, head); !errors.Is(err, forge.ErrBehind) {
+		t.Fatalf("Forgejo's outdated block after its recheck: %v", err)
 	}
 	// the head moved after the gate: head out of date
 	w.git.Branches["main"] = w.root
+	w.srv.Recheck(owner, "")
 	newer := w.branch("sprint/s/c1", head)
 	w.green(newer)
-	_, err = w.c.Merge(t.Context(), repo, pr.Number, head)
+	_, err = w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root)
 	if err == nil || errors.Is(err, forge.ErrBehind) || !strings.Contains(err.Error(), "HTTP 409: head out of date") {
 		t.Fatalf("a merge at a head the branch left: %v", err)
 	}
-	// still checking twice, then merged at the gated head
+	// still checking twice, then merged at the gated head, onto the gated tip
 	w.r.Pulls[0].Checking = 2
-	sha, err := w.c.Merge(t.Context(), repo, pr.Number, newer)
-	if err != nil || sha != w.git.Branches["main"] || len(w.sleeps) != 2 || w.r.Merges[0] != fmt.Sprintf("1 %s -> %s", newer, sha) {
-		t.Fatalf("Merge = %q, %v (sleeps %v, merges %v)", sha, err, w.sleeps, w.r.Merges)
-	}
-	if !strings.Contains(strings.Join(w.srv.CallsOf(), "\n"), "POST /repos/o/r/pulls/1/merge") {
-		t.Fatal("no merge call")
+	sha, err := w.c.MergeOnto(t.Context(), repo, pr.Number, newer, "main", w.root)
+	if err != nil || sha != w.git.Branches["main"] || len(w.sleeps) != 2 || w.r.Merges[0] != fmt.Sprintf("1 %s -> %s", newer, sha) || w.git.Parent[sha][0] != w.root {
+		t.Fatalf("MergeOnto = %q, %v (sleeps %v, merges %v)", sha, err, w.sleeps, w.r.Merges)
 	}
 	// BasePR: the merged pull is the base tip's, its head's tree not the tip's
 	bp, ok, err := w.c.BasePR(t.Context(), repo, sha)
@@ -380,6 +388,64 @@ func TestMergeOnlyAsTheProtectionAllows(t *testing.T) {
 	}
 }
 
+// Forgejo still checking past mergeTries is ErrNotYet (pending), never a refusal.
+func TestMergeStillCheckingIsNotYet(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	head := w.branch("h", w.root)
+	w.green(head)
+	pr, _ := w.c.OpenPR(t.Context(), repo, "h", "main", "t", "b")
+	w.r.Pulls[0].Checking = mergeTries + 1
+	if _, err := w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root); !errors.Is(err, forge.ErrNotYet) {
+		t.Fatalf("still checking: %v; want ErrNotYet", err)
+	}
+}
+
+// A merge outside this process that lands between MergeOnto's live read
+// and Forgejo's merge: the merge happens onto a tip the gate never saw,
+// and MergeOnto says so (ErrMergedOffBase) with the merge's sha.
+func TestMergeOffTheGatedBaseIsAnIncident(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	head := w.branch("h", w.root)
+	w.green(head)
+	pr, _ := w.c.OpenPR(t.Context(), repo, "h", "main", "t", "b")
+	var outside string
+	w.srv.Before = func(method, p string) (int, string, bool) {
+		if method == "POST" && strings.HasSuffix(p, "/merge") && outside == "" {
+			outside = w.git.Commit(w.root)
+			w.git.Branches["main"] = outside
+		}
+		return 0, "", false
+	}
+	sha, err := w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root)
+	if !errors.Is(err, forge.ErrMergedOffBase) || sha == "" || w.git.Parent[sha][0] != outside || !strings.Contains(err.Error(), "first parent "+outside) {
+		t.Fatalf("MergeOnto = %q, %v; want the merge and ErrMergedOffBase", sha, err)
+	}
+}
+
+// Two landings onto one base in this process merge one at a time: the
+// second, gated on the same tip, reads the base live under the lock after
+// the first merged and is refused before its merge call.
+func TestMergeOntoIsSerialPerBase(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.branch("a", w.root), w.branch("b", w.root)
+	w.green(a)
+	w.green(b)
+	pa, _ := w.c.OpenPR(t.Context(), repo, "a", "main", "t", "b")
+	pb, _ := w.c.OpenPR(t.Context(), repo, "b", "main", "t", "b")
+	if _, err := w.c.MergeOnto(t.Context(), repo, pa.Number, a, "main", w.root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.c.MergeOnto(t.Context(), repo, pb.Number, b, "main", w.root); !errors.Is(err, forge.ErrBehind) {
+		t.Fatalf("the second landing on the same gated tip: %v; want ErrBehind", err)
+	}
+	if len(w.r.Merges) != 1 {
+		t.Fatalf("merges %v", w.r.Merges)
+	}
+}
+
 func TestMergeStyleAndRefusals(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -387,16 +453,100 @@ func TestMergeStyleAndRefusals(t *testing.T) {
 	head := w.branch("h", w.root)
 	w.green(head)
 	pr, _ := w.c.OpenPR(t.Context(), repo, "h", "main", "t", "b")
-	if _, err := w.c.Merge(t.Context(), repo, pr.Number, head); err != nil {
+	if _, err := w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root); err != nil {
 		t.Fatal(err)
 	}
 	w2 := newWorld(t)
-	w2.r.AllowMerge = false
-	if _, err := w2.c.Merge(t.Context(), repo, 1, w2.root); err == nil || !strings.Contains(err.Error(), "allows no merge style") {
-		t.Fatalf("no style: %v", err)
+	w2.r.AllowMerge, w2.r.AllowRebase = false, true // rebase only: no first parent to check
+	if _, err := w2.c.Merge(t.Context(), repo, 1, w2.root); err == nil || !strings.Contains(err.Error(), "allows neither merge commits nor squash merges") {
+		t.Fatalf("rebase only: %v", err)
 	}
 	if _, err := w2.c.Merge(t.Context(), repo, 0, w2.root); err == nil {
 		t.Fatal("pr 0 merged")
+	}
+	if _, err := w2.c.MergeOnto(t.Context(), repo, 1, w2.root, "", ""); err == nil {
+		t.Fatal("MergeOnto with no gated base")
+	}
+}
+
+// An instance whose MAX_RESPONSE_ITEMS is below the limit asked answers
+// every page short: the reads go on until X-Total-Count is read (a red
+// on page 2 is found), and so do they with no count, until an empty page.
+func TestListsReadPastShortPages(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.srv.MaxItems = 7
+	sha := w.branch("x", w.root)
+	w.srv.Post(owner, sha, forgejotest.Status{State: "failure", Context: "early", Description: "Failing after 1s"})
+	for i := range 10 {
+		w.srv.Post(owner, sha, forgejotest.Status{State: "success", Context: fmt.Sprintf("c%d", i)})
+	}
+	got, err := w.c.Checks(t.Context(), repo, []string{sha})
+	if err != nil || got[sha].State != forge.CheckRed || len(got[sha].Ran) != 11 {
+		t.Fatalf("a red on page 2 of short pages: %+v %v", got[sha], err)
+	}
+	for i := range 9 {
+		b := fmt.Sprintf("o%d", i)
+		w.branch(b, w.root)
+		w.r.Pulls = append(w.r.Pulls, &forgejotest.Pull{Number: len(w.r.Pulls) + 1, Head: b, Base: "main", Open: true})
+	}
+	if _, ok, err := w.c.PR(t.Context(), repo, "o8", "main"); !ok || err != nil {
+		t.Fatalf("a pull on page 2 of short pages: %v %v", ok, err)
+	}
+	if !lastPage_internal(0, 3, -1) || lastPage_internal(7, 7, -1) || !lastPage_internal(4, 11, 11) || lastPage_internal(7, 7, 11) {
+		t.Fatal("lastPage_internal")
+	}
+}
+
+// A redirect is never followed: the token goes to the API's own address only.
+func TestNoRedirectIsFollowed(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.srv.Redirect = "https://elsewhere.example/api/v1/repos/o/r"
+	err := w.c.CanAct(t.Context(), repo)
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 302 || len(w.srv.CallsOf()) != 1 {
+		t.Fatalf("a redirect: %v (calls %v)", err, w.srv.CallsOf())
+	}
+}
+
+// Forgejo's rule matching: a plain name in any case; a gobwas glob with /
+// as the separator.
+func TestRuleMatchesAsForgejo(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		rule, branch string
+		want         bool
+	}{
+		{"main", "main", true}, {"Main", "main", true}, {"main", "main2", false},
+		{"release/*", "release/1", true}, {"release/*", "release/1/x", false}, {"release/**", "release/1/x", true},
+		{"v?", "v1", true}, {"v?", "v10", false}, {"{main,dev}", "dev", true}, {"{main,dev}", "test", false},
+		{"rel-[0-9]", "rel-5", true}, {"rel-[!0-9]", "rel-5", false}, {"*", "a/b", false}, {"**", "a/b", true}, {"[oops", "[oops", false},
+	} {
+		if got := RuleMatches(c.rule, c.branch); got != c.want {
+			t.Errorf("RuleMatches(%q, %q) = %v", c.rule, c.branch, got)
+		}
+	}
+	w := newWorld(t)
+	w.r.Rules = []forgejotest.Rule{{Name: "*", StatusCheck: true, Contexts: []string{"glob"}}, {Name: "MAIN", StatusCheck: true, Contexts: []string{check}, BlockOutdated: true}}
+	p, ok, err := w.c.Protection(t.Context(), repo, "main")
+	if err != nil || !ok || p.Rule != "MAIN" {
+		t.Fatalf("a plain rule before a glob: %+v %v %v", p, ok, err)
+	}
+}
+
+func TestGateWarningsAndDefaultBranch(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.r.Rules[0].Approvals, w.r.Rules[0].SignedCommits = 1, true
+	p, ok, _ := w.c.Protection(t.Context(), repo, "main")
+	ws := GateWarnings(p)
+	if !ok || GateProblem(p, ok) != "" || len(ws) != 2 || !strings.Contains(ws[0], "requires 1 approvals") || !strings.Contains(ws[1], "signed commits") {
+		t.Fatalf("warnings %v", ws)
+	}
+	w.r.DefaultBranch = "trunk"
+	if b, err := w.c.DefaultBranch(t.Context(), repo); err != nil || b != "trunk" {
+		t.Fatalf("DefaultBranch = %q, %v", b, err)
 	}
 }
 

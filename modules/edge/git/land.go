@@ -34,7 +34,7 @@ const (
 	OutcomeRed        LandOutcome = "ci_red"        // a check failed
 	OutcomeCIFault    LandOutcome = "ci_fault"      // a check faulted with no stop GitHub names (e.g. never started)
 	OutcomeConflict   LandOutcome = "conflict"      // the heads do not merge onto base
-	OutcomeRefused    LandOutcome = "merge_refused" // GitHub refused the merge
+	OutcomeRefused    LandOutcome = "merge_refused" // the forge refused the merge
 	OutcomeUnopenable LandOutcome = "pr_unopenable" // the PR could not be opened or read
 	OutcomeBranch     LandOutcome = "branch_failed" // the group branch could not be created or pushed
 	OutcomeMissing    LandOutcome = "missing_head"  // a card's branch is not on origin
@@ -111,6 +111,15 @@ type LandResult struct {
 	// (sharedRed_internal). Only then does the tick send a card alone
 	// straight back to fix; any other red stays the coordinator's.
 	OwnRed bool
+	// Stale is a merge the forge refused as behind a base that had not
+	// moved (Forgejo's stored behind-count, updated in the background):
+	// the run asks it again until the request's wait, then makes it a
+	// fault, never a judgement or an unbounded wait.
+	Stale bool
+	// Incident is a merge that landed onto a base tip the gate never saw
+	// (forge.ErrMergedOffBase): the card is landed, and the run reports it
+	// as an edge fault ("" none).
+	Incident string
 	// BaseRunning is whether LandOnSharedRed could not compare a completed
 	// red gate against the base tip because the base tip's checks are still
 	// pending or running: the run edge polls until wait before judging.
@@ -590,13 +599,37 @@ func gateAndMerge_internal(ctx context.Context, g Git, fg forge.Forge, req LandR
 		res.Outcome, res.Reason = OutcomePending, "GitHub is still computing whether "+res.PR+" merges cleanly (mergeable is UNKNOWN)"
 		return res, nil
 	}
-	sha, err := fg.Merge(ctx, req.Repo, pr.Number, res.GatedSHA)
-	if errors.Is(err, forge.ErrBehind) { // the forge's own outdated block (Forgejo): another landing merged first
-		res.Outcome, res.Reason = OutcomeBaseMoved, "the forge refused the merge of "+res.PR+" onto a base that moved after the gate: "+edge.RedactN(err.Error(), edge.FailureMax)
-		return res, nil
+	var sha string
+	if bm, ok := fg.(forge.BaseMerger); ok { // Forgejo: serial per base, the base read live, the merge's parent checked
+		sha, err = bm.MergeOnto(ctx, req.Repo, pr.Number, res.GatedSHA, req.Base, res.BaseTip)
+	} else {
+		sha, err = fg.Merge(ctx, req.Repo, pr.Number, res.GatedSHA)
 	}
-	if err != nil {
-		res.Outcome, res.Reason = OutcomeRefused, "GitHub refused the merge of "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
+	switch {
+	case errors.Is(err, forge.ErrBehind):
+		// the base moved (base_moved: gated again on the new tip), or the
+		// forge's stored view of it is stale (Stale: asked again until
+		// the request's wait, then a fault)
+		now, ok, lerr := g.LsRemote(ctx, req.RepoDir, "refs/heads/"+req.Base)
+		if lerr != nil || !ok {
+			return res, fmt.Errorf("land: ls-remote %s after the forge said the head is behind: %w", req.Base, cmp.Or(lerr, ErrMissingRef))
+		}
+		res.Outcome = OutcomeBaseMoved
+		if now == res.BaseTip {
+			res.Stale = true
+			res.Reason = "the forge refused the merge of " + res.PR + " as behind " + req.Base + ", which is still at the gated " + res.BaseTip + ": its stored view of the base is stale (it rechecks a pull request in the background): " + edge.RedactN(err.Error(), edge.FailureMax)
+		} else {
+			res.Reason = "the forge refused the merge of " + res.PR + ": " + req.Base + " moved from " + res.BaseTip + " to " + now + " after the gate: " + edge.RedactN(err.Error(), edge.FailureMax)
+		}
+		return res, nil
+	case errors.Is(err, forge.ErrNotYet):
+		res.Outcome, res.Reason = OutcomePending, "the forge is still checking "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
+		return res, nil
+	case errors.Is(err, forge.ErrMergedOffBase) && edge.IsFullSHA(sha):
+		// it is on the base: landed, and an incident for the run to say
+		res.Incident = edge.RedactN(err.Error(), edge.FailureMax)
+	case err != nil:
+		res.Outcome, res.Reason = OutcomeRefused, "the forge refused the merge of "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
 		return res, nil
 	}
 	res.Outcome, res.MergeSHA, res.LandedHeads = OutcomeLanded, sha, slices.Clone(req.Heads)
