@@ -354,7 +354,11 @@ same path.
   `GH_CONFIG_DIR`), so one in the environment never makes the landing
   someone else (directive 59). `GH_GATE_TOKEN`, when set in run's
   environment, is passed to gh as `GH_TOKEN` instead. A bench worker
-  refuses to start without `GH_GATE_TOKEN` in its environment. Messages name the choice ("this host's gh login", or
+  works a github stream's cards only with `GH_GATE_TOKEN` in its
+  environment; without it, it starts and works the streams on forge none
+  and forgejo, advertises that in its heartbeat (`beat --forges`), and is
+  dealt and may take no github card (`store.WorksForge`;
+  `tla/WorkerForge.tla`). Messages name the choice ("this host's gh login", or
   `GH_GATE_TOKEN`), never a login the sprint expects. No CI trigger on `sprint/**` is required: rung 1's PR is
   from the card branch and rung 2's from the group branch, and the
   repository's own `pull_request` workflow runs on both.

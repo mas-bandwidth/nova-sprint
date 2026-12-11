@@ -16,6 +16,7 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
 const gitTokenFixture = "gh-gate-token-fixture"
@@ -182,24 +183,36 @@ func TestWorkerGitTokenNeverReachesTheHarness(t *testing.T) { // unitlint: seria
 	}
 }
 
-// A worker started without GH_GATE_TOKEN refuses in one line naming the
-// grant that gives its seat the key (nova-secrets grant NAME --to <seat>),
-// the line `nova-sprint check` quotes from the unit's log (#672).
-func TestWorkerRefusesWithoutGitToken(t *testing.T) {
+// A worker started without GH_GATE_TOKEN starts (2026-12-11: the token
+// was taken off the bench seats and every worker crash-looped): it works
+// forgejo and none, never github, and says so in one line naming the grant
+// that adds github; a blank token is none; with the token it works every
+// forge. forge.TokenEnv and store's name for it are one.
+func TestWorkerStartsWithoutGitToken(t *testing.T) {
 	t.Parallel()
-	none := func(string) (string, bool) { return "", false }
-	err := (Config{Row: "amd-1", Host: "amd-1", Harness: "opencode", LookupEnv: none}).Check()
-	want := "nova-secrets grant GH_GATE_TOKEN --to amd-1 --pins <dir> --store <dir> --key <file>, push the secrets store (grant does not)"
-	if err == nil || !strings.HasPrefix(err.Error(), "worker refused: GH_GATE_TOKEN is not in the worker's environment") || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "\n") {
-		t.Fatalf("a worker with no git token: %v", err)
+	if forge.TokenEnv != store.GitHubCredentialEnv {
+		t.Fatalf("forge.TokenEnv %q is not store.GitHubCredentialEnv %q", forge.TokenEnv, store.GitHubCredentialEnv)
 	}
-	blank := func(string) (string, bool) { return "  ", true }
-	if err := (Config{Row: "amd-1", Harness: "opencode", LookupEnv: blank}).Check(); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("a worker with a blank git token: %v", err)
-	}
-	token := func(k string) (string, bool) { return gitTokenFixture, k == forge.TokenEnv }
-	if err := (Config{Row: "amd-1", Harness: "opencode", LookupEnv: token}).Check(); err != nil {
-		t.Fatalf("a worker with its git token refused: %v", err)
+	for _, tc := range []struct {
+		name   string
+		lookup func(string) (string, bool)
+		forges string
+		line   string
+	}{
+		{"none", func(string) (string, bool) { return "", false }, "forgejo,none", "worker: GH_GATE_TOKEN is not in the worker's environment, so this row works streams on forges forgejo,none and is dealt no card of a github stream (to work them: nova-secrets grant GH_GATE_TOKEN --to amd-1, then restart the worker)"},
+		{"blank", func(string) (string, bool) { return "  ", true }, "forgejo,none", "is dealt no card of a github stream"},
+		{"the token", func(k string) (string, bool) { return gitTokenFixture, k == forge.TokenEnv }, "forgejo,github,none", "worker: works streams on forges forgejo,github,none"},
+	} {
+		c := Config{Row: "amd-1", Host: "amd-1", Harness: "opencode", LookupEnv: tc.lookup}
+		if err := c.Check(); err != nil {
+			t.Fatalf("%s: a worker refused to start: %v", tc.name, err)
+		}
+		if got := c.Forges(); got != tc.forges {
+			t.Fatalf("%s: forges %q, want %q", tc.name, got, tc.forges)
+		}
+		if line := c.forgesLine(); !strings.Contains(line, tc.line) || strings.Contains(line, "\n") || strings.Contains(line, gitTokenFixture) {
+			t.Fatalf("%s: start line %q", tc.name, line)
+		}
 	}
 }
 

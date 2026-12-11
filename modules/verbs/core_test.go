@@ -149,12 +149,6 @@ func TestHookRefusals(t *testing.T) {
 		{name: "no sprint credential in the process", as: "dave", args: []string{"hook", "--role", "worker"}, exit: 1,
 			prep: func(_ *testing.T, w *world) { w.e.Store = credentiallessStore{w.f} },
 			want: []string{"SPRINT REFUSED hook: this process has no sprint credential: " + CredentialFix}},
-		{name: "a stream finish could not read", as: "dave", args: []string{"hook", "--role", "worker"}, exit: 1,
-			prep: func(_ *testing.T, w *world) { delete(w.origin.tips, "o/r main") },
-			want: []string{"finish and read could not reach stream s from this process: branch main is not at o/r's origin"}},
-		{name: "a stream finish could not reach", as: "dave", args: []string{"hook", "--role", "worker"}, exit: 2,
-			prep: func(_ *testing.T, w *world) { w.origin.err = errBroken },
-			want: []string{"finish and read could not reach stream s from this process: git ls-remote of o/r failed", "then hook again"}},
 		{name: "no sprint credential, next", as: "dave", args: []string{"next"},
 			prep: func(_ *testing.T, w *world) { w.e.Store = notSetUpStore{w.f} },
 			want: []string{"NEXT the sprint is not set up", "next: nova-sprint up --as dave"}},
@@ -170,6 +164,80 @@ func TestHookSkipsHeldStreams(t *testing.T) {
 	w := worldFrom(t, s)
 	w.origin.err = errBroken
 	want(t, w.do("dave", "hook", "--role", "worker"), 0, "HOOKED dave role=worker")
+}
+
+// TestHookWarnsOnAnUnreachableStream: a stream's origin this process
+// cannot read (a branch gone, or the repository deleted: nova-stella,
+// 2026-12-11) is one WARN line naming hold and stream set, and the hook
+// goes on, as coordinator or worker, so the coordinator can hold and
+// repoint it and the workers work the live streams.
+func TestHookWarnsOnAnUnreachableStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, as, role string
+		prep           func(w *world)
+		warn           string
+	}{
+		{"a worker, the base branch gone", "dave", "worker", func(w *world) { delete(w.origin.tips, "o/r main") }, "branch main is not at o/r's origin"},
+		{"a worker, the repository deleted", "dave", "worker", func(w *world) { w.origin.err = errBroken }, "git ls-remote of o/r failed"},
+		{"a coordinator, the repository deleted", "dave", "coordinator", func(w *world) { w.origin.err = errBroken }, "git ls-remote of o/r failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := sprint()
+			if tc.role == "coordinator" {
+				delete(s.Rows, "carol") // the seat empty, so dave may take it
+			}
+			w := worldFrom(t, s)
+			tc.prep(w)
+			r := w.do(tc.as, "hook", "--role", tc.role)
+			want(t, r, 0, "WARN finish and read could not reach stream s from this process: "+tc.warn,
+				"to stop dealing it, nova-sprint hold s --reason <why>; to repoint it, nova-sprint stream set s --repo <url>",
+				"HOOKED "+tc.as+" role="+tc.role)
+			if row := w.snap(t).Rows[tc.as]; row.Role != tc.role {
+				t.Fatalf("row %+v", row)
+			}
+		})
+	}
+}
+
+// TestCoordinatorHooksHoldsAndRepointsADeadStream: the nova-stella case end
+// to end on the verbs: the stream's repository is deleted, the coordinator
+// hooks (a warning), holds the stream and moves it to a repository it can
+// read; the next hook warns of nothing.
+func TestCoordinatorHooksHoldsAndRepointsADeadStream(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	delete(s.Rows, "carol")
+	w := worldFrom(t, s)
+	delete(w.origin.tips, "o/r main")
+	delete(w.origin.tips, "o/r sprint/s/p1")
+	want(t, w.do("dave", "hook", "--role", "coordinator"), 0, "WARN finish and read could not reach stream s", "HOOKED dave role=coordinator")
+	want(t, w.do("dave", "hold", "s", "p1", "p2", "--reason", "its repository was deleted"), 0)
+	w.origin.tips["git@robot:o/r.git main"] = base
+	w.origin.tips["git@robot:o/r.git sprint/s/p1"] = head
+	w.origin.tips["git@robot:o/r.git sprint/s/p2"] = strings.Repeat("c", 40) // the stream-move child mirrored every branch
+	r := w.do("dave", "stream", "set", "s", "--repo", "git@robot:o/r.git", "--forge", "none")
+	want(t, r, 0, "STREAM s repo=git@robot:o/r.git (was o/r)")
+	if got := w.snap(t).Streams["s"]; got.Repo != "git@robot:o/r.git" || got.Forge != "" || !got.Held {
+		t.Fatalf("stream %+v", got)
+	}
+}
+
+// TestWorkerWithoutGitHubTokenSkipsGitHubStreams: a worker whose process
+// has no GH_GATE_TOKEN does not read a github stream's origin (it is dealt
+// none of its cards), says so in one line, reads the rest, and hooks.
+func TestWorkerWithoutGitHubTokenSkipsGitHubStreams(t *testing.T) {
+	t.Parallel()
+	s := sprint()
+	s.Streams["g"] = store.Stream{Name: "g", Repo: "o/g", Base: "main", Mode: "auto", Forge: "github", Pos: 1}
+	w := worldFrom(t, s)
+	w.e.Getenv = func(string) string { return "" }
+	r := w.do("dave", "hook", "--role", "worker")
+	want(t, r, 0, "WARN GH_GATE_TOKEN is not in this process's environment: this worker is dealt no card of stream(s) g (forge github), and works the rest", "HOOKED dave role=worker")
+	if strings.Contains(r.Output, "could not reach") {
+		t.Fatalf("a github stream's origin was read without the token: %s", r.Output)
+	}
 }
 
 // credentiallessStore is the store as a process without

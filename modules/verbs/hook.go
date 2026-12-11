@@ -43,10 +43,12 @@ func runHook(e *Engine, ctx context.Context, in *input, _ store.Snapshot) (strin
 	if r == "worker" && !snap.Identity.Set() { // nothing commits until the sprint knows as whom
 		return "", noIdentity()
 	}
-	if err := e.originsReadable(ctx, snap); err != nil {
+	warns := e.originsReadable(ctx, snap, r)
+	out, err := e.hookAs(ctx, snap, in.actor, r)
+	if err != nil {
 		return "", err
 	}
-	return e.hookAs(ctx, snap, in.actor, r)
+	return strings.Join(warns, "") + out, nil
 }
 
 // namedForHook refuses a worker's hook when nova-config does not name the
@@ -67,15 +69,35 @@ func (e *Engine) namedForHook(ctx context.Context, name string) error {
 	return refuse(name+" is not in nova-config; the run retires a row nova-config does not name", "nova-config machine add "+name+" (a machine) or nova-config friend add "+name+" (a friend), then hook again")
 }
 
-// originsReadable is hook's admission (intent rule 34): the hooking
-// process has what finish and read will need. The store credential is
-// proved by the read before this; finish also reads the card's head and
-// the group branch at the stream's origin, so every stream's repository
-// must be readable from this process, all read at once. A held stream
-// deals nothing, so its origin is not read. No forge token is asked of a
-// row: the run does the forge work.
-func (e *Engine) originsReadable(ctx context.Context, snap store.Snapshot) error {
-	ss := slices.DeleteFunc(streamsInOrder(snap), func(s store.Stream) bool { return s.Held })
+// originsReadable is hook's look at the stream origins finish and read
+// will reach (intent rule 34), all read at once: one WARN line for each it
+// could not read from this process, and the hook goes on. A stream whose
+// origin is gone, or that this process has no credential for, never keeps
+// a row out (nova-stella, 2026-12-11: its repository deleted, no hook as
+// coordinator could succeed, so no one could hold or repoint it; and one
+// dead stream would keep every worker off the live ones). Its cards are
+// refused where they need it (take reads a work card's branch at origin).
+// A held stream deals nothing, so its origin is not read; nor, for a
+// worker, is the origin of a stream whose forge needs a credential this
+// process does not hold (store.Workable: GH_GATE_TOKEN for github): it is
+// dealt none of them (store.WorksForge), and one line says so. No forge
+// token is asked of a row: the run does the forge work.
+func (e *Engine) originsReadable(ctx context.Context, snap store.Snapshot, role string) []string {
+	var warns, skipped []string
+	ss := slices.DeleteFunc(streamsInOrder(snap), func(s store.Stream) bool {
+		if s.Held {
+			return true
+		}
+		if role == "worker" && !store.Workable(s.Forge, e.getenv) {
+			skipped = append(skipped, s.Name)
+			return true
+		}
+		return false
+	})
+	if len(skipped) > 0 {
+		warns = append(warns, fmt.Sprintf("WARN %s is not in this process's environment: this worker is dealt no card of stream(s) %s (forge github), and works the rest\n",
+			store.GitHubCredentialEnv, strings.Join(skipped, ", ")))
+	}
 	errs := make([]error, len(ss))
 	var wg sync.WaitGroup
 	for i, s := range ss {
@@ -84,12 +106,12 @@ func (e *Engine) originsReadable(ctx context.Context, snap store.Snapshot) error
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
-			f := *classify(err)
-			f.What = "finish and read could not reach stream " + ss[i].Name + " from this process: " + f.What
-			return &f
+			f := classify(err)
+			warns = append(warns, fmt.Sprintf("WARN finish and read could not reach stream %s from this process: %s; its cards cannot finish until it can: to stop dealing it, nova-sprint hold %s --reason <why>; to repoint it, nova-sprint stream set %s --repo <url>\n",
+				ss[i].Name, f.What, ss[i].Name, ss[i].Name))
 		}
 	}
-	return nil
+	return warns
 }
 
 // hookAs records name's bus session and role on snap and prints the sprint's

@@ -287,6 +287,13 @@ type Row struct {
 	// but PutRow refuses it as absent, PutRow brings it back, and a clear does
 	// not carry it. Only an after-image carries it, so a fold drops the row.
 	Retired bool `json:"retired,omitempty"`
+	// Forges is the forges whose streams the worker can work, as it
+	// advertised in its heartbeat (round 38): a comma list in Forges'
+	// order, "" when it advertised none in this session (cleared with
+	// Tiers). A card of a stream whose forge needs a worker credential
+	// (WorkerCredential: github's GH_GATE_TOKEN) is dealt to a worker row,
+	// and taken by it, only when the row named that forge (WorksForge).
+	Forges string `json:"forges,omitempty"`
 }
 
 // Judgement is a row of sprint.judgements: a question owed to a person,

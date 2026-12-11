@@ -24,7 +24,7 @@ func nexusNagTicks(t *testing.T, ticks int, bus func(n int, b *fakeBus)) []sent 
 	t.Helper()
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"}, githubBeat("bench"))
 	must(t, f, "up", store.SetRowState{Row: "bench", State: "up"})
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	ro, err := NewConfigRoster(&fakeConfigSnapshot{}, noFriends{}, 8)

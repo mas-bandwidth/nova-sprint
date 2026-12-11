@@ -38,7 +38,7 @@ func TestTickRetiresARowTheRosterNoLongerNames(t *testing.T) {
 	if got := dealtTo(tk, "alice"); len(got) != 1 {
 		t.Fatalf("want one card dealt to alice first, got %v", got)
 	}
-	must(t, f, "bob", store.PutRow{Name: "bob", Session: "sess-3", Role: "worker"}, store.SetRowState{Row: "bob", State: "up"})
+	must(t, f, "bob", store.PutRow{Name: "bob", Session: "sess-3", Role: "worker"}, githubBeat("bob"), store.SetRowState{Row: "bob", State: "up"})
 	gone := roster.Roster{Workers: map[string]roster.Worker{"bob": {Name: "bob", Width: 1, Tiers: ro.Workers["alice"].Tiers}}}
 	for i := range 3 {
 		now := t0.Add(time.Duration(10+i) * time.Second)

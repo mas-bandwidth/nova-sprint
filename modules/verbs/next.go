@@ -48,6 +48,10 @@ type consumerLine struct {
 	Producer string `json:"producer"`
 	Kind     string `json:"kind"`
 	Stream   string `json:"stream"`
+	// Forge is the stream's forge ("" none): a worker that cannot work it
+	// (store.Workable: github without GH_GATE_TOKEN) gives the card back
+	// before its take.
+	Forge    string `json:"forge"`
 	State    string `json:"state"`
 	Priority string `json:"priority"`
 	Head     string `json:"head"`
@@ -173,7 +177,7 @@ func fillInventory(v *nextView, snap store.Snapshot) {
 			continue
 		}
 		p := snap.Cards[c.Of]
-		line := consumerLine{ID: c.ID, Producer: c.Of, Kind: c.Kind, Stream: c.Stream, State: c.State, Priority: p.Priority,
+		line := consumerLine{ID: c.ID, Producer: c.Of, Kind: c.Kind, Stream: c.Stream, Forge: snap.Streams[c.Stream].Forge, State: c.State, Priority: p.Priority,
 			Head: c.Head, Gen: c.Gen, Attempt: c.Attempt, Score: p.Score, Command: stepOf(c, v.Row, snap)}
 		switch c.State {
 		case card.Ready:

@@ -148,7 +148,7 @@ func (w *work) setRowLoad(v SetRowLoad) (string, error) {
 		return r, err
 	}
 	next := old
-	next.Load1Centi, next.Cores, next.SlotsUsed, next.SlotsTotal, next.CPUPeakDeci, next.Tiers, next.Version = v.Load1Centi, v.Cores, v.SlotsUsed, v.SlotsTotal, v.CPUPeakDeci, v.Tiers, v.Version
+	next.Load1Centi, next.Cores, next.SlotsUsed, next.SlotsTotal, next.CPUPeakDeci, next.Tiers, next.Version, next.Forges = v.Load1Centi, v.Cores, v.SlotsUsed, v.SlotsTotal, v.CPUPeakDeci, v.Tiers, v.Version, v.Forges
 	if next == old {
 		return "row " + v.Row + " already has the given load", nil
 	}
@@ -169,7 +169,7 @@ func (w *work) writePutRow(v PutRow) (string, error) {
 		next.State, next.Flaps, next.Held, next.Reason = old.State, old.Flaps, old.Held, old.Reason
 		next.Load1Centi, next.Cores, next.SlotsUsed, next.SlotsTotal, next.CPUPeakDeci = old.Load1Centi, old.Cores, old.SlotsUsed, old.SlotsTotal, old.CPUPeakDeci
 		if old.Session == v.Session { // an advertisement holds for the session that made it
-			next.Tiers, next.Version = old.Tiers, old.Version
+			next.Tiers, next.Version, next.Forges = old.Tiers, old.Version, old.Forges
 		}
 	}
 	return "", w.putRow(old, ok, next)

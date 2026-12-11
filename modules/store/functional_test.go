@@ -354,7 +354,7 @@ func TestFunctionalMigrateRound26(t *testing.T) {
 	assert.Equal(t, Identity{"Bot", "1+bot@users.noreply.example"}, h.snap().Identity, "the identity is kept")
 	r := h.snap().Rows["w1"]
 	assert.Equal(t, []int{250, 8, 2, 8, 0}, []int{r.Load1Centi, r.Cores, r.SlotsUsed, r.SlotsTotal, r.CPUPeakDeci}, "the beat is kept and the peak starts at 0")
-	h.ok(h.op("beat", nil, SetRowLoad{"w1", 250, 8, 2, 8, "flash", 873, ""}))
+	h.ok(h.op("beat", nil, SetRowLoad{"w1", 250, 8, 2, 8, "flash", 873, "", ""}))
 	assert.Equal(t, 873, h.snap().Rows["w1"].CPUPeakDeci)
 	fresh := newDatabase(t, dsn, "fresh")
 	openPG(t, fresh)
@@ -386,7 +386,7 @@ func TestFunctionalMigrateRound27(t *testing.T) {
 	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
 	r := h.snap().Rows["w1"]
 	assert.Equal(t, []any{250, 873, "flash", ""}, []any{r.Load1Centi, r.CPUPeakDeci, r.Tiers, r.Version}, "the beat is kept and the version starts empty")
-	h.ok(h.op("beat", nil, SetRowLoad{"w1", 250, 8, 2, 8, "flash", 873, "v2.0.6"}))
+	h.ok(h.op("beat", nil, SetRowLoad{"w1", 250, 8, 2, 8, "flash", 873, "v2.0.6", ""}))
 	assert.Equal(t, "v2.0.6", h.snap().Rows["w1"].Version)
 	fresh := newDatabase(t, dsn, "fresh")
 	openPG(t, fresh)
@@ -660,6 +660,43 @@ func TestFunctionalMigrateRound33(t *testing.T) {
 	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
 	got := h.snap().Cards["p1"]
 	assert.Equal(t, []string{"landed", "landed on base port/c2 at abc"}, []string{got.State, got.Reason}, "Migrate leaves a card landed on its base landed")
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
+// TestFunctionalMigrateRound37 is a round 37 store (v2.0.67's) upgraded in
+// place: its rows gain forges, empty on each, so a github card is dealt to
+// none of its workers until one beats with the forge; a beat stores it, a
+// same-session hook keeps it, a new session clears it.
+func TestFunctionalMigrateRound37(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round37.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round37Hash + "' WHERE id = 1",
+		"INSERT INTO sprint.rows (name, state, session, role, epoch, tiers, version) VALUES ('w1', 'up', 'sess-a', 'worker', 1, 'flash', 'v2.0.67')"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round37Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 37}, id)
+	p := openPG(t, dsn) // Migrate
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	row := h.snap().Rows["w1"]
+	assert.Equal(t, []string{"", "flash", "v2.0.67"}, []string{row.Forges, row.Tiers, row.Version}, "a migrated row advertised no forges and keeps its beat")
+	assert.False(t, WorksForge(row, "github"), "a migrated row is dealt no github card until it beats")
+	assert.True(t, WorksForge(row, ""), "nor kept off a stream with no forge")
+	h.ok(h.op("beat", nil, SetRowLoad{"w1", 100, 8, 0, 8, "flash", 0, "v2.0.68", "forgejo,github,none"}))
+	assert.Equal(t, "forgejo,github,none", h.snap().Rows["w1"].Forges)
+	h.ok(h.op("hook again", nil, PutRow{Name: "w1", Session: "sess-a", Role: "worker"}))
+	assert.Equal(t, "forgejo,github,none", h.snap().Rows["w1"].Forges, "the same session keeps its advertisement")
+	h.ok(h.op("new session", nil, PutRow{Name: "w1", Session: "sess-b", Role: "worker", Replaces: "sess-a"}))
+	assert.Equal(t, "", h.snap().Rows["w1"].Forges, "a new session advertises afresh")
 	fresh := newDatabase(t, dsn, "fresh")
 	openPG(t, fresh)
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")

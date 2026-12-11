@@ -61,7 +61,7 @@ func newEngine(args []string, phase string) (*verbs.Engine, func()) {
 	pol := policy.NewEngine(policy.RealClock{})
 	git, fg, fj := gitEdge(), forgeEdge(), newForgejoSeat(os.Getenv)
 	e := &verbs.Engine{Store: st, Bus: busEdge(), Roster: ro, Answers: pol, Policy: pol, Origin: &origin{git: git, dir: reposDir()}, Forge: hostForge{exec: edge.NewOSExec(), land: fg},
-		Doctor: doctor{creds: creds}, Archive: newArchive(creds), Now: time.Now, Stdin: os.Stdin, Actor: actor, Version: versionString(), WorkerBuild: os.Getenv(worker.BuildEnv), ToolPin: toolPin, BusOwner: os.Getenv("NOVA_SPRINT_BUS_OWNER")}
+		Doctor: doctor{creds: creds}, Archive: newArchive(creds), Now: time.Now, Stdin: os.Stdin, Actor: actor, Version: versionString(), WorkerBuild: os.Getenv(worker.BuildEnv), ToolPin: toolPin, BusOwner: os.Getenv("NOVA_SPRINT_BUS_OWNER"), Getenv: os.Getenv}
 	e.Forgejo = fj.admission
 	e.Lander = &lander{clones: &origin{git: git, dir: filepath.Join(stateDir(), "land")}, forge: fg, forgejo: fj.forge}
 	e.Services = services{creds: creds, store: st, roster: ro, policy: pol, git: git, forge: fg, forgejo: fj.forge, admit: e.ReproveStream}

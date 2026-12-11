@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/worker"
@@ -62,6 +63,18 @@ type Engine struct {
 	// BusOwner is NOVA_SPRINT_BUS_OWNER: BusOwnerNexus when a Nexus server
 	// keeps the caller's bus hook, so a refusal names the fix there.
 	BusOwner string
+	// Getenv reads this process's environment (os.Getenv when nil): the
+	// worker credentials it holds (store.Workable), which say which
+	// streams' origins a worker's hook reads.
+	Getenv func(string) string
+}
+
+// getenv is e's environment reader.
+func (e *Engine) getenv(k string) string {
+	if e.Getenv == nil {
+		return os.Getenv(k)
+	}
+	return e.Getenv(k)
 }
 
 // Presence is who is on the bus (edge/bus's Who).

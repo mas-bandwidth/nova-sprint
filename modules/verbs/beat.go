@@ -16,7 +16,9 @@ import (
 // what it is carrying; nobody asks it): the bench's 1-minute load average,
 // the highest CPU busy percent of its last 10 seconds (--cpu-peak, across all
 // cores, 100 is every core busy; the board's CPU cell), its logical cores, its nova-reserve slots in use and in all, and the
-// tiers its harness serves (--tiers, defect 74), and this build's version (the
+// tiers its harness serves (--tiers, defect 74), the forges whose streams it
+// can work (--forges: github only when GH_GATE_TOKEN is in its environment;
+// store.WorksForge), and this build's version (the
 // binary that takes the row's cards; defect D3). It sets the row's load
 // columns, which the board's load cell reads and the roster takes the row's
 // width and tiers from (roster.Advertised); it moves nothing else. A beat that repeats the last one is a success that writes
@@ -27,7 +29,7 @@ func runBeat(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 		return "", f
 	}
 	w.Version = cmp.Or(e.WorkerBuild, e.Version) // the build that takes this row's cards: the tick deals a row behind the run's release nothing (defect D3)
-	if r := snap.Rows[in.actor]; r.Load1Centi == w.Load1Centi && r.Cores == w.Cores && r.SlotsUsed == w.SlotsUsed && r.SlotsTotal == w.SlotsTotal && r.CPUPeakDeci == w.CPUPeakDeci && r.Tiers == w.Tiers && r.Version == w.Version {
+	if r := snap.Rows[in.actor]; r.Load1Centi == w.Load1Centi && r.Cores == w.Cores && r.SlotsUsed == w.SlotsUsed && r.SlotsTotal == w.SlotsTotal && r.CPUPeakDeci == w.CPUPeakDeci && r.Tiers == w.Tiers && r.Version == w.Version && r.Forges == w.Forges {
 		return done(waitNext, "BEAT "+in.actor+" unchanged"), nil
 	}
 	op := e.newOp("beat", in.actor, snap, w)
@@ -80,5 +82,10 @@ func beatWrite(in *input) (store.SetRowLoad, *Fail) {
 		}
 	}
 	w.Tiers = store.JoinTiers(names)
+	forges, ok := store.ParseForges(in.str("forges"))
+	if !ok {
+		return w, misuse("beat", "--forges takes a comma list of "+strings.Join(store.Forges, ", ")+" (got "+in.str("forges")+")")
+	}
+	w.Forges = forges
 	return w, nil
 }

@@ -203,7 +203,16 @@ type Runner struct {
 	// KillJob ends every process of the job at a job directory
 	// (endJobTree_internal; OSKillJob in the binary) before the worker lets
 	// the job go: the clean, a retire, a quarantine. nil: none.
-	KillJob                   func(jobDir string) (int, error)
+	KillJob func(jobDir string) (int, error)
+	// Forges are the forges whose streams this worker can work, a comma
+	// list in store.Forges' order (store.WorkerForges of its environment:
+	// github only with GH_GATE_TOKEN; Config.Forges in the binary). The
+	// heartbeat advertises them, so the deal gives the row no card of
+	// another forge's stream, and a pass gives back, untaken, any card it
+	// is dealt of one (giveBack_internal). "" is every forge: a runner
+	// built without a credential view (a unit test's).
+	Forges                    string
+	givenBack                 map[string]string // per consumer@gen: what its give-back last said (giveBack_internal)
 	mu                        *sync.Mutex
 	gone                      map[string]int  // per consumer: its jobs of a lower gen hold no branch (holds_internal)
 	jobs                      *sync.WaitGroup // every detached job, waited for when the wake loop ends
@@ -244,7 +253,10 @@ func NewRunner(cfg Runner) (*Runner, error) {
 	cfg.mu, cfg.probed, cfg.withdrawn, cfg.served, cfg.tiers = &sync.Mutex{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}
 	cfg.jobs, cfg.fatal = &sync.WaitGroup{}, make(chan error, 1)
 	cfg.running, cfg.gone, cfg.baseGates = map[string]context.CancelFunc{}, map[string]int{}, map[string]bool{}
-	cfg.hookRefused = map[string]string{}
+	cfg.hookRefused, cfg.givenBack = map[string]string{}, map[string]string{}
+	if cfg.Forges == "" {
+		cfg.Forges = strings.Join(store.Forges, ",")
+	}
 	return &cfg, nil
 }
 func (r *Runner) harnessFor_internal(name string) (Harness, error) {

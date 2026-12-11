@@ -106,8 +106,17 @@ func worldFrom(t *testing.T, s store.Snapshot) *world {
 		origin: &fakeOrigin{tips: map[string]string{"o/r main": base, "o/r sprint/s/p1": head, gh + " main": base, gh + " sprint/s/p1": head}}, doctor: &fakeDoctor{tools: "v2.0.2", schema: true, run: run.ChooserStatus{Held: true, Operation: "run", Host: "studio", PID: 41}},
 		svc: &fakeServices{}, arch: &fakeArchive{}, roster: newRoster(), lander: &fakeLander{merge: strings.Repeat("e", 40)}, forge: &fakeForge{}}
 	w.e = &Engine{Store: f, Bus: w.bus, Roster: w.roster, Answers: fakeAnswers{}, Origin: w.origin, Forge: w.forge, Doctor: w.doctor, Services: w.svc, Archive: w.arch, Lander: w.lander,
-		Now: func() time.Time { return t0 }, Version: "v2.0.0-test", ToolPin: "v2.0.2"}
+		Now: func() time.Time { return t0 }, Version: "v2.0.0-test", ToolPin: "v2.0.2", Getenv: withGitHubToken}
 	return w
+}
+
+// withGitHubToken is a process environment holding the github worker
+// credential and nothing else (a unit test reads no real environment).
+func withGitHubToken(k string) string {
+	if k == store.GitHubCredentialEnv {
+		return "test-token"
+	}
+	return ""
 }
 
 // do runs one command line as name.

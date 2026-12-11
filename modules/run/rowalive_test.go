@@ -50,7 +50,7 @@ func rowSeeded(t *testing.T, kind string) (*store.Fake, roster.Roster, *Ticker) 
 	tiers := []string{"flash", "pro", "heavy", "frontier"}
 	ro := roster.Roster{Kin: map[string]roster.Kin{}, Workers: map[string]roster.Worker{}}
 	for _, n := range []string{"bob", "amy"} {
-		rowMust(t, f, "row-"+n, store.PutRow{Name: n, Session: "sess-" + n, Role: "worker"})
+		rowMust(t, f, "row-"+n, store.PutRow{Name: n, Session: "sess-" + n, Role: "worker"}, githubBeat(n))
 		if n == "bob" {
 			rowMust(t, f, "up-"+n, store.SetRowState{Row: n, State: "up"})
 		}

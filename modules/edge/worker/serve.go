@@ -12,6 +12,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
 // Config is one worker as `nova-sprint worker` starts it from its flags
@@ -76,10 +77,26 @@ func (c Config) Check() error {
 			return err
 		}
 	}
-	if c.lookupEnv_internal(forge.TokenEnv) == "" {
-		return fmt.Errorf("worker refused: %s is not in the worker's environment, and it is the one github credential of the worker's git clones, fetches and pushes: on the control machine run nova-secrets grant %s --to %s --pins <dir> --store <dir> --key <file>, push the secrets store (grant does not), then nova-sprint up --as <coordinator>", forge.TokenEnv, forge.TokenEnv, strings.TrimSpace(c.Row))
-	}
 	return nil
+}
+
+// Forges are the forges whose streams the worker can work
+// (store.WorkerForges of its environment): github only when GH_GATE_TOKEN
+// (forge.TokenEnv, the one github credential of its clones, fetches and
+// pushes) is in it, forgejo and none always. A worker without it starts and
+// works every other stream (2026-12-11: the token was taken off the bench
+// seats, and every worker refused to start).
+func (c Config) Forges() string { return store.WorkerForges(c.lookupEnv_internal) }
+
+// forgesLine is the start's one line on what the worker can work, naming
+// the grant that adds github when it cannot.
+func (c Config) forgesLine() string {
+	fs := c.Forges()
+	if store.WorksForge(store.Row{Forges: fs}, "github") {
+		return "worker: works streams on forges " + fs
+	}
+	return fmt.Sprintf("worker: %s is not in the worker's environment, so this row works streams on forges %s and is dealt no card of a github stream (to work them: nova-secrets grant %s --to %s, then restart the worker)",
+		forge.TokenEnv, fs, forge.TokenEnv, strings.TrimSpace(c.Row))
 }
 
 // Serve builds the OS adapters and serves the row (Runner.ServeRow: hook,
@@ -97,6 +114,7 @@ func Serve(ctx context.Context, c Config, out func(string)) error {
 		return err
 	}
 	warnSkipped_internal(out, recs.Skipped)
+	out(c.forgesLine())
 	proxy := NewKeyProxy(recs.Providers, os.LookupEnv)
 	srv, proxyAddr, err := proxy.ListenLoopback("127.0.0.1:0")
 	if err != nil {
@@ -213,6 +231,7 @@ func newOSRunner_internal(ctx context.Context, c Config, home string, providers 
 		KillJob: killJob,
 		Procs:   OSProcessTable{}, Proxy: proxy, Exec: ex, ProxyAddr: proxyAddr, DefaultHarness: h, Timeouts: timeouts,
 		Warn: out, Meter: OSMeter{Exec: ex, ReserveBin: "nova-reserve", CPU: NewOSCPUSampler(ex)},
+		Forges: c.Forges(),
 	})
 }
 

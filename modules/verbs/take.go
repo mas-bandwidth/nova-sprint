@@ -104,7 +104,11 @@ func runTake(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (st
 
 // heldBy is consumer id at gen as row holds it: dealt to row, working, on
 // a row nova-config names and serving the card's tier, with the model its
-// deal named.
+// deal named; for a worker row, of a stream whose forge it advertised it can
+// work (store.WorksForge: a github card only to a worker whose heartbeat
+// said its environment holds GH_GATE_TOKEN; tla/WorkerForge.tla TakeGuard).
+// That refusal comes before the acknowledgement, so the card is never taken
+// by a row that cannot reach its stream; the worker gives it back.
 func heldBy(snap store.Snapshot, ro roster.Roster, row, id string, gen int) (store.Card, error) {
 	c, ok := snap.Cards[id]
 	switch {
@@ -115,9 +119,14 @@ func heldBy(snap store.Snapshot, ro roster.Roster, row, id string, gen int) (sto
 	case c.State != card.Working:
 		return c, refuse(fmt.Sprintf("%s is %s: %s", id, c.State, orWord(c.Reason, "no reason given")), "nova-sprint next --as "+row)
 	}
-	_, _, tiers, ok := ro.Row(row)
+	kind, _, tiers, ok := ro.Row(row)
 	if !ok {
 		return c, refuse("row "+row+" is not in nova-config", "add it to nova-config (nova-config friend add, or a bench machine), then take again")
+	}
+	if f := snap.Streams[c.Stream].Forge; kind == roster.KindWorker && !store.WorksForge(snap.Rows[row], f) {
+		k := store.WorkerCredential(f)
+		return c, refuse(fmt.Sprintf("row %s cannot work stream %s: its forge is %s, and the row's heartbeat did not say its worker holds %s", row, c.Stream, f, k),
+			"nova-sprint release "+fmtCard(id, gen)+" --as "+row+" --reason \"no "+k+"\" (the deal gives it to a row that has it); to work it here, nova-secrets grant "+k+" --to "+row+" and restart the worker")
 	}
 	if !slices.Contains(tiers, c.Tier) {
 		return c, refuse(fmt.Sprintf("row %s does not serve tier %s", row, c.Tier), "nova-sprint release "+fmtCard(id, gen)+" --as "+row+" --reason \"tier "+c.Tier+" not served\"")

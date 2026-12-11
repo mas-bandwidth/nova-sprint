@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
 // Passes and jobs are separate (defect 66, tla/Runner.tla): a pass reads the
@@ -291,6 +292,10 @@ func (r *Runner) planPass_internal(ctx context.Context, row string) (next NextRe
 		if fileExists_internal(filepath.Join(r.RootDir, "jobs", c.ID)) || r.quarantined_internal(c) {
 			continue
 		}
+		if !r.works_internal(c.Forge) {
+			r.giveBack_internal(ctx, row, c.ID, c.Gen, c.Stream, c.Forge)
+			continue
+		}
 		if l, ok := r.claim_internal(ctx, c, nil); ok {
 			launches = append(launches, l)
 		}
@@ -410,6 +415,11 @@ func (r *Runner) prepare_internal(next NextResponse, l launch_internal) prepared
 		p.end, p.err = true, r.refuseReceipt_internal(l.ctx, jobDir, next, l.c, err)
 		return p
 	}
+	if err == nil && !r.works_internal(info.Forge) { // the receipt's forge is the stream's now: a stream set --forge since next
+		r.giveBack_internal(l.ctx, next.Row, l.c.ID, l.c.Gen, info.Stream, info.Forge)
+		p.end = true
+		return p
+	}
 	if err == nil {
 		p.job, p.rec, err = r.initJob_internal(next, info, jobDir)
 	}
@@ -516,4 +526,34 @@ func (r *Runner) stopped_internal(p *prepared_internal) error {
 	p.rec.PID, p.rec.Nonce = 0, ""
 	r.logStep_internal(p.job.Row, p.job.Consumer, "stop", "runner stopped; kept at "+p.rec.State+", unreported; the next start gives the card back", 0)
 	return WriteJobRecord(p.job.JobDir, p.rec)
+}
+
+// works_internal says whether this worker can work a card of a stream whose
+// forge is f: f is among r.Forges, or needs no worker credential.
+func (r *Runner) works_internal(f string) bool {
+	return store.WorksForge(store.Row{Forges: r.Forges}, f)
+}
+
+// giveBack_internal gives row's card consumer@gen back to the dealer,
+// untaken and unrun, because its stream's forge needs a credential this
+// worker does not hold (store.WorkerCredential: GH_GATE_TOKEN for github):
+// release, neither ok nor fail, no fault and no bounce, so the deal gives it
+// to a row that advertised the forge (store.WorksForge). It is said once per
+// card and generation, and a release that fails once per cause, tried again
+// on the next pass. No git is run for it: the worker never reaches the
+// stream's origin.
+func (r *Runner) giveBack_internal(ctx context.Context, row, consumer string, gen int, stream, forge string) {
+	key := fmt.Sprintf("%s@%d", consumer, gen)
+	reason := fmt.Sprintf("row %s cannot work stream %s (forge %s): %s is not in its worker's environment; for a row that has it", row, stream, store.ForgeName(forge), store.WorkerCredential(forge))
+	words := "released untaken: " + reason
+	if err := r.Sprint.Release(ctx, row, consumer, gen, "", reason); err != nil {
+		words = "release failed, tried again next pass: " + err.Error()
+	}
+	r.mu.Lock()
+	last := r.givenBack[key]
+	r.givenBack[key] = words
+	r.mu.Unlock()
+	if words != last {
+		r.logStep_internal(row, consumer, "give back", words, 0)
+	}
 }

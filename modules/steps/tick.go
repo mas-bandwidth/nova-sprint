@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/modules/roster"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
@@ -231,12 +232,13 @@ func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 		routes = card.NeedsRoutes(c.Brief) // only work runs gates or touches devices (#835)
 		ai = card.PinnedAI(c.Brief)        // work only: a read is never on its author's row
 	}
-	key := c.Tier + "\x00" + strings.Join(routes, ",") + "\x00" + ai
+	forge := t.v.Streams[c.Stream].Forge
+	key := c.Tier + "\x00" + strings.Join(routes, ",") + "\x00" + ai + "\x00" + forge
 	work, ok := t.candCache[key]
 	if !ok {
 		for _, n := range t.rowNames {
 			r := t.v.Rows[n]
-			if (ai != "" && n != ai) || !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.unclaimed(n) {
+			if (ai != "" && n != ai) || !t.v.Open(r) || !t.present(n) || !slices.Contains(t.tiers(n), c.Tier) || !t.in.Roster.ServesRoutes(n, routes) || !t.worksForge(n, forge) || !t.unclaimed(n) {
 				continue
 			}
 			work = append(work, t.rowFacts(r))
@@ -253,6 +255,16 @@ func (t *tick) candidates(c store.Card, kind string) []RowFacts {
 		}
 	}
 	return out
+}
+
+// worksForge says whether row n may work a card of a stream whose forge is
+// f (tla/WorkerForge.tla Eligible): a friend row always (it acts with its own
+// credentials), a worker row only when the forge needs no worker credential
+// or its heartbeat advertised the forge (store.WorksForge: a github card goes
+// only to a worker holding GH_GATE_TOKEN; one that has not beaten in this
+// session is dealt none).
+func (t *tick) worksForge(n, f string) bool {
+	return t.kind(n) == roster.KindKin || store.WorksForge(t.v.Rows[n], f)
 }
 
 // present says whether row n is on the bus: seen within Engine.PresentGrace
