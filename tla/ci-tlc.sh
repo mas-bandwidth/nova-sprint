@@ -42,6 +42,13 @@
 #                                      must pass            (TLC exit 0);
 #     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole,UnhookNamesRole} and reach checks
 #     HookNever{Replaced,ActsAgain}, beside it, must be violated
+#   WorkerForge.tla with WorkerForge.cfg (which rows may work a card, by its
+#     stream's forge and the worker's GH_GATE_TOKEN: the deal, the take and
+#     the worker's pass), its witnesses WorkerForge{NoTake,NoDeal,NoPass}
+#     and reach checks WorkerForgeNever{TokenlessTakes,GitHubTaken,GivenBack,
+#     Refused}, each a cfg on WorkerForge.tla, must be violated;
+#     WorkerForgeOldStart (the code before: no tokenless worker starts)
+#     must pass, NeverTokenlessTakes holding there
 #   StreamMove.tla with StreamMove.cfg (stream set --repo: a stream moved to
 #     another repository)              must pass            (TLC exit 0);
 #     its witnesses StreamMove{NoPin,NoHeld,NoReach} and reach checks
@@ -252,6 +259,8 @@ run JudgementId pass . JudgementId.cfg JudgementId.tla 2
 run JudgementIdEpisode pass . JudgementIdEpisode.cfg JudgementId.tla 2
 run Hook pass . Hook.cfg Hook.tla 2
 run StreamMove pass . StreamMove.cfg StreamMove.tla 2
+run WorkerForge pass . WorkerForge.cfg WorkerForge.tla 2
+run WorkerForgeOldStart pass . WorkerForgeOldStart.cfg WorkerForge.tla 2
 run ForgejoLand pass . ForgejoLand.cfg ForgejoLand.tla 2
 run ForgejoLandThree pass . ForgejoLandThree.cfg ForgejoLand.tla 4
 run ForgejoLandOutside pass . ForgejoLandOutside.cfg ForgejoLand.tla 4
@@ -353,6 +362,13 @@ done
 # StreamMove.tla.
 for m in NoPin NoHeld NoReach NeverMoved NeverRefusedUnheld NeverRefusedPinned NeverRefusedUnreadable NeverRefusedUnreachable NeverFenced; do
     run "witness-StreamMove$m" violate . "StreamMove$m.cfg" StreamMove.tla 1
+done
+
+# WorkerForge's reversed witnesses (no take guard: a worker without the
+# token takes a github card; no deal guard; no pass checks: a card it cannot
+# work stays in its hand) and reach checks, each a cfg on WorkerForge.tla.
+for m in NoTake NoDeal NoPass NeverTokenlessTakes NeverGitHubTaken NeverGivenBack NeverRefused; do
+    run "witness-WorkerForge$m" violate . "WorkerForge$m.cfg" WorkerForge.tla 1
 done
 
 # ForgejoLand's reversed witnesses (no lock and no live read: Forgejo's

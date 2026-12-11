@@ -154,6 +154,8 @@ func (x *e2e) readerReads(head string) {
 	x.tr.note("a second row hooks in: bench1, a bench in nova-config; the read is asked")
 	busHook(x.t, x.tr, x.busEnv, "bench1", x.inbox("bench1"))
 	x.c.must([]string{"hook", "--as", "bench1", "--role", "worker"}, "HOOKED bench1 role=worker")
+	x.tr.note("bench1's first heartbeat, as its worker sends it at hook: its environment holds GH_GATE_TOKEN, so it advertises github, the stream's forge")
+	x.c.must([]string{"beat", "--as", "bench1", "--load1", "0", "--cores", "1", "--slots-used", "0", "--slots-total", "0", "--forges", "forgejo,github,none"}, "BEAT bench1 applied")
 	id, gen := x.dealt("bench1", "read")
 	out := x.c.must([]string{"take", fmt.Sprintf("%s@%d", id, gen), "--as", "bench1", "--json"}, `"head":"`+head+`"`)
 	gen2, epoch := field(x.t, out, "gen"), field(x.t, out, "epoch")
