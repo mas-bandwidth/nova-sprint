@@ -396,6 +396,36 @@ covers it, and `GateReachesVerdict` allows a gate that was let go by a
 switch. The reach check `NeverSwitchInFlight` shows a switch under a
 gate. The card machine has no base, so a switch changes no card state.
 
+### A stream's repository changed
+
+`nova-sprint stream set <s> --repo <r>` moves a stream to another
+repository, for example after the old one moved to another server. Give
+`<r>` as `<org>/<repo>` with forge github, or as a clone URL or path with
+`--forge none` (a stream on another server has no PR or CI and lands by
+hand). The new repository is admitted as `stream add` admits one: it reads
+from this host and has the base. Then:
+
+- **Cards working, or merging: refused.** An attempt pushes and fetches at
+  the address its take receipt named and never changes it, and a landing
+  keeps the repository it cloned for every pass. Either would act on the
+  old repository. Hold the working cards (their attempts are withdrawn,
+  branches and heads kept) and let the landing settle the merging ones,
+  then move.
+- **Recorded heads: carried.** Every producer that is not landed or failed
+  and has a recorded head needs it at the new repository: the tip of its
+  branch there, or on that tip or on the base. Otherwise the move is
+  refused, naming each card; push the branches there, or replace a card
+  whose work is lost.
+- **Everything else** keeps its state, branches and heads. From the move
+  on, every take, finish, read and landing uses the new repository, and
+  `hook` refuses a process that cannot read it.
+
+The move is one write, the `stream-set` op with the note `repo <old> ->
+<new>`, fenced on every live card of the stream: a take, a report or a
+head written meanwhile makes it read again. `tla/StreamMove.tla` models
+it (`InFlightAtStream`, `HeadsAtStream`), bound to the code by
+`streammove-walk-<seed>` traces.
+
 ### Requests rebuilt, nothing unexplained
 
 Land requests are rebuilt from the store's state every tick (and so at run

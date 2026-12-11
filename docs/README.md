@@ -807,7 +807,7 @@ a repair for an ordinary refused command.
 | `priority` | Change a producer's priority, with a reason. | `nova-sprint help priority` |
 | `drop` | Fail work that should not be done, with explicit treatment of its dependants. | `nova-sprint help drop` |
 | `relink` | Redirect a dependant's failed need to another producer. | `nova-sprint help relink` |
-| `stream set` | Change a stream's landing mode, forge, gates (`--gate <command>`: every card of the stream passes it at its finished head) or base branch (`--base <branch>`: a stream branch it lands into from now on). | `nova-sprint help stream set` |
+| `stream set` | Change a stream's landing mode, forge, gates (`--gate <command>`: every card of the stream passes it at its finished head), base branch (`--base <branch>`: a stream branch it lands into from now on) or repository (`--repo <r>`: the stream, its cards and their recorded heads move to another repository). | `nova-sprint help stream set` |
 | `stream remove` | Remove a stream no card of the epoch names, in any state, with a reason; it then shows nowhere until `stream add` puts it back. | `nova-sprint help stream remove` |
 | `friend set` | Set a friend's sprint settings: how many cards it works at once (`--width <n>`) and the tiers it serves (`--tiers <a,b>`). A friend with nothing set works at width 1 on every tier; `show <name>` prints what is in force. | `nova-sprint help friend set` |
 | `stats reset` | Count the dashboard's Fleet and Friends done, ok, failed and ok% again from now, with a reason, so a change's effect shows at once. Tokens and cost are not reset. | `nova-sprint help stats reset` |

@@ -336,6 +336,11 @@ promotion; let the promotion land them, then set the base again. Its receipt nam
 merging ones have any gate built on the old base let go, and their group is built on the new
 base at the landing's next pass. Working ones finish their attempt on the old base and land
 onto the new one. Cards taken from now on, and every retry, start from the new base.
+`nova-sprint stream set <s> --repo <r>` moves a stream to another repository (`<org>/<repo>` with
+forge github; a clone URL or path with `--forge none`). Hold the stream first, push the base and
+every card branch with a recorded head to the new repository, and hold any card working; the
+command is refused while a card works or merges, and names each recorded head the new repository
+lacks. Unhold after; `nova-sprint help stream set` has the whole rule.
 A stream no card of the epoch names (in any state, landed, done and fail included) is removed
 with `nova-sprint stream remove <s> --reason "<why>"`; it then shows nowhere, and `stream add`
 puts it back as a new stream. A stream with any card is refused, naming how many: keep it, or
