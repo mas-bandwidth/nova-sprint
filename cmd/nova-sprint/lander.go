@@ -11,6 +11,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
@@ -20,8 +21,9 @@ import (
 // as the host's gh identity (intent rule 32). Its clones are its own (a
 // directory apart from run's), since a hand merge checks a commit out.
 type lander struct {
-	clones *origin
-	forge  forge.Forge
+	clones  *origin
+	forge   forge.Forge
+	forgejo func(api string) (forge.Forge, error) // a forgejo stream's, as this seat
 }
 
 // locked is the stream's clone under its lock with refs fetched
@@ -133,13 +135,34 @@ func (l *lander) land_internal(ctx context.Context, dir string, s store.Stream, 
 	return l.mergePR_internal(ctx, s, branch, head)
 }
 
-func (l *lander) mergePR_internal(ctx context.Context, s store.Stream, branch, head string) (string, error) {
-	if l.forge == nil {
-		return "", &verbs.OperationError{Problem: "stream " + s.Name + " names forge " + s.Forge + " but this process has no forge", Fix: "run the land from a host whose gh is logged in", Exit: 2}
+// forgeOf is the forge stream s lands through, as this process acts:
+// GitHub as the host's gh login, Forgejo as this seat's token.
+func (l *lander) forgeOf(s store.Stream) (forge.Forge, error) {
+	if s.Forge == forgejo.Kind {
+		if l.forgejo == nil {
+			return nil, &verbs.OperationError{Problem: "stream " + s.Name + " names forge forgejo but this process has no forgejo forge", Fix: "take it to the project's own tracker with this line", Exit: 2}
+		}
+		fg, err := l.forgejo(s.ForgeAPI)
+		var miss *forgejo.MissingTokenError
+		if errors.As(err, &miss) {
+			return nil, &verbs.OperationError{Problem: miss.Error() + ", so nothing was merged", Fix: miss.Fix() + ", then land it again", Exit: 1}
+		}
+		return fg, err
 	}
-	pr, ok, err := l.forge.PR(ctx, s.Repo, branch, s.Base)
+	if l.forge == nil {
+		return nil, &verbs.OperationError{Problem: "stream " + s.Name + " names forge " + s.Forge + " but this process has no forge", Fix: "run the land from a host whose gh is logged in", Exit: 2}
+	}
+	return l.forge, nil
+}
+
+func (l *lander) mergePR_internal(ctx context.Context, s store.Stream, branch, head string) (string, error) {
+	fg, err := l.forgeOf(s)
+	if err != nil {
+		return "", err
+	}
+	pr, ok, err := fg.PR(ctx, s.Repo, branch, s.Base)
 	if err == nil && !ok {
-		pr, err = l.forge.OpenPR(ctx, s.Repo, branch, s.Base, s.Name+": land "+branch+" by hand", "Landed by hand with nova-sprint land.")
+		pr, err = fg.OpenPR(ctx, s.Repo, branch, s.Base, s.Name+": land "+branch+" by hand", "Landed by hand with nova-sprint land.")
 	}
 	if err != nil {
 		return "", fmt.Errorf("the PR %s -> %s could not be opened or read: %w", branch, s.Base, err)
@@ -148,14 +171,18 @@ func (l *lander) mergePR_internal(ctx context.Context, s store.Stream, branch, h
 		return "", &verbs.OperationError{Problem: fmt.Sprintf("PR %s's head is %s, not the card's head %s", pr.URL, pr.HeadSHA, head), Fix: "send the card to fix (its branch moved after the read), or push its branch back to " + head, Exit: 1}
 	}
 	// the merge is taken only on green, read once at head (git.HandVerdict)
-	rollups, err := l.forge.Checks(ctx, s.Repo, []string{head})
+	rollups, err := fg.Checks(ctx, s.Repo, []string{head})
 	if err != nil {
-		return "", verbs.RefusalOr(err, &verbs.OperationError{Problem: "the checks of " + head + " on " + s.Repo + " could not be read, so nothing was merged: " + edge.RedactN(err.Error(), edge.FailureMax), Fix: "make " + s.Repo + "'s checks readable from this host (gh auth status), then land it again", Exit: 2})
+		return "", verbs.RefusalOr(err, &verbs.OperationError{Problem: "the checks of " + head + " on " + s.Repo + " could not be read, so nothing was merged: " + edge.RedactN(err.Error(), edge.FailureMax), Fix: "make " + s.Repo + "'s checks readable from this host (gh auth status; for forgejo, its FORGEJO_TOKEN_<HOST>), then land it again", Exit: 2})
 	}
 	if problem, fix, ok := git.HandVerdict(cmp.Or(pr.URL, fmt.Sprintf("#%d", pr.Number)), head, rollups[head]); !ok {
 		return "", &verbs.OperationError{Problem: problem + "; nothing was merged", Fix: fix, Exit: 1}
 	}
-	return l.forge.Merge(ctx, s.Repo, pr.Number, head)
+	sha, err := fg.Merge(ctx, s.Repo, pr.Number, head)
+	if errors.Is(err, forge.ErrBehind) {
+		return "", &verbs.OperationError{Problem: s.Base + " moved since " + head + " was gated, and the forge refuses to merge a head behind its base; nothing was merged", Fix: "merge " + s.Base + " into " + branch + ", let its checks pass, then land it again", Exit: 1}
+	}
+	return sha, err
 }
 
 // ciPaths are the CI configuration a repository's tree can carry: a file
@@ -171,12 +198,12 @@ func (l *lander) noCI_internal(ctx context.Context, dir string, s store.Stream, 
 	for _, rev := range []string{tip, head} {
 		paths, err := l.clones.git.ListTree(ctx, dir, rev)
 		if err != nil {
-			return verbs.RefusalOr(err, &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, and nova-sprint cannot tell whether " + s.Repo + " has CI (its tree at " + rev + " could not be listed: " + edge.RedactN(err.Error(), edge.FailureMax) + "), so nothing was pushed onto " + s.Base, Fix: "fix what it names and land it again, or give the stream its forge (nova-sprint stream set " + s.Name + " --forge github) so the landing reads its checks", Exit: 2})
+			return verbs.RefusalOr(err, &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, and nova-sprint cannot tell whether " + s.Repo + " has CI (its tree at " + rev + " could not be listed: " + edge.RedactN(err.Error(), edge.FailureMax) + "), so nothing was pushed onto " + s.Base, Fix: "fix what it names and land it again, or give the stream its forge (nova-sprint stream set " + s.Name + " --forge github, or --forge forgejo --api https://<host>/api/v1 for a Forgejo instance) so the landing reads its checks", Exit: 2})
 		}
 		for _, p := range paths {
 			for _, c := range ciPaths {
 				if p == c || strings.HasSuffix(c, "/") && strings.HasPrefix(p, c) {
-					return &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, but " + s.Repo + " has CI (" + p + " at " + rev + "): a push straight onto " + s.Base + " reads no check, so nothing was pushed", Fix: "give the stream its forge (nova-sprint stream set " + s.Name + " --forge github) so the landing merges only on green, then land it again", Exit: 1}
+					return &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, but " + s.Repo + " has CI (" + p + " at " + rev + "): a push straight onto " + s.Base + " reads no check, so nothing was pushed", Fix: "give the stream its forge (nova-sprint stream set " + s.Name + " --forge github, or --forge forgejo --api https://<host>/api/v1 for a Forgejo instance, whose Actions run this same .github/workflows/) so the landing merges only on green, then land it again", Exit: 1}
 				}
 			}
 		}

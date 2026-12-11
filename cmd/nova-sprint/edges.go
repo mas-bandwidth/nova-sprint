@@ -16,6 +16,7 @@ import (
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
 	"github.com/mas-bandwidth/nova-sprint/modules/run"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
@@ -38,6 +39,60 @@ func gitEdge() *git.Client {
 // The identity's name in messages is the choice, never a login.
 func forgeEdge() *forge.Client {
 	return forge.New(forge.Config{Identity: identity(os.Getenv)})
+}
+
+// forgejoSeat is this process's Forgejo forges, one client per instance
+// (API base), each acting as this process's seat: the token in its
+// environment under forgejo.TokenEnv's name (FORGEJO_TOKEN_<HOST>), put
+// there by nova-secrets exec. A missing token is the refusal
+// forgejo.Seat names, asked again on every use (a token added to a
+// restarted process is read then); the token is held in memory only.
+type forgejoSeat struct {
+	env     func(string) string
+	mu      sync.Mutex
+	clients map[string]*forgejo.Client
+}
+
+func newForgejoSeat(env func(string) string) *forgejoSeat {
+	return &forgejoSeat{env: env, clients: map[string]*forgejo.Client{}}
+}
+
+// client is the instance at api's client, made on first use.
+func (f *forgejoSeat) client(api string) (*forgejo.Client, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.clients[api]; ok {
+		return c, nil
+	}
+	name, token, err := forgejo.Seat(api, f.env)
+	if err != nil {
+		return nil, err
+	}
+	c, err := forgejo.New(forgejo.Config{API: api, Token: token, TokenName: name})
+	if err != nil {
+		return nil, err
+	}
+	f.clients[api] = c
+	return c, nil
+}
+
+// forge is client as the landing's forge.Forge (nil on an error, never a
+// typed nil).
+func (f *forgejoSeat) forge(api string) (forge.Forge, error) {
+	c, err := f.client(api)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// admission is client as admission's verbs.ForgejoForge.
+func (f *forgejoSeat) admission(api string) (verbs.ForgejoForge, error) {
+	c, err := f.client(api)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // identity is the forge's identity: the host's gh login, or the override.

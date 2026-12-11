@@ -226,3 +226,35 @@ func TestLandWaitsOutARateLimitedForge(t *testing.T) {
 		t.Fatalf("said %q, want the rate limit said once for land.s1.x", said)
 	}
 }
+
+// A forgejo stream lands through the Forgejo forge of its own API, never
+// GitHub's; a run with no Forgejo forge lands it by hand; a seat with no
+// token is a fault naming the variable (the landing is asked again after
+// the run is restarted with it), never a hand landing or a GitHub call.
+func TestLandAForgejoStreamThroughItsOwnForge(t *testing.T) {
+	t.Parallel()
+	h := strings.Repeat("a", 40)
+	req := steps.EdgeRequest{ID: "land.s1.x", Kind: "land", Stream: "s1", Heads: []string{h}, Branches: []string{"sprint/s1/x"}}
+	s := store.Stream{Name: "s1", Repo: "https://forge.example/o/r.git", Base: "main", Forge: "forgejo", ForgeAPI: "https://forge.example/api/v1"}
+	var asked []string
+	e := &Edges{Git: onGit{}, ReposDir: t.TempDir(), Pause: func(context.Context, time.Duration) error { return nil },
+		Forgejo: func(api string) (forge.Forge, error) { asked = append(asked, api); return pendingForge{}, nil }}
+	e.land(context.Background(), req, s)
+	if got := e.Results(); len(got) != 1 || got[0].Outcome != "landed" || len(asked) != 1 || asked[0] != s.ForgeAPI {
+		t.Fatalf("results %+v, forgejo asked for %v", got, asked)
+	}
+	e = &Edges{Forge: pendingForge{}} // GitHub only: a forgejo stream is not its
+	e.land(context.Background(), req, s)
+	if got := e.Results(); len(got) != 1 || got[0].Outcome != "hand" {
+		t.Fatalf("a run with no forgejo forge: %+v", got)
+	}
+	var faults []string
+	e = &Edges{Forge: pendingForge{}, Fault: func(what string, err error) { faults = append(faults, what+": "+err.Error()) },
+		Forgejo: func(string) (forge.Forge, error) {
+			return nil, errors.New("forgejo refused: FORGEJO_TOKEN_FORGE_EXAMPLE is not in this process's environment")
+		}}
+	e.land(context.Background(), req, s)
+	if got := e.Results(); len(got) != 1 || got[0].Outcome != "fault" || !strings.Contains(got[0].Reason, "FORGEJO_TOKEN_FORGE_EXAMPLE") || len(faults) != 1 {
+		t.Fatalf("a seat with no token: %+v, faults %v", got, faults)
+	}
+}

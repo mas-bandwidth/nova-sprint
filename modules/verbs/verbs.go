@@ -28,19 +28,19 @@ import (
 // and fakes of the rest. A nil dependency a verb needs is an exit 2 naming
 // it, never a panic.
 type Engine struct {
-	Store    store.Store // opened on first use
-	Bus      Presence    // nova-bus who
-	Roster   Roster      // nova-config, at the active policy's width cap
-	Answers  Answerer    // the active policy's limits and timeouts
-	Policy   *policy.Engine
-	Origin   Origin   // a stream's repository at origin
-	Lander   Lander   // the hand landing and the group branch
-	Forge    Forge    // the host's gh identity, as admission proves it
+	Store   store.Store // opened on first use
+	Bus     Presence    // nova-bus who
+	Roster  Roster      // nova-config, at the active policy's width cap
+	Answers Answerer    // the active policy's limits and timeouts
+	Policy  *policy.Engine
+	Origin  Origin // a stream's repository at origin
+	Lander  Lander // the hand landing and the group branch
+	Forge   Forge  // the host's gh identity, as admission proves it
 	// Forgejo is the Forgejo forge of the instance whose API is api, as
 	// this process's seat (its FORGEJO_TOKEN_<HOST>): admission's reads of
 	// a forgejo stream. An error is the seat having no token (a
 	// *forgejo.MissingTokenError) or an API base it cannot take.
-	Forgejo func(api string) (ForgejoForge, error)
+	Forgejo  func(api string) (ForgejoForge, error)
 	Doctor   Doctor   // nova-fleet, nova-tools and the store's schema
 	Archive  Archive  // backup and restore
 	Services Services // run, worker and dash

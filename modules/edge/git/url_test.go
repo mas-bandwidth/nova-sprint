@@ -29,7 +29,7 @@ func TestCloneURL(t *testing.T) {
 		{repo: "a/b/c", forge: "github", refused: "neither <org>/<repo> nor a clone URL"},
 		{repo: "../r", forge: "github", want: "../r"},
 		{repo: "o/..", forge: "github", refused: "neither <org>/<repo>"},
-		{repo: "o/r", forge: "gitlab", refused: "the forges are github and none"},
+		{repo: "o/r", forge: "gitlab", refused: "the forges are github (an <org>/<repo>), forgejo and none"},
 		{repo: "", forge: "github", refused: "repository is empty"},
 	}
 	for _, c := range cases {

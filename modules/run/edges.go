@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
@@ -32,8 +33,13 @@ type Git interface {
 // also keeps each stream's base tip (Inputs.Heads), read at start, after
 // each landing and every HeadsEvery.
 type Edges struct {
-	Git      Git
-	Forge    forge.Forge // nil: no stream lands through a forge
+	Git   Git
+	Forge forge.Forge // GitHub; nil: no github stream lands through it
+	// Forgejo is the Forgejo forge of the instance whose API is api, as
+	// this process's seat (FORGEJO_TOKEN_<HOST>); nil: no forgejo stream
+	// lands. An error (the seat has no token) is the landing's fault,
+	// asked again when the run is restarted with the token.
+	Forgejo  func(api string) (forge.Forge, error)
 	Bus      bus.Bus
 	ReposDir string
 	Pause    func(context.Context, time.Duration) error // between asks of a pending CI
@@ -146,8 +152,14 @@ const OutcomeAbandoned = "abandoned"
 // landed merges are on main by definition (LANDING.md, "Landed means on
 // main").
 func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
-	if s.Mode == "hand" || s.Forge == "" || e.Forge == nil {
+	fg, ferr := e.forgeOf(s)
+	if s.Mode == "hand" || s.Forge == "" || fg == nil && ferr == nil {
 		e.result(steps.InboxItem{Kind: "land", Request: r.ID, Outcome: "hand", Reason: "stream " + r.Stream + " lands by hand (mode " + cmp.Or(s.Mode, "auto") + ", forge " + cmp.Or(s.Forge, "none") + ")"})
+		return
+	}
+	if ferr != nil {
+		e.fault("land "+r.ID+" stream "+r.Stream+": forge", ferr)
+		e.result(steps.InboxItem{Kind: "land", Request: r.ID, Outcome: "fault", Reason: "the " + s.Forge + " forge of stream " + r.Stream + " cannot act: " + edge.RedactN(ferr.Error(), edge.FailureMax)})
 		return
 	}
 	dir, err := e.clone(ctx, s)
@@ -158,12 +170,12 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 	}
 	var gate git.Gate // the gate the last pass kept: read to its verdict, never rebuilt meanwhile
 	pass := func() (git.LandResult, error) {
-		return git.LandPass(ctx, e.Git, e.Forge, git.LandRequest{RepoDir: dir, Repo: s.Repo, Stream: r.Stream, Base: s.Base, Heads: r.Heads, Branches: r.Branches, Gate: gate, LandOnSharedRed: r.SharedRed, Quiet: r.Quiet, Fresh: r.Fresh})
+		return git.LandPass(ctx, e.Git, fg, git.LandRequest{RepoDir: dir, Repo: s.Repo, Stream: r.Stream, Base: s.Base, Heads: r.Heads, Branches: r.Branches, Gate: gate, LandOnSharedRed: r.SharedRed, Quiet: r.Quiet, Fresh: r.Fresh})
 
 	}
 	if r.Kind == "promote" {
 		pass = func() (git.LandResult, error) {
-			return git.PromotePass(ctx, e.Git, e.Forge, git.PromoteRequest{RepoDir: dir, Repo: s.Repo, Stream: r.Stream, Base: s.Base, Merges: r.Merges})
+			return git.PromotePass(ctx, e.Git, fg, git.PromoteRequest{RepoDir: dir, Repo: s.Repo, Stream: r.Stream, Base: s.Base, Merges: r.Merges})
 		}
 	}
 	wait := time.Duration(r.Wait) * time.Second
@@ -208,7 +220,7 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 			}
 			continue
 		}
-		if err == nil && r.SharedRed && res.Outcome == git.OutcomeNoVerdict && len(res.StoppedRuns) > 0 && e.Forge != nil {
+		if err == nil && r.SharedRed && res.Outcome == git.OutcomeNoVerdict && len(res.StoppedRuns) > 0 && fg != nil {
 			if res.GatedSHA != "" && res.GatedSHA != rerunGate {
 				reruns, rerunGate = 0, res.GatedSHA
 			}
@@ -217,7 +229,7 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 				maxReruns = 1
 			}
 			if reruns < maxReruns {
-				rerr := rerunStopped_internal(ctx, e.Forge, s.Repo, res.StoppedRuns)
+				rerr := rerunStopped_internal(ctx, fg, s.Repo, res.StoppedRuns)
 				var fe *forge.FaultError
 				switch {
 				case errors.As(rerr, &fe) && fe.Kind == forge.FaultRateLimit:
@@ -256,6 +268,25 @@ func (e *Edges) land(ctx context.Context, r steps.EdgeRequest, s store.Stream) {
 		}
 		return
 	}
+}
+
+// forgeOf is the forge stream s lands through: GitHub for github, this
+// seat's Forgejo at the stream's API for forgejo; nil (and no error) when
+// the stream has no forge or this process has none of its kind.
+func (e *Edges) forgeOf(s store.Stream) (forge.Forge, error) {
+	switch s.Forge {
+	case "":
+		return nil, nil
+	case "forgejo":
+		if e.Forgejo == nil {
+			return nil, nil
+		}
+		return e.Forgejo(s.ForgeAPI)
+	}
+	if e.Forge == nil {
+		return nil, nil
+	}
+	return e.Forge, nil
 }
 
 // sawBaseRed tells BaseRed when a pass read its base tip red.

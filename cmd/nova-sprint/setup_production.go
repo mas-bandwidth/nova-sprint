@@ -25,6 +25,7 @@ import (
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
 	"github.com/mas-bandwidth/nova-sprint/modules/run"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
@@ -713,8 +714,11 @@ func (p productionSetup) validateRunService(run verbs.FleetService) error {
 	}
 	// GH_GATE_TOKEN is optional: the run's git and gh take it as their one
 	// credential when nova-secrets exec puts it in (forge.TokenEnv), so no
-	// call reaches the macOS keychain. Any other extra name is refused.
-	actual := slices.DeleteFunc(append([]string(nil), run.Keys...), func(k string) bool { return k == forge.TokenEnv })
+	// call reaches the macOS keychain. So is a Forgejo token per instance
+	// (forgejo.IsTokenEnv: FORGEJO_TOKEN_<HOST>), the run's seat's token
+	// for the forgejo streams on that instance. Any other extra name is
+	// refused.
+	actual := slices.DeleteFunc(append([]string(nil), run.Keys...), func(k string) bool { return k == forge.TokenEnv || forgejo.IsTokenEnv(k) })
 	slices.Sort(expected)
 	slices.Sort(actual)
 	if !slices.Equal(actual, expected) {

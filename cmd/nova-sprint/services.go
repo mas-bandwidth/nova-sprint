@@ -31,7 +31,10 @@ type services struct {
 	policy *policy.Engine
 	git    *git.Client
 	forge  *forge.Client
-	admit  func(context.Context, store.Snapshot, string) (map[string]string, error) // the verbs' admission, re-proved by run at each base move
+	// forgejo is a forgejo stream's forge, as this process's seat
+	// (forgejoSeat.forge)
+	forgejo func(api string) (forge.Forge, error)
+	admit   func(context.Context, store.Snapshot, string) (map[string]string, error) // the verbs' admission, re-proved by run at each base move
 }
 
 // Run is run.Serve over the real seams (SEAMS 8).
@@ -55,7 +58,7 @@ func (s services) Run(ctx context.Context, listen string) error {
 	busEnv := toolEnvironment(os.Environ(), "nova-bus")
 	return run.Serve(ctx, run.Config{Store: s.store, DSN: dsn, Password: s.creds.password, Roster: ro,
 		Bus: busEdge(), Hook: run.SprintHook{Bin: busBinary(), Env: busEnv, Reply: self}, Policy: s.policy,
-		Git: s.git, Forge: s.forge, Listen: listen, Clock: run.WallClock{}, Log: os.Stderr, Host: host, PID: os.Getpid(), ReposDir: reposDir(), Version: versionString(), Admit: s.admit})
+		Git: s.git, Forge: s.forge, Forgejo: s.forgejo, Listen: listen, Clock: run.WallClock{}, Log: os.Stderr, Host: host, PID: os.Getpid(), ReposDir: reposDir(), Version: versionString(), Admit: s.admit})
 }
 
 // runMachine is the machine run records the chooser lock under: the

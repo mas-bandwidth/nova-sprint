@@ -118,7 +118,9 @@ func TestStreamForgejoRefusals(t *testing.T) {
 			[]string{"stream f's base main on " + fjRepo + " is not gated by Forgejo: no branch protection rule covers it", "block merge on outdated branch", `"ci / test (pull_request)"`}},
 		{"no required check", func(w *fjWorld) { w.r.Rules = []forgejotest.Rule{{Name: "main", BlockOutdated: true}} }, add(), 1,
 			[]string{"its protection rule main requires no status check"}},
-		{"outdated not blocked", func(w *fjWorld) { w.r.Rules = []forgejotest.Rule{{Name: "main", StatusCheck: true, Contexts: []string{fjCheck}}} }, add(), 1,
+		{"outdated not blocked", func(w *fjWorld) {
+			w.r.Rules = []forgejotest.Rule{{Name: "main", StatusCheck: true, Contexts: []string{fjCheck}}}
+		}, add(), 1,
 			[]string{"does not block the merge of an outdated branch", "Forgejo has no merge queue"}},
 		{"set api on a github stream", nil, []string{"stream", "set", "s", "--api", fjAPI}, 2,
 			[]string{"--api is a forgejo forge's API"}},
