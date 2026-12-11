@@ -125,7 +125,7 @@ func (l *lander) land_internal(ctx context.Context, dir string, s store.Stream, 
 		return tip, err
 	}
 	if s.Forge == "" {
-		if err := l.noCI_internal(ctx, dir, s, tip, head); err != nil {
+		if err := l.noCI_internal(ctx, dir, s, branch, tip, head); err != nil {
 			return "", err
 		}
 		return l.pushBase_internal(ctx, dir, s, tip, head)
@@ -166,17 +166,22 @@ var ciPaths = []string{".github/workflows/", ".gitlab-ci.yml", ".circleci/", ".t
 
 // noCI_internal refuses a push straight onto base, which reads no check,
 // for a repository whose base tip or head carries CI configuration, and
-// when either tree cannot be listed (it cannot tell).
-func (l *lander) noCI_internal(ctx context.Context, dir string, s store.Stream, tip, head string) error {
+// when either tree cannot be listed (it cannot tell). Its remedy names the
+// two ways that land: the forge, when the repository has one, or a merge
+// by hand once someone has seen it green, which land then records (a head
+// already on base is landed with no push: land_internal).
+func (l *lander) noCI_internal(ctx context.Context, dir string, s store.Stream, branch, tip, head string) error {
+	byHand := "if the repository has a forge, give it to the stream (nova-sprint stream set " + s.Name + " --forge github) so the landing merges only on green; " +
+		"if not, merge " + branch + " onto " + s.Base + " yourself once you have seen it green, push " + s.Base + ", and nova-sprint land <card> --reason \"<why>\" records the head already on " + s.Base
 	for _, rev := range []string{tip, head} {
 		paths, err := l.clones.git.ListTree(ctx, dir, rev)
 		if err != nil {
-			return verbs.RefusalOr(err, &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, and nova-sprint cannot tell whether " + s.Repo + " has CI (its tree at " + rev + " could not be listed: " + edge.RedactN(err.Error(), edge.FailureMax) + "), so nothing was pushed onto " + s.Base, Fix: "fix what it names and land it again, or give the stream its forge (nova-sprint stream set " + s.Name + " --forge github) so the landing reads its checks", Exit: 2})
+			return verbs.RefusalOr(err, &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, and nova-sprint cannot tell whether " + s.Repo + " has CI (its tree at " + rev + " could not be listed: " + edge.RedactN(err.Error(), edge.FailureMax) + "), so nothing was pushed onto " + s.Base, Fix: "fix what it names and land it again; or " + byHand, Exit: 2})
 		}
 		for _, p := range paths {
 			for _, c := range ciPaths {
 				if p == c || strings.HasSuffix(c, "/") && strings.HasPrefix(p, c) {
-					return &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, but " + s.Repo + " has CI (" + p + " at " + rev + "): a push straight onto " + s.Base + " reads no check, so nothing was pushed", Fix: "give the stream its forge (nova-sprint stream set " + s.Name + " --forge github) so the landing merges only on green, then land it again", Exit: 1}
+					return &verbs.OperationError{Problem: "stream " + s.Name + " names no forge, but " + s.Repo + " has CI (" + p + " at " + rev + "): a push straight onto " + s.Base + " reads no check, so nothing was pushed", Fix: byHand, Exit: 1}
 				}
 			}
 		}

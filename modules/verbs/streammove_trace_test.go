@@ -14,35 +14,41 @@ import (
 
 // The walk tla/StreamMoveTrace.tla checks against tla/StreamMove.tla
 // (tla/make-traces.sh, group verbs): `stream set --repo` on store.Fake and
-// the fake origin, and the sprint around it (takes, pushes, finishes,
-// withdrawals, landings, branches copied to the new repository, the new
-// repository made readable, the old one deleted) written to the same store
-// and origin. Each record carries the state read back after the step.
+// the fake origin, and the sprint around it (holds, takes, read cuts,
+// pushes, finishes, withdrawals, landings, branches copied to the new
+// repository, the new repository made readable, the old one deleted)
+// written to the same store and origin; sometimes an unhold lands between
+// the move's read and its commit. Each record carries the state read back
+// after the step.
 
 var moveCards = []string{"p1", "p2"}
 
-// moveStep is one record: the step, its card ("-" for none), ok (Move:
-// the code moved the stream; Settle: landed), and the state after it.
+// moveStep is one record: the step, its card ("-" for none), ok
+// (MoveCommit: the code moved the stream; Settle: landed; Hold: held), and
+// the state after it.
 type moveStep struct {
-	action, card string
-	ok           bool
-	repo         string
-	phase, pin   map[string]string
-	headed       map[string]bool
-	at           map[string][]string // "old", "new" -> the cards whose branch is there
-	readable     bool
-	said         string
+	action, card   string
+	ok             bool
+	repo           string
+	phase, pin     map[string]string
+	headed         map[string]bool
+	at             map[string][]string // "old", "new" -> the cards whose branch is there
+	readable, held bool
+	said           string
 }
 
-// moveWalk is stream s with producers p1 and p2 ready at o/r (no head, no
-// consumer); the new repository is newRepo, empty. pin is the address
-// each attempt or landing in flight holds: the stream's repository when it
-// was taken or merged, as the take receipt and the land request name it.
+// moveWalk is stream s, unheld, with producers p1 and p2 ready at o/r (no
+// head, no consumer); the new repository is newRepo, empty. pin is the
+// address each consumer or landing in flight holds: the stream's
+// repository when it was taken, cut or merged, as the take receipt and the
+// land request name it; reading is each producer's live read, or "".
 type moveWalk struct {
 	t       *testing.T
 	w       *world
 	pin     map[string]string
 	attempt map[string]int
+	reading map[string]string
+	reads   int
 	steps   []moveStep
 	n       int
 }
@@ -54,7 +60,7 @@ func newMoveWalk(t *testing.T) *moveWalk {
 	for _, c := range moveCards {
 		s.Cards[c] = store.Card{ID: c, Kind: "producer", Stream: "s", State: "ready", Gen: 1, Tier: "pro", Priority: "normal", Brief: "tier: pro", Branch: "sprint/s/" + c}
 	}
-	m := &moveWalk{t: t, w: worldFrom(t, s), pin: map[string]string{}, attempt: map[string]int{}}
+	m := &moveWalk{t: t, w: worldFrom(t, s), pin: map[string]string{}, attempt: map[string]int{}, reading: map[string]string{}}
 	m.w.origin.tips = map[string]string{"o/r main": base} // no card branch anywhere yet
 	m.record("Init", "-", false, "none")
 	return m
@@ -79,21 +85,31 @@ func (m *moveWalk) apply(ws ...store.Write) {
 
 func (m *moveWalk) record(action, card string, ok bool, said string) {
 	m.t.Helper()
+	st := m.observe()
+	st.action, st.card, st.ok, st.said = action, card, ok, said
+	m.steps = append(m.steps, st)
+}
+
+// observe is the state as the store and the origin have it now.
+func (m *moveWalk) observe() moveStep {
+	m.t.Helper()
 	snap := m.w.snap(m.t)
-	st := moveStep{action: action, card: card, ok: ok, repo: "old", phase: map[string]string{}, pin: map[string]string{}, headed: map[string]bool{},
-		at: map[string][]string{}, said: said}
+	st := moveStep{repo: "old", phase: map[string]string{}, pin: map[string]string{}, headed: map[string]bool{}, at: map[string][]string{}, held: snap.Streams["s"].Held}
 	if snap.Streams["s"].Repo == newRepo {
 		st.repo = "new"
 	}
 	for _, c := range moveCards {
 		k := snap.Cards[c]
 		st.phase[c] = map[string]string{"ready": "rest", "working": "working", "merging": "merging", "landed": "landed"}[k.State]
+		if r := m.reading[c]; r != "" && snap.Cards[r].State == "working" {
+			st.phase[c] = "reading"
+		}
 		if st.phase[c] == "" {
 			m.t.Fatalf("producer %s is %s, a state the walk never makes", c, k.State)
 		}
 		st.headed[c] = k.Head != ""
 		st.pin[c] = "none"
-		if st.phase[c] == "working" || st.phase[c] == "merging" {
+		if st.phase[c] != "rest" && st.phase[c] != "landed" {
 			st.pin[c] = m.pin[c]
 		}
 		for _, r := range []string{"old", "new"} {
@@ -103,7 +119,7 @@ func (m *moveWalk) record(action, card string, ok bool, said string) {
 		}
 	}
 	_, st.readable = m.w.origin.tips[newRepo+" main"]
-	m.steps = append(m.steps, st)
+	return st
 }
 
 func (m *moveWalk) last() moveStep { return m.steps[len(m.steps)-1] }
@@ -122,6 +138,30 @@ func (m *moveWalk) take(c string) {
 		store.SetCardState{Card: c, State: "working"}, store.SetCardBranch{Card: id, Branch: "sprint/s/" + c})
 	m.apply(store.SetCardState{Card: id, State: "working"})
 	m.record("Take", c, false, "none")
+}
+
+// readCut cuts a read of c's head, as the deal's AskRead does: a new
+// consumer, its producer untouched.
+func (m *moveWalk) readCut(c string) {
+	m.reads++
+	id := fmt.Sprintf("%s.r%d", c, m.reads)
+	m.pin[c], m.reading[c] = m.last().repo, id
+	holder := map[string]string{"p1": "bob", "p2": "alice"}[c]
+	m.apply(store.PutCard{ID: id, Kind: "read", Of: c, Stream: "s", Attempt: m.attempt[c], Holder: holder, Tier: "pro", Brief: "read " + c},
+		store.SetCardHead{Card: id, Head: moveSHA(c)})
+	m.apply(store.SetCardState{Card: id, State: "working"})
+	m.record("ReadCut", c, false, "none")
+}
+
+func (m *moveWalk) readDone(c string) {
+	m.apply(store.SetCardState{Card: m.reading[c], State: "done"})
+	m.reading[c] = ""
+	m.record("ReadDone", c, false, "none")
+}
+
+func (m *moveWalk) hold(h bool) {
+	m.apply(store.SetStreamHeld{Stream: "s", Held: h})
+	m.record("Hold", "-", h, "none")
 }
 
 func (m *moveWalk) consumer(c string) string { return fmt.Sprintf("%s.w%d", c, m.attempt[c]) }
@@ -182,6 +222,8 @@ func moveAnswer(t *testing.T, r Result) string {
 	switch {
 	case r.Exit == 0 && strings.Contains(r.Output, "STREAM s repo="+newRepo+" (was o/r)"):
 		return "ok"
+	case strings.Contains(r.Output, "stream s is not held; a move needs it held"):
+		return "unheld"
 	case strings.Contains(r.Output, "has work in flight at its repository"), strings.Contains(r.Output, "has cards merging"):
 		return "pinned"
 	case strings.Contains(r.Output, "branch main is not at "+newRepo+"'s origin"):
@@ -193,12 +235,40 @@ func moveAnswer(t *testing.T, r Result) string {
 	return ""
 }
 
-func (m *moveWalk) move() bool {
+// move runs stream set --repo, with an unhold landing between its read and
+// its commit when unhold is set (and the verb reaches its commit), and
+// records its steps: a refused read; or the read's ok plan and the commit;
+// or, with the unhold between, the ok plan, the unhold, the fenced commit
+// and the read the verb makes again. It returns the final answer.
+func (m *moveWalk) move(unhold bool) string {
 	m.t.Helper()
+	pre := m.observe()
+	var ms *movingStore
+	if unhold {
+		ms = between(m.w, "stream-set", store.SetStreamHeld{Stream: "s", Held: false})
+		m.w.e.Store = ms
+	}
 	r := m.w.do("carol", "stream", "set", "s", "--repo", newRepo)
+	m.w.e.Store = m.w.f
 	said := moveAnswer(m.t, r)
-	m.record("Move", "-", said == "ok", said)
-	return said == "ok"
+	step := func(st moveStep, action string, ok bool, said string) {
+		st.action, st.card, st.ok, st.said = action, "-", ok, said
+		m.steps = append(m.steps, st)
+	}
+	switch {
+	case ms != nil && ms.moved:
+		step(pre, "MoveRead", false, "ok")
+		pre.held = false
+		step(pre, "Hold", false, "none")
+		step(pre, "MoveCommit", false, "fenced")
+		step(m.observe(), "MoveRead", false, said)
+	case said == "ok":
+		step(pre, "MoveRead", false, "ok")
+		step(m.observe(), "MoveCommit", true, "ok")
+	default:
+		step(m.observe(), "MoveRead", false, said)
+	}
+	return said
 }
 
 func (m *moveWalk) tla() string {
@@ -225,11 +295,11 @@ func (m *moveWalk) tla() string {
 		if i == len(m.steps)-1 {
 			comma = ""
 		}
-		fmt.Fprintf(&b, "  [i |-> %d, action |-> %q, card |-> %q, ok |-> %s, repo |-> %q, phase |-> %s, pin |-> %s, headed |-> %s, at |-> [old |-> %s, new |-> %s], readable |-> %s, said |-> %q]%s\n",
+		fmt.Fprintf(&b, "  [i |-> %d, action |-> %q, card |-> %q, ok |-> %s, repo |-> %q, phase |-> %s, pin |-> %s, headed |-> %s, at |-> [old |-> %s, new |-> %s], readable |-> %s, held |-> %s, said |-> %q]%s\n",
 			i+1, s.action, s.card, strings.ToUpper(strconv.FormatBool(s.ok)), s.repo,
 			fn(func(c string) string { return strconv.Quote(s.phase[c]) }), fn(func(c string) string { return strconv.Quote(s.pin[c]) }),
 			fn(func(c string) string { return strings.ToUpper(strconv.FormatBool(s.headed[c])) }),
-			set(s.at["old"]), set(s.at["new"]), strings.ToUpper(strconv.FormatBool(s.readable)), s.said, comma)
+			set(s.at["old"]), set(s.at["new"]), strings.ToUpper(strconv.FormatBool(s.readable)), strings.ToUpper(strconv.FormatBool(s.held)), s.said, comma)
 	}
 	b.WriteString(">>\n=============================================================================\n")
 	return b.String()
@@ -277,26 +347,35 @@ func TestStreamMoveTraceWalk(t *testing.T) {
 		rng := rand.New(rand.NewPCG(uint64(seed), 2026))
 		for range moveWalkSteps {
 			now := m.last()
-			// the steps enabled now, each once (the move once in four rounds,
-			// so the work around it builds heads first); one is taken
+			// the steps enabled now, each once (the move once in three rounds
+			// when held, once in eight when not, so the work around it builds
+			// heads first); one is taken
 			var steps []func()
-			if now.repo == "old" && rng.IntN(4) == 0 {
+			if now.repo == "old" && rng.IntN(map[bool]int{true: 3, false: 8}[now.held]) == 0 {
+				unhold := now.held && rng.IntN(2) == 0
 				steps = append(steps, func() {
-					if m.move() {
-						seen["a move"] = true
-						seen["a move carrying a head"] = seen["a move carrying a head"] || now.headed["p1"] || now.headed["p2"]
-					} else {
-						seen["refused "+m.last().said] = true
-					}
+					said := m.move(unhold)
+					seen["answered "+said] = true
+					seen["a commit fenced by an unhold"] = seen["a commit fenced by an unhold"] || len(m.steps) > 2 && m.steps[len(m.steps)-2].said == "fenced"
+					seen["a move carrying a head"] = seen["a move carrying a head"] || said == "ok" && (now.headed["p1"] || now.headed["p2"])
 				})
 			}
+			steps = append(steps, func() { m.hold(!now.held) })
 			for _, c := range moveCards {
 				switch now.phase[c] {
 				case "rest":
-					steps = append(steps, func() {
-						m.take(c)
-						seen["work taken after a move"] = seen["work taken after a move"] || now.repo == "new"
-					})
+					if !now.held {
+						steps = append(steps, func() {
+							m.take(c)
+							seen["work taken after a move"] = seen["work taken after a move"] || now.repo == "new"
+						})
+						if now.headed[c] {
+							steps = append(steps, func() {
+								m.readCut(c)
+								seen["a read cut after a move"] = seen["a read cut after a move"] || now.repo == "new"
+							})
+						}
+					}
 					if now.headed[c] {
 						steps = append(steps, func() { m.merge(c) })
 					}
@@ -308,6 +387,8 @@ func TestStreamMoveTraceWalk(t *testing.T) {
 							seen["work finished after a move"] = seen["work finished after a move"] || now.repo == "new"
 						})
 					}
+				case "reading":
+					steps = append(steps, func() { m.readDone(c) })
 				case "merging":
 					steps = append(steps, func() { m.settle(c, rng.IntN(2) == 0) })
 				}
@@ -321,13 +402,12 @@ func TestStreamMoveTraceWalk(t *testing.T) {
 			if len(now.at["old"]) > 0 && rng.IntN(8) == 0 {
 				steps = append(steps, m.lose)
 			}
-			if len(steps) > 0 {
-				steps[rng.IntN(len(steps))]()
-			}
+			steps[rng.IntN(len(steps))]()
 		}
 		m.write(fmt.Sprintf("streammove-walk-%d", seed), "")
 	}
-	for _, s := range []string{"a move", "a move carrying a head", "refused pinned", "refused unreadable", "refused unreachable", "work taken after a move", "work finished after a move"} {
+	for _, s := range []string{"answered ok", "a move carrying a head", "answered unheld", "answered pinned", "answered unreadable", "answered unreachable",
+		"a commit fenced by an unhold", "work taken after a move", "a read cut after a move", "work finished after a move"} {
 		if !seen[s] {
 			t.Fatalf("no walk had %s", s)
 		}
@@ -351,20 +431,21 @@ PROPERTY TraceMatched
 `
 
 // TestStreamMoveTraceRefusesDivergence holds the breaker: p1 taken at the
-// old repository and the move refused on the code, then the same trace
-// with that move accepted, as a move with no check of work in flight
-// would. The model must refuse the forged record; the trace is the
-// fixture tla/traces/streammove-breaker, checked by tla/make-traces.sh.
+// old repository, the stream held and the move refused on the code, then
+// the same trace with that read answering ok, as a move with no check of
+// work in flight would. The model must refuse the forged record; the trace
+// is the fixture tla/traces/streammove-breaker, checked by
+// tla/make-traces.sh.
 func TestStreamMoveTraceRefusesDivergence(t *testing.T) {
 	t.Parallel()
 	m := newMoveWalk(t)
 	m.ready()
 	m.take("p1")
-	if m.move() {
-		t.Fatal("a move was accepted with p1's attempt in flight at the old repository")
+	m.hold(true)
+	if said := m.move(false); said != "pinned" {
+		t.Fatalf("the move answered %s with p1's attempt in flight at the old repository", said)
 	}
-	forged := &m.steps[len(m.steps)-1]
-	forged.ok, forged.repo, forged.said = true, "new", "ok" // a move with no check of work in flight
+	m.steps[len(m.steps)-1].said = "ok" // a move with no check of work in flight
 	cfg := fmt.Sprintf("\\* Generated by modules/verbs/streammove_trace_test.go; do not edit.\n\\* expect: forbidden at %d\n", len(m.steps)) + streamMoveTraceCfg
 	m.write("streammove-breaker", cfg)
 	for name, got := range map[string]string{"StreamMoveTraceLog.tla": m.tla(), "StreamMoveTrace.cfg": cfg} {

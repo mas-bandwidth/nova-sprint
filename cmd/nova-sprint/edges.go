@@ -90,10 +90,16 @@ func (o *origin) fetched(ctx context.Context, repo string, refs ...string) (stri
 }
 
 // Contains is whether head contains ancestor, read in the clone of the
-// repository at url (admission: the work is not already at the base).
+// repository at url (admission: the work is not already at the base; a
+// move: a recorded head is at the new repository). An ancestor that is no
+// commit in the fetched clone is not contained, so an error is the fetch's
+// or git's, never a commit's absence.
 func (o *origin) Contains(ctx context.Context, url, ancestor, head string) (bool, error) {
 	dir, err := o.fetched(ctx, url)
 	if err != nil {
+		return false, err
+	}
+	if ok, err := o.git.HasCommit(ctx, dir, ancestor); err != nil || !ok {
 		return false, err
 	}
 	return o.git.IsAncestor(ctx, dir, ancestor, head)

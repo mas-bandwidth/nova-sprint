@@ -402,8 +402,13 @@ gate. The card machine has no base, so a switch changes no card state.
 repository, for example after the old one moved to another server. Give
 `<r>` as `<org>/<repo>` with forge github, or as a clone URL or path with
 `--forge none` (a stream on another server has no PR or CI and lands by
-hand). The new repository is admitted as `stream add` admits one: it reads
-from this host and has the base. Then:
+hand: a tree that carries CI configuration is never pushed onto by
+`nova-sprint land`, so merge the card's branch onto the base yourself once
+you have seen it green, push, and `nova-sprint land <card>` records the
+head already there). The stream must be held: the deal and a read cut
+start no consumer in a held stream, and a read cut moves no gen the move
+could fence on. The new repository is admitted as `stream add` admits
+one: it reads from this host and has the base. Then:
 
 - **Cards working, or merging: refused.** An attempt pushes and fetches at
   the address its take receipt named and never changes it, and a landing
@@ -415,15 +420,17 @@ from this host and has the base. Then:
   and has a recorded head needs it at the new repository: the tip of its
   branch there, or on that tip or on the base. Otherwise the move is
   refused, naming each card; push the branches there, or replace a card
-  whose work is lost.
+  whose work is lost. A clone that cannot be fetched to look is exit 2.
 - **Everything else** keeps its state, branches and heads. From the move
   on, every take, finish, read and landing uses the new repository, and
   `hook` refuses a process that cannot read it.
 
 The move is one write, the `stream-set` op with the note `repo <old> ->
-<new>`, fenced on every live card of the stream: a take, a report or a
-head written meanwhile makes it read again. `tla/StreamMove.tla` models
-it (`InFlightAtStream`, `HeadsAtStream`), bound to the code by
+<new>`, fenced on the stream (an unhold) and on every live card of it (a
+report or a head written meanwhile): either makes it read again.
+`tla/StreamMove.tla` models it as a read and a commit
+(`InFlightAtStream`, `HeadsAtStream`; the witness `StreamMoveNoHeld` is a
+read cut raced past an unheld move), bound to the code by
 `streammove-walk-<seed>` traces.
 
 ### Requests rebuilt, nothing unexplained
