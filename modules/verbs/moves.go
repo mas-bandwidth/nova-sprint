@@ -21,6 +21,19 @@ import (
 // card, row, stream or judgement it names is the refusal, naming it.
 // With --dry-run it prints what the op would do and applies nothing.
 func (e *Engine) move(ctx context.Context, in *input, snap store.Snapshot, req func(store.Snapshot) steps.Request, subject string) (string, error) {
+	return e.moveNoted(ctx, in, snap, req, subject, in.str("reason"))
+}
+
+// noteOf is the op note of a move: its --reason, and an incident after it.
+func noteOf(in *input, incident string) string {
+	if incident == "" {
+		return in.str("reason")
+	}
+	return strings.TrimPrefix(in.str("reason")+"; "+incident, "; ")
+}
+
+// moveNoted is move with the op's note given.
+func (e *Engine) moveNoted(ctx context.Context, in *input, snap store.Snapshot, req func(store.Snapshot) steps.Request, subject, note string) (string, error) {
 	plan := func(s store.Snapshot) (store.Op, error) {
 		r := req(s)
 		r.Actor, r.Coordinators = in.actor, []string{coordinatorOf(s)}
@@ -28,7 +41,7 @@ func (e *Engine) move(ctx context.Context, in *input, snap store.Snapshot, req f
 		if why != nil {
 			return op, moved(why, subject)
 		}
-		op.Note = in.str("reason")
+		op.Note = note
 		return op, nil
 	}
 	if in.has("dry-run") {

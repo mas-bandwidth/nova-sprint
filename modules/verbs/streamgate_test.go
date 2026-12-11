@@ -57,7 +57,7 @@ func TestStreamGateRefusals(t *testing.T) {
 			want: []string{"stream s: gate Verify the generated tree is current is not one command", "nova-sprint stream set s --gate <command> again"}},
 		{name: "none with another", as: "carol", args: []string{"stream", "set", "s", "--gate", "none", "--gate", genGate}, exit: 2,
 			want: []string{"--gate none clears the gates and is given alone"}},
-		{name: "set of nothing", as: "carol", args: []string{"stream", "set", "s"}, exit: 2, want: []string{"stream set changes --mode, --forge, --gate"}},
+		{name: "set of nothing", as: "carol", args: []string{"stream", "set", "s"}, exit: 2, want: []string{"stream set changes --mode, --forge, --api, --gate"}},
 	})
 	w := newWorld(t)
 	w.do("carol", "stream", "set", "s", "--gate", "make gen | tee out")

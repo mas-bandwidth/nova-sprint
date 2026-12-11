@@ -92,8 +92,8 @@ func (w *work) writePutStream(v PutStream) (string, error) {
 		return "", err
 	}
 	next := Stream{Name: v.Name, Repo: v.Repo, Base: v.Base, Pos: v.Pos, Mode: cmp.Or(v.Mode, StreamAuto), Forge: v.Forge}
-	if ok && !old.Removed { // a removed stream comes back as a new one: not held, no gates, landed on main
-		next.Held, next.Gates, next.Land = old.Held, normList(old.Gates), old.Land
+	if ok && !old.Removed { // a removed stream comes back as a new one: not held, no gates, landed on main, no forge API
+		next.Held, next.Gates, next.Land, next.ForgeAPI = old.Held, normList(old.Gates), old.Land, old.ForgeAPI
 	}
 	return "", w.putStream(old, ok, next)
 }

@@ -1813,3 +1813,73 @@ The breaker (`tla/traces/judgementid-breaker`, a committed fixture,
 `TestJudgementIdTraceRefusesDivergence`) is the collided store, its deadline,
 and the tick as the first planner left it: its op invalid, the store as it
 was. Refused at 3 of 3 (Tick).
+
+# The landing on Forgejo (ForgejoLand.tla, layer 4)
+
+`ForgejoLand.tla` models a forgejo stream's landing (docs/LANDING.md, "A
+stream on Forgejo"). Landers, the streams of this process, each land one
+head onto one base with no merge queue, and others outside this process
+may merge onto it too (`Outside`, at most `MaxOutside` times). `base`
+counts the merges onto the base (its tip). Each head contains the base tip
+`on[l]`, is at version `ver[l]`, and has the checks `ci[l]`. Forgejo's
+outdated check reads `stale[l]`, the behind-count it stores per pull:
+computed when the pull is opened (a rung-2 group pull at its first
+rebuild) and again only by `Recheck`, its background task, never at the
+merge. `Pass(l)` is one `LandPass` up to `MergeOnto`: a head behind the
+base is rebuilt on it, else the pass ends on its checks, and a green head
+is gated. `Lock(l)` is `MergeOnto` taking the base's lock in this process
+and reading the base live (`moved` unless it is the gated tip).
+`Commit(l)` is Forgejo's answer in its order: required checks (`checks`),
+the stored count (`behind`), `head_commit_id` (`head`). Otherwise it
+merges onto the base as it is then, and the first-parent check reports a
+merge off the gated tip (`incident`).
+
+`Hand` are landers landed by hand (`nova-sprint land`), each from a
+process of its own, so the run's lock does not hold them: a hand landing
+refuses a head that does not contain the base tip (`handrefused`) and
+merges through the same live read and first-parent check (the coordinator's
+re-review of 9a4cc0add). Invariants: `NeverMergedRed`, `NeverMergedUngated`,
+`NeverMergedOutdated` (with no outside merges and no hand landings) and
+`NeverUnreported`. Reversed witnesses:
+`nolock` (the code before the lock and the live read, with Forgejo's stored
+count as the only outdated check; the cold review of 8e8b3e4eb) breaks
+`NeverMergedOutdated`; `noverify` breaks `NeverUnreported`; `nohead` and
+`laxnocheck` break the other two; `handplain` (the hand landing before
+the fix) breaks `NeverUnreported`. `lax` (a landing that gates a pending
+head, the checks still required) must pass. Reach checks:
+`ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,
+TwoGated,AllMerged}`.
+
+Trace validation: `modules/edge/git/forgejo_trace_test.go`
+`TestForgejoLandTraceWalk` (`forgejoland-walk-<seed>`, 128 seeds per
+commit, 512 nightly and in make-traces) runs `LandPass` for streams a and b
+through `forgejo.Client.MergeOnto` against `forgejotest` (its stored count
+updated only by `Recheck`) over the git fake. It checks every record's
+count against the fake's. The client's `BeforeLock` seam is the window
+before the lock: pushes, checks, rechecks, an outside merge, or the other
+stream's whole pass. The fake's hook on the merge call is the window before
+Forgejo answers: the same, but no pass, which the lock holds back. The
+breaker `forgejoland-breaker` is a committed fixture: b lands in a's
+window, Forgejo's count for a is not yet behind, and the live read
+refuses a (`moved`). The trace forges that lock as passing, and the model
+refuses it at its last record.
+
+Results, tla2tools v1.8.0 (the CI jar, sha256 7a0a1e90...) on hetzner2,
+2026-12-11, at the model of the review fixes:
+
+| run | expect | result |
+|---|---|---|
+| ForgejoLand (2 landers, MaxVer 4, no outside) | pass | no error, 35,925 distinct states |
+| ForgejoLandThree (3 landers) | pass | no error, 4,913,761 distinct states (18 s) |
+| ForgejoLandOutside (2 landers, 1 outside merge) | pass | no error, 262,671 distinct states |
+| ForgejoLandLax | pass | no error, 55,484 distinct states |
+| ForgejoLandHand (run a, b; hand h) | pass | no error, 5,897,521 distinct states (16 s) |
+| ForgejoLandHandPlain | violate | NeverUnreported violated |
+| ForgejoLandHand{NeverIncident,NeverRefused,Outdated} | violate | each violated (a hand landing racing the run is a reported incident) |
+| ForgejoLandNoLock | violate | NeverMergedOutdated violated |
+| ForgejoLandNoVerify | violate | NeverUnreported violated |
+| ForgejoLandNoHead | violate | NeverMergedUngated violated |
+| ForgejoLandLaxNoCheck | violate | NeverMergedRed violated |
+| ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,TwoGated,AllMerged} | violate | each violated |
+| forgejoland-walk-1..512 | matched | TRACE OK, all 512 |
+| forgejoland-breaker | forbidden at 8 | TRACE REFUSED at 8 of 8 |

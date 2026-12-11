@@ -676,6 +676,23 @@ func streamSettings(h *harness) {
 	var old Stream
 	require.NoError(h.t, json.Unmarshal([]byte(`{"name":"s1","repo":"r","base":"main","held":false,"pos":1}`), &old))
 	assert.Equal(h.t, Stream{Name: "s1", Repo: "r", Base: "main", Pos: 1, Mode: "auto"}, old, "an image from before round 22 reads as auto")
+
+	// Round 37: the forge API is set alone, refused when unchanged, kept
+	// when PutStream overwrites the stream, and in the images.
+	api := "https://forge.example/api/v1"
+	h.ok(h.op("api", nil, SetStreamForge{"s2", "forgejo"}, SetStreamForgeAPI{"s2", api}))
+	h.refused(h.op("api", nil, SetStreamForgeAPI{"s2", api}), `stream s2's forge API is already "`+api+`"`)
+	h.refused(h.op("api", nil, SetStreamForgeAPI{"s9", api}), "stream s9 does not exist")
+	h.ok(h.op("over", nil, PutStream{"s2", "https://forge.example/o/r.git", "main", 2, "group", "forgejo"}))
+	got = h.snap()
+	assert.Equal(h.t, []string{"forgejo", api, "https://forge.example/o/r.git"}, []string{got.Streams["s2"].Forge, got.Streams["s2"].ForgeAPI, got.Streams["s2"].Repo}, "PutStream keeps the forge API")
+	assert.Equal(h.t, got, Rebuild(h.events()), "the images carry the forge API")
+	h.invalid(map[string]Op{
+		"api not text": h.op("x", nil, SetStreamForgeAPI{"s2", "a\x00b"}),
+		"api twice":    h.op("x", nil, SetStreamForgeAPI{"s2", "a"}, SetStreamForgeAPI{"s2", "b"}),
+	})
+	h.ok(h.op("unapi", nil, SetStreamForgeAPI{"s2", ""}))
+	assert.Equal(h.t, "", h.snap().Streams["s2"].ForgeAPI)
 }
 
 // Round 31: a stream's gates are stream state. A stream starts with none;

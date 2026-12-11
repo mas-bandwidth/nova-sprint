@@ -28,14 +28,19 @@ import (
 // and fakes of the rest. A nil dependency a verb needs is an exit 2 naming
 // it, never a panic.
 type Engine struct {
-	Store    store.Store // opened on first use
-	Bus      Presence    // nova-bus who
-	Roster   Roster      // nova-config, at the active policy's width cap
-	Answers  Answerer    // the active policy's limits and timeouts
-	Policy   *policy.Engine
-	Origin   Origin   // a stream's repository at origin
-	Lander   Lander   // the hand landing and the group branch
-	Forge    Forge    // the host's gh identity, as admission proves it
+	Store   store.Store // opened on first use
+	Bus     Presence    // nova-bus who
+	Roster  Roster      // nova-config, at the active policy's width cap
+	Answers Answerer    // the active policy's limits and timeouts
+	Policy  *policy.Engine
+	Origin  Origin // a stream's repository at origin
+	Lander  Lander // the hand landing and the group branch
+	Forge   Forge  // the host's gh identity, as admission proves it
+	// Forgejo is the Forgejo forge of the instance whose API is api, as
+	// this process's seat (its FORGEJO_TOKEN_<HOST>): admission's reads of
+	// a forgejo stream. An error is the seat having no token (a
+	// *forgejo.MissingTokenError) or an API base it cannot take.
+	Forgejo  func(api string) (ForgejoForge, error)
 	Doctor   Doctor   // nova-fleet, nova-tools and the store's schema
 	Archive  Archive  // backup and restore
 	Services Services // run, worker and dash
@@ -80,6 +85,8 @@ type Answerer interface {
 // address (git.CloneURL of the stream's repo and forge).
 type Origin interface {
 	Tip(ctx context.Context, url, branch string) (sha string, ok bool, err error)
+	// Contains is whether head contains ancestor at url: false when
+	// ancestor is no commit there; an error is the fetch's or git's.
 	Contains(ctx context.Context, url, ancestor, head string) (bool, error)
 	// Tree is every file path at commit sha (git ls-tree -r --name-only).
 	Tree(ctx context.Context, url, sha string) ([]string, error)

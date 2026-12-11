@@ -175,6 +175,11 @@ type Stream struct {
 	// Land is where the stream's producers are landed: StreamLandMain ("",
 	// the default) or StreamLandBase (round 34).
 	Land string `json:"land,omitempty"`
+	// ForgeAPI is the base URL of the forge's API, for a forge that is not
+	// at one fixed address (forgejo: https://<host>/api/v1), "" for none
+	// (round 37). Set by SetStreamForgeAPI; kept when PutStream overwrites
+	// the stream, as Land is.
+	ForgeAPI string `json:"forge_api,omitempty"`
 	// Removed is set by RemoveStream (round 33): no card of the epoch names
 	// the stream and the coordinator removed it (Glenn, 2026-11-15). A
 	// removed stream is in no read (Snapshot, Read, Rebuild and Fold leave

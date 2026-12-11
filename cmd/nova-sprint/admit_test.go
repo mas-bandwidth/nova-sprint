@@ -197,7 +197,7 @@ func TestLanderLandHoldsTheClonesLock(t *testing.T) {
 	})})}}
 	ctx := git.WithIdentity(context.Background(), "Test", "test@example.invalid")
 	s := store.Stream{Name: "s1", Repo: "https://example.invalid/r.git", Base: "main"}
-	if _, err := l.Land(ctx, s, "card/x", head); err == nil || !strings.Contains(err.Error(), "stop here") {
+	if _, _, err := l.Land(ctx, s, "card/x", head); err == nil || !strings.Contains(err.Error(), "stop here") {
 		t.Fatalf("land: %v", err)
 	}
 	if len(checkoutLocked) != 1 || !checkoutLocked[0] {

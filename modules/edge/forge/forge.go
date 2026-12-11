@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"os"
@@ -97,6 +98,58 @@ type PRInfo struct {
 	BaseRef   string `json:"baseRefName"`
 	Mergeable string `json:"mergeable"`
 }
+
+// ErrBehind is a merge the forge refused because the head does not
+// contain the base's tip: the base moved after the gate (Forgejo's
+// block-on-outdated-branch protection says so; GitHub's merge never
+// does). The landing reads it as base_moved and gates again on the new
+// tip, never as a refusal for the coordinator (LANDING.md, "A stream on
+// Forgejo").
+var ErrBehind = errors.New("the head is behind the base: the base moved after the gate")
+
+// ErrNotYet is a merge the forge put off because it is still computing
+// whether the pull request merges (Forgejo's "Please try again later"):
+// no fact about the head, so the landing asks again (pending).
+var ErrNotYet = errors.New("the forge is still checking whether the pull request merges")
+
+// ErrMergedOffBase is a merge that happened, but not onto the base tip the
+// head was gated on: something outside this process moved the base between
+// the forge's last check and its merge. The head is on the base (landed);
+// the run reports it as an incident, since the base now holds a merge its
+// CI never saw.
+var ErrMergedOffBase = errors.New("the merge landed onto a base tip the gate never saw")
+
+// OffBaseError is a merge that landed onto a base tip the gate never saw
+// (Is ErrMergedOffBase): the merge, the base, the merge's first parent
+// ("" when it could not be read) and the tip the head was gated on.
+type OffBaseError struct {
+	Merge, Base, Parent, Gated string
+	Cause                      error // why the parent could not be read, if it could not
+}
+
+func (e *OffBaseError) Error() string { return ErrMergedOffBase.Error() + ": " + e.Incident() }
+
+// Is makes an OffBaseError an ErrMergedOffBase.
+func (e *OffBaseError) Is(target error) bool { return target == ErrMergedOffBase }
+
+// Incident is the line a landing's record carries for it, shas whole.
+func (e *OffBaseError) Incident() string {
+	if e.Parent == "" {
+		return fmt.Sprintf("INCIDENT merge %s on %s could not be checked against the gated tip %s (its parents could not be read: %v)", e.Merge, e.Base, e.Gated, e.Cause)
+	}
+	return fmt.Sprintf("INCIDENT merge %s landed on %s onto %s, not the gated tip %s: another merge landed between the live read and this merge, so the base holds a merge its CI never saw", e.Merge, e.Base, e.Parent, e.Gated)
+}
+
+// BaseMerger is a forge that merges only onto the base tip the gate read
+// (Forgejo, whose outdated check reads a stored count a background task
+// updates): MergeOnto serialises the merges onto one base in this process,
+// reads the base's tip live under that lock and refuses (ErrBehind) unless
+// it is baseTip, merges pr at sha, and checks the merge commit's first
+// parent is baseTip (ErrMergedOffBase, with the merge's sha, otherwise).
+type BaseMerger interface {
+	MergeOnto(ctx context.Context, repo string, pr int, sha, base, baseTip string) (string, error)
+}
+
 type FaultError struct {
 	Kind             FaultKind
 	Identity, Reason string

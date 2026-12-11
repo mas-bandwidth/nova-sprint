@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	streamCols = "name, repo, base, held, pos, mode, forge, gates, removed, land"
+	streamCols = "name, repo, base, held, pos, mode, forge, gates, removed, land, forge_api"
 	cardCols   = `id, kind, coalesce("of", ''), stream, state, gen, attempt, score, needs, after, coalesce(holder, ''), branch, head, pr, brief, reason, author, base_sha, result, prior_head, bounces, cost, priced, priority, tier, paths, done_when, prose, review, finding, red, model, usage, bounce_base`
 	rowCols    = "name, state, session, role, flaps, held, gen, reason, load1_centi, cores, slots_used, slots_total, tiers, cpu_peak_deci, version, retired"
 	judgeCols  = "id, kind, about, question, command, group_key, state, deadline, answer, actor, opened_at, closed_at"
@@ -23,7 +23,7 @@ const (
 
 func scanStream(r pgx.Row) (Stream, error) {
 	var s Stream
-	err := r.Scan(&s.Name, &s.Repo, &s.Base, &s.Held, &s.Pos, &s.Mode, &s.Forge, &s.Gates, &s.Removed, &s.Land)
+	err := r.Scan(&s.Name, &s.Repo, &s.Base, &s.Held, &s.Pos, &s.Mode, &s.Forge, &s.Gates, &s.Removed, &s.Land, &s.ForgeAPI)
 	s.Gates = normList(s.Gates)
 	return s, err
 }
@@ -338,10 +338,10 @@ func (t *pgTx) open() error {
 }
 
 func (t *pgTx) putStream(s Stream) error {
-	_, err := t.tx.Exec(t.ctx, `INSERT INTO sprint.streams (epoch, name, repo, base, held, pos, mode, forge, gates, removed, land) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	_, err := t.tx.Exec(t.ctx, `INSERT INTO sprint.streams (epoch, name, repo, base, held, pos, mode, forge, gates, removed, land, forge_api) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (epoch, name) DO UPDATE SET repo = EXCLUDED.repo, base = EXCLUDED.base, held = EXCLUDED.held, pos = EXCLUDED.pos,
-		mode = EXCLUDED.mode, forge = EXCLUDED.forge, gates = EXCLUDED.gates, removed = EXCLUDED.removed, land = EXCLUDED.land`,
-		t.epoch, s.Name, s.Repo, s.Base, s.Held, s.Pos, s.Mode, s.Forge, list0(s.Gates), s.Removed, s.Land)
+		mode = EXCLUDED.mode, forge = EXCLUDED.forge, gates = EXCLUDED.gates, removed = EXCLUDED.removed, land = EXCLUDED.land, forge_api = EXCLUDED.forge_api`,
+		t.epoch, s.Name, s.Repo, s.Base, s.Held, s.Pos, s.Mode, s.Forge, list0(s.Gates), s.Removed, s.Land, s.ForgeAPI)
 	return err
 }
 

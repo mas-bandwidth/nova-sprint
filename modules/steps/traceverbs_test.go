@@ -34,8 +34,8 @@ func (b traceBus) Who(context.Context) (map[string]bus.Presence, error) {
 // HandOnMain and the base it never moves).
 type traceLander struct{ l steps.TraceLander }
 
-func (t traceLander) Land(_ context.Context, s store.Stream, _, _ string) (string, error) {
-	return t.l.Merge, nil
+func (t traceLander) Land(_ context.Context, s store.Stream, _, _ string) (string, string, error) {
+	return t.l.Merge, "", nil
 }
 func (t traceLander) Heads(context.Context, store.Stream) (map[string]string, error) {
 	return map[string]string{}, nil

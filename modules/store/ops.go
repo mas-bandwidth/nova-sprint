@@ -139,6 +139,12 @@ type SetStreamMode struct{ Stream, Mode string }
 // refused when it is the stream's forge already.
 type SetStreamForge struct{ Stream, Forge string }
 
+// SetStreamForgeAPI sets the base URL of the API of the forge a stream
+// lands through ("" for none: github's is fixed; round 37); refused when
+// it is the stream's already. The store keeps the text; which forge needs
+// one is the verb's to check.
+type SetStreamForgeAPI struct{ Stream, API string }
+
 // SetStreamGates sets a stream's gates, the whole list in order (none
 // clears them); refused when they are the stream's gates already. The store
 // keeps the text; that each is one command is the verb's to check.
@@ -432,51 +438,52 @@ type SetIdentity struct{ Name, Email string }
 // the one active before it.
 type SetActivePolicy struct{ Version int }
 
-func (PutStream) isWrite()        {}
-func (SetStreamHeld) isWrite()    {}
-func (SetStreamMode) isWrite()    {}
-func (SetStreamForge) isWrite()   {}
-func (SetStreamGates) isWrite()   {}
-func (SetStreamLand) isWrite()    {}
-func (RemoveStream) isWrite()     {}
-func (PutCard) isWrite()          {}
-func (SetCardState) isWrite()     {}
-func (SetCardResult) isWrite()    {}
-func (SetCardAttempt) isWrite()   {}
-func (SetCardBranch) isWrite()    {}
-func (SetCardHead) isWrite()      {}
-func (SetCardPR) isWrite()        {}
-func (SetCardReason) isWrite()    {}
-func (SetCardScore) isWrite()     {}
-func (SetCardAuthor) isWrite()    {}
-func (SetCardBaseSHA) isWrite()   {}
-func (SetCardNeeds) isWrite()     {}
-func (SetCardAfter) isWrite()     {}
-func (SetCardPriorHead) isWrite() {}
-func (SetCardBounces) isWrite()   {}
-func (SetCardReview) isWrite()    {}
-func (SetCardFinding) isWrite()   {}
-func (SetCardRed) isWrite()       {}
-func (SetCardCost) isWrite()      {}
-func (SetCardUsage) isWrite()     {}
-func (SetCardPriority) isWrite()  {}
-func (PutRow) isWrite()           {}
-func (SetRowHeld) isWrite()       {}
-func (SetRowState) isWrite()      {}
-func (SetRowFlaps) isWrite()      {}
-func (SetRowLoad) isWrite()       {}
-func (RetireRow) isWrite()        {}
-func (PutPolicy) isWrite()        {}
-func (SetActivePolicy) isWrite()  {}
-func (SetStopped) isWrite()       {}
-func (SetIdentity) isWrite()      {}
-func (SetCardPaths) isWrite()     {}
-func (SetCardDoneWhen) isWrite()  {}
-func (SetCardProse) isWrite()     {}
-func (PutJudgement) isWrite()     {}
-func (AnswerJudgement) isWrite()  {}
-func (ExpireJudgement) isWrite()  {}
-func (SetCursor) isWrite()        {}
+func (PutStream) isWrite()         {}
+func (SetStreamHeld) isWrite()     {}
+func (SetStreamMode) isWrite()     {}
+func (SetStreamForge) isWrite()    {}
+func (SetStreamForgeAPI) isWrite() {}
+func (SetStreamGates) isWrite()    {}
+func (SetStreamLand) isWrite()     {}
+func (RemoveStream) isWrite()      {}
+func (PutCard) isWrite()           {}
+func (SetCardState) isWrite()      {}
+func (SetCardResult) isWrite()     {}
+func (SetCardAttempt) isWrite()    {}
+func (SetCardBranch) isWrite()     {}
+func (SetCardHead) isWrite()       {}
+func (SetCardPR) isWrite()         {}
+func (SetCardReason) isWrite()     {}
+func (SetCardScore) isWrite()      {}
+func (SetCardAuthor) isWrite()     {}
+func (SetCardBaseSHA) isWrite()    {}
+func (SetCardNeeds) isWrite()      {}
+func (SetCardAfter) isWrite()      {}
+func (SetCardPriorHead) isWrite()  {}
+func (SetCardBounces) isWrite()    {}
+func (SetCardReview) isWrite()     {}
+func (SetCardFinding) isWrite()    {}
+func (SetCardRed) isWrite()        {}
+func (SetCardCost) isWrite()       {}
+func (SetCardUsage) isWrite()      {}
+func (SetCardPriority) isWrite()   {}
+func (PutRow) isWrite()            {}
+func (SetRowHeld) isWrite()        {}
+func (SetRowState) isWrite()       {}
+func (SetRowFlaps) isWrite()       {}
+func (SetRowLoad) isWrite()        {}
+func (RetireRow) isWrite()         {}
+func (PutPolicy) isWrite()         {}
+func (SetActivePolicy) isWrite()   {}
+func (SetStopped) isWrite()        {}
+func (SetIdentity) isWrite()       {}
+func (SetCardPaths) isWrite()      {}
+func (SetCardDoneWhen) isWrite()   {}
+func (SetCardProse) isWrite()      {}
+func (PutJudgement) isWrite()      {}
+func (AnswerJudgement) isWrite()   {}
+func (ExpireJudgement) isWrite()   {}
+func (SetCursor) isWrite()         {}
 
 func (SetCardBounceBase) isWrite() {}
 
@@ -525,6 +532,10 @@ func specOf(w Write) spec {
 	case SetStreamForge:
 		return put("stream", v.Stream, func(c *checker) { c.text(v.Forge) }, "forge").then(func(w *work) (string, error) {
 			return w.setStream(v.Stream, "forge", v.Forge, func(s *Stream) *string { return &s.Forge })
+		})
+	case SetStreamForgeAPI:
+		return put("stream", v.Stream, func(c *checker) { c.text(v.API) }, "forge_api").then(func(w *work) (string, error) {
+			return w.setStream(v.Stream, "forge API", v.API, func(s *Stream) *string { return &s.ForgeAPI })
 		})
 	case SetStreamGates:
 		return put("stream", v.Stream, func(c *checker) { c.text(v.Gates...) }, "gates").then(func(w *work) (string, error) { return w.setStreamGates(v) })

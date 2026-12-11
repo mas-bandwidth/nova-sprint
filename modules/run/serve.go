@@ -36,6 +36,7 @@ type Config struct {
 	Policy        Asking
 	Git           Git
 	Forge         forge.Forge
+	Forgejo       func(api string) (forge.Forge, error) // a forgejo stream's forge (Edges.Forgejo)
 	Listen        string
 	Ready         chan<- string // the board's address, once it listens
 	Clock         Clock
@@ -137,7 +138,7 @@ func coldStart(ctx context.Context, cfg Config, h Health) (*loop, error) {
 		}
 	}
 	l := &loop{cfg: cfg, ticker: t, log: NewWriterLogger(cfg.Log),
-		edges: &Edges{Git: cfg.Git, Forge: cfg.Forge, Bus: cfg.Bus, ReposDir: cfg.ReposDir, Pause: pause},
+		edges: &Edges{Git: cfg.Git, Forge: cfg.Forge, Forgejo: cfg.Forgejo, Bus: cfg.Bus, ReposDir: cfg.ReposDir, Pause: pause},
 		board: dash.NewFromFeed(dash.Feed{Snap: t.Snapshot(), Landings: t.Landings(), Stats: t.Stats(), At: now}, cfg.Clock.Now)}
 	l.edges.Fault = l.log.EdgeFault
 	l.edges.Streams = l.streamsCopy

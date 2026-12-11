@@ -376,6 +376,21 @@ func TestRound33Hash(t *testing.T) {
 	assert.True(t, knownOlder(round33Hash))
 }
 
+// round34Hash is the hash of round 34's schema.sql, kept in testdata: its
+// streams have no forge_api column, which this build's schema adds (round
+// 35: a stream may land through a forgejo forge at its own API). Unit:
+// reads a file in the package, no store.
+func TestRound34Hash(t *testing.T) {
+	t.Parallel()
+	old, err := os.ReadFile("testdata/schema-round34.sql")
+	require.NoError(t, err)
+	assert.Equal(t, round34Hash, hashSchema(string(old)))
+	assert.NotEqual(t, round34Hash, schemaHash)
+	assert.NotContains(t, string(old), "forge_api")
+	assert.Contains(t, schemaSQL, "ADD COLUMN IF NOT EXISTS forge_api")
+	assert.True(t, knownOlder(round34Hash))
+}
+
 // PoliciesNamed is the newest versions of one kind under one name, newest
 // first and at most max; another name or kind is never among them.
 func TestPoliciesNamedNewestFirst(t *testing.T) {

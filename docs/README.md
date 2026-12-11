@@ -632,7 +632,22 @@ sprint_env nova-sprint stream add '<stream>' --repo '<org>/<repo>' --base '<base
 ```
 
 Use the GitHub forge when you want the engine to open PRs and check CI. Without
-it, a stream has no PR/CI integration and lands by hand. The default `auto`
+it, a stream has no PR/CI integration and lands by hand. A repository on a
+Forgejo instance uses `--forge forgejo`, named by its clone URL with the
+instance's API:
+
+```sh
+nova-secrets exec --only FORGEJO_TOKEN_<HOST> -- nova-sprint stream add '<stream>' --repo 'https://<host>/<org>/<repo>.git' --base '<base-branch>' --forge forgejo --api 'https://<host>/api/v1'
+```
+
+`FORGEJO_TOKEN_<HOST>` is your seat's Forgejo access token for that instance:
+the API's host upper-cased, other characters `_`. The run needs the same
+secret among its keys. The base must be protected on Forgejo: it must require
+the status checks its workflows post, named `<workflow> / <job> (<event>)`,
+and block the merge of an outdated branch; a stream that lands on main from
+another base needs the default branch protected the same way. Forgejo has no
+merge queue, so the landing merges onto one base at a time in its process and
+reads the base live before each merge ([LANDING.md](LANDING.md#a-stream-on-forgejo-2026-12-11)). The default `auto`
 mode selects single or grouped landing as appropriate; `group` is accepted and
 behaves as `auto`, and `hand` leaves landing to the coordinator. A card is
 landed when its work is on the repository's default branch: on a `--base` that
@@ -807,7 +822,7 @@ a repair for an ordinary refused command.
 | `priority` | Change a producer's priority, with a reason. | `nova-sprint help priority` |
 | `drop` | Fail work that should not be done, with explicit treatment of its dependants. | `nova-sprint help drop` |
 | `relink` | Redirect a dependant's failed need to another producer. | `nova-sprint help relink` |
-| `stream set` | Change a stream's landing mode, forge, gates (`--gate <command>`: every card of the stream passes it at its finished head) or base branch (`--base <branch>`: a stream branch it lands into from now on). | `nova-sprint help stream set` |
+| `stream set` | Change a stream's landing mode, forge, gates (`--gate <command>`: every card of the stream passes it at its finished head), base branch (`--base <branch>`: a stream branch it lands into from now on) or repository (`--repo <r>`: the stream, its cards and their recorded heads move to another repository). | `nova-sprint help stream set` |
 | `stream remove` | Remove a stream no card of the epoch names, in any state, with a reason; it then shows nowhere until `stream add` puts it back. | `nova-sprint help stream remove` |
 | `friend set` | Set a friend's sprint settings: how many cards it works at once (`--width <n>`) and the tiers it serves (`--tiers <a,b>`). A friend with nothing set works at width 1 on every tier; `show <name>` prints what is in force. | `nova-sprint help friend set` |
 | `stats reset` | Count the dashboard's Fleet and Friends done, ok, failed and ok% again from now, with a reason, so a change's effect shows at once. Tokens and cost are not reset. | `nova-sprint help stats reset` |

@@ -351,6 +351,25 @@ func (c *Client) lsRemoteSHA_internal(ctx context.Context, repoDir, target strin
 	}
 	return "", false, unknown
 }
+
+// HasCommit is whether sha names a commit in the clone at repoDir (`git
+// rev-parse --verify --quiet <sha>^{commit}`): false when it does not, an
+// error only when git could not answer.
+func (c *Client) HasCommit(ctx context.Context, repoDir, sha string) (bool, error) {
+	args := []string{"rev-parse", "--verify", "--quiet", sha + "^{commit}"}
+	stdout, stderr, code, err := c.runGit_internal(ctx, repoDir, c.cfg.RebaseTimeout, args...)
+	switch {
+	case err != nil:
+		return false, err
+	case code == 0:
+		return true, nil
+	case code == 1:
+		return false, nil
+	default:
+		return false, c.failed_internal(code, stdout, stderr, nil, args...)
+	}
+}
+
 func (c *Client) IsAncestor(ctx context.Context, repoDir, ancestor, descendant string) (bool, error) {
 	stdout, stderr, code, err := c.runGit_internal(ctx, repoDir, c.cfg.RebaseTimeout, "merge-base", "--is-ancestor", ancestor, descendant)
 	switch {
