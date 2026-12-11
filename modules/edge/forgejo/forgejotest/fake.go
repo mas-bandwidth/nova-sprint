@@ -82,7 +82,6 @@ type Server struct {
 	Repos  map[string]*Repo
 	Calls  []string
 	Before func(method, path string) (int, string, bool) // a fault to answer instead (status, message, ok), or a window before the answer
-	nextID int64
 }
 
 // New is an empty instance that takes token.
