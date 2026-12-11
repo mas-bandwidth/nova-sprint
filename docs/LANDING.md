@@ -466,62 +466,100 @@ nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<hos
   the seat's secret of that name and hand it to nova-sprint with
   `nova-secrets exec`; the run's service lists it among sprint-run's keys
   (setup accepts any `FORGEJO_TOKEN_*` there). The token goes only in the
-  `Authorization` header (a redirect to another host drops it), is held in
-  memory only, and is redacted from any message that echoes it. A missing
+  `Authorization` header, and no redirect is followed (a 3xx is a failure),
+  so it reaches the API's own address only. It is held in memory only and
+  is redacted from any message that echoes it, decode failures included. A missing
   token is a refusal naming the variable and how to supply it; in the run,
   a land request of that stream ends `fault`, naming it.
 - **Admission is the gate's proof.** `stream add`, `stream set` and `check`
   refuse a forgejo stream unless the seat can write the repository and
-  the base's protection rule (the rule named for the branch, else the first
-  glob that matches) requires at least one status check and blocks the
-  merge of an outdated branch. Forgejo shows protections to repository
-  admins only, so the seat must be one. Forgejo names an Actions check
-  `<workflow> / <job> (<event>)` (`ci / test (pull_request)`), so the
-  rule's list is written fresh in those names, not copied from GitHub.
+  the base's protection rule requires at least one status check and blocks
+  the merge of an outdated branch. The rule is chosen as Forgejo chooses
+  it: a plain rule name equal to the branch in any case first, then the
+  glob rules (gobwas globs with `/` as the separator: `*` within a
+  segment, `**` across them) by the instance's priority, else in the order
+  it lists them. A stream that lands on main from another base (`--land
+  main`, the default) is promoted onto the repository's default branch, so
+  that branch's rule must gate it too; `--land base` needs only the base's.
+  Switching a forgejo stream to `--land main` is admitted again. Forgejo
+  shows protections to repository admins only, so the seat must be one.
+  Forgejo names an Actions check `<workflow> / <job> (<event>)` (`ci /
+  test (pull_request)`), so the rule's list is written fresh in those
+  names, not copied from GitHub. Rules that refuse every merge the landing
+  makes are warned of (a `WARN` line), never refused: required approvals,
+  signed commits, blocking on rejected reviews, protected files.
 - **The land gate is Forgejo's required status checks.** The landing reads
   a head's commit statuses (the newest of each context, every page) as it
   reads a GitHub rollup: `success` green; `skipped` green with nothing run
   (all skipped is no verdict); `pending` pending; `failure` red, except a
   job Actions cancelled ("Has been cancelled": stopped, no verdict);
-  `error` and `warning` no verdict. It merges a green head with
-  `head_commit_id`, by the first style the repository allows (merge,
-  squash, rebase). Forgejo then applies the base's protection itself: it
-  refuses unless the required checks are `success` on the head as it is
-  now, the head contains the base's tip, and the head is still the one
-  gated. The sprint never sends `force_merge`, so an admin seat is bound
-  too.
-- **Serial landing with no merge queue.** The landing reads the base tip
-  just before its merge call, but another stream's merge can land in
-  between. Forgejo's block-on-outdated-branch closes that window: its
-  refusal ("The head branch is behind the base branch") comes back as
-  `forge.ErrBehind`, which the landing reads as `base_moved`, asked again
-  and gated on the new tip, never a judgement. A hand landing (`land`) says
-  to merge the base in. A merge refused for its checks or a moved head is
-  `merge_refused`, the coordinator's.
+  `error` and `warning` no verdict. Every list is read page by page until an
+  empty page or the `X-Total-Count` the instance gives, never stopping at a
+  short page (an instance whose `MAX_RESPONSE_ITEMS` is below the page size
+  answers every page short). It merges a green head with `head_commit_id`,
+  as a merge commit (else a squash): a repository that allows only
+  rebasing is refused, since a rebase's result has no first parent to
+  check. Forgejo applies the base's protection itself: required checks
+  `success` on the head as it is now, the head not behind, and the head
+  still the one gated. The sprint never sends `force_merge`, so an admin
+  seat is bound too.
+- **Serial landing with no merge queue: the landing's own lock, not
+  Forgejo's outdated block.** Forgejo's block-on-outdated-branch reads a
+  behind-count it stores per pull request, computed when the pull is
+  opened and updated by a background task after pushes
+  (`MergeBlockedByOutdatedBranch`: `pr.CommitsBehind > 0`), not at the
+  merge. Right after one landing merges, another gated on the same tip
+  still reads as not behind, and Forgejo would merge it onto a base its CI
+  never saw. So the landing does not rely on that check:
+  `forgejo.Client.MergeOnto` (`forge.BaseMerger`) takes a lock per
+  instance, repository and base in this process, reads the base's tip live
+  (`GET branches/<base>`), and refuses before any merge call unless it is
+  the tip the head was gated on (`base_moved`: gated again on the new
+  tip). Then it merges, and checks the merge commit's first parent is that
+  tip. Only a merge from outside this process (a person, another process
+  or another sprint) can land between the live read and the merge; then
+  the card is landed (it is on the base) and the run reports an incident
+  (an edge fault naming the merge and its first parent). The lock is
+  in-process: two processes landing onto one base are not serial.
+- **Forgejo's answers.** Forgejo's own outdated refusal ("The head branch is
+  behind the base branch") is `forge.ErrBehind`. The landing reads the base
+  again: if it moved, the outcome is `base_moved`; if it did not (the
+  stored count is stale the other way, for a head rebuilt on the tip and
+  not yet rechecked), it is asked again until the request's CI wait, then
+  answered as a `fault`, never waited on without bound. "Please try again
+  later" (still checking the pull) is asked three times in the call, then
+  is `pending` (`forge.ErrNotYet`), never a refusal. A merge refused for
+  its checks or a moved head is `merge_refused` ("the forge refused"), the
+  coordinator's. A hand landing (`land`) on a moved base says to merge the
+  base in.
 - **What the API cannot do.** Forgejo's API has no way to cancel or rerun an
   Actions run or to read a job's log. So the landing lists no runs to
   cancel (`Runs` is none, and a kept gate is read to its verdict), a
   rerun of a stopped check is a fault that names its page, and a red
   check's lines name the page instead of quoting it.
 
-`tla/ForgejoLand.tla` models it. Landers land heads onto one base with no
-merge queue; a pass gates a green head containing the base tip; and
-Forgejo answers the merge later, in its own order, while pushes, check
-results and other merges come between. `NeverMergedRed`,
-`NeverMergedUngated` and `NeverMergedOutdated` (serial landing: what CI
-passed is what lands) hold for two and three landers. The reversed
-witnesses break each in turn: `ForgejoLandNoOutdated` (no
-block-on-outdated-branch), `ForgejoLandNoHead` (no `head_commit_id`) and
-`ForgejoLandLaxNoCheck` (a landing that gates a pending head, with no
-required checks). `ForgejoLandLax` (the same landing bug with the checks
-required) passes, so the forge holds the gate alone. Reach checks show
-each answer, two landings gated at once, and every lander merged. The code
-is bound by `forgejoland-walk-<seed>` traces
-(`modules/edge/git/forgejo_trace_test.go`: `LandPass` for two streams
-through `forgejo.Client` and `forgejotest`, Forgejo in memory, over the git
-fake, with the other stream's landing run inside the window before a
-merge is answered), and the breaker `forgejoland-breaker` (a merge
-accepted behind the base) is refused.
+`tla/ForgejoLand.tla` models it, with Forgejo's behind-count stored per
+pull and updated only by a recheck, the landing's lock and live read,
+Forgejo's answer in its own order, the first-parent check, and merges from
+outside this process. `NeverMergedRed`, `NeverMergedUngated` and
+`NeverMergedOutdated` (serial landing: what CI passed is what lands) hold
+for two and three landers with no outside merges; `NeverUnreported` (a
+merge off the gated tip is reported) holds with them. Each reversed
+witness breaks one: `ForgejoLandNoLock` is the code before this fix, with
+Forgejo's stored count as the only outdated check, and breaks
+`NeverMergedOutdated`; `ForgejoLandNoVerify` breaks `NeverUnreported`;
+`ForgejoLandNoHead` breaks `NeverMergedUngated`; and
+`ForgejoLandLaxNoCheck` breaks `NeverMergedRed`. `ForgejoLandLax` (a
+landing that gates a pending head, the checks still required) passes, so
+the forge holds the check gate alone. The code is bound by
+`forgejoland-walk-<seed>` traces (`modules/edge/git/forgejo_trace_test.go`:
+`LandPass` for two streams through `forgejo.Client.MergeOnto` and
+`forgejotest`, whose stored count only a recheck updates, over the git
+fake). The walk has two windows: before the lock (pushes, checks,
+rechecks, an outside merge, the other stream's whole landing) and before
+Forgejo's answer (the same, but no landing of this process). The breaker
+`forgejoland-breaker` forges a lock past a base that moved under
+Forgejo's stale count, and it is refused.
 
 ### Requests rebuilt, nothing unexplained
 

@@ -1817,49 +1817,60 @@ was. Refused at 3 of 3 (Tick).
 # The landing on Forgejo (ForgejoLand.tla, layer 4)
 
 `ForgejoLand.tla` models a forgejo stream's landing (docs/LANDING.md, "A
-stream on Forgejo"). Several landers, each a stream landing one head, land
-onto one base with no merge queue. `base` counts the merges onto the base
-(its tip). Each head contains the base tip `on[l]`, is at version `ver[l]`
-(a push or a rebuild makes a new head), and has the checks `ci[l]` (none,
-pending, green, red). `Pass(l)` is one `LandPass` up to its merge call. A
-head that does not contain the base tip is rebuilt on it (rung 2's group
-branch); otherwise the pass ends on its checks, and a green head is gated
-(`gated`, `gver`). `Merge(l)` is Forgejo's answer, a later step, with any
-push, check result or other lander's merge in between. Forgejo answers in
-its own order: required checks on the head as it is now (`checks`), the
-outdated block (`behind`, which the landing reads as base_moved), then
-`head_commit_id` (`head`). Otherwise it merges (`ok`).
+stream on Forgejo"). Landers, the streams of this process, each land one
+head onto one base with no merge queue, and others outside this process
+may merge onto it too (`Outside`, at most `MaxOutside` times). `base`
+counts the merges onto the base (its tip). Each head contains the base tip
+`on[l]`, is at version `ver[l]`, and has the checks `ci[l]`. Forgejo's
+outdated check reads `stale[l]`, the behind-count it stores per pull:
+computed when the pull is opened (a rung-2 group pull at its first
+rebuild) and again only by `Recheck`, its background task, never at the
+merge. `Pass(l)` is one `LandPass` up to `MergeOnto`: a head behind the
+base is rebuilt on it, else the pass ends on its checks, and a green head
+is gated. `Lock(l)` is `MergeOnto` taking the base's lock in this process
+and reading the base live (`moved` unless it is the gated tip).
+`Commit(l)` is Forgejo's answer in its order: required checks (`checks`),
+the stored count (`behind`), `head_commit_id` (`head`). Otherwise it
+merges onto the base as it is then, and the first-parent check reports a
+merge off the gated tip (`incident`).
 
-Invariants: `NeverMergedRed`, `NeverMergedUngated` and `NeverMergedOutdated`
-(serial landing: every merge was of a head containing the tip it merged
-onto). `Break` names the reversed witnesses: `nooutdated`, `nohead` and
-`laxnocheck` break them in turn. `lax`, a landing that gates a pending
-head while Forgejo still requires the checks, must pass: the forge holds
-the gate by itself. Reach checks: `ForgejoLandNever{Merged,Behind,
-RefusedHead,RefusedChecks,TwoGated,AllMerged}`.
+Invariants: `NeverMergedRed`, `NeverMergedUngated`, `NeverMergedOutdated`
+(with no outside merges) and `NeverUnreported`. Reversed witnesses:
+`nolock` (the code before the lock and the live read, with Forgejo's stored
+count as the only outdated check; the cold review of 8e8b3e4eb) breaks
+`NeverMergedOutdated`; `noverify` breaks `NeverUnreported`; `nohead` and
+`laxnocheck` break the other two. `lax` (a landing that gates a pending
+head, the checks still required) must pass. Reach checks:
+`ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,
+TwoGated,AllMerged}`.
 
 Trace validation: `modules/edge/git/forgejo_trace_test.go`
-`TestForgejoLandTraceWalk` (`forgejoland-walk-<seed>`, 32 seeds per commit,
-128 nightly) runs `LandPass` for streams a and b through `forgejo.Client`
-against `forgejotest` over the git fake. The fake's hook on the merge call
-is the window: it records the gate, then pushes the head, posts checks, or
-runs the other stream's whole pass before Forgejo answers.
-`ForgejoLandTrace.tla` checks each walk with `ForgejoLandTrace.cfg`. The
-breaker `forgejoland-breaker` is a committed fixture: a merged in b's
-window, then refused behind, forged as accepted. It is refused at its last
-record.
+`TestForgejoLandTraceWalk` (`forgejoland-walk-<seed>`, 128 seeds per
+commit, 512 nightly and in make-traces) runs `LandPass` for streams a and b
+through `forgejo.Client.MergeOnto` against `forgejotest` (its stored count
+updated only by `Recheck`) over the git fake. It checks every record's
+count against the fake's. The client's `BeforeLock` seam is the window
+before the lock: pushes, checks, rechecks, an outside merge, or the other
+stream's whole pass. The fake's hook on the merge call is the window before
+Forgejo answers: the same, but no pass, which the lock holds back. The
+breaker `forgejoland-breaker` is a committed fixture: b lands in a's
+window, Forgejo's count for a is not yet behind, and the live read
+refuses a (`moved`). The trace forges that lock as passing, and the model
+refuses it at its last record.
 
 Results, tla2tools v1.8.0 (the CI jar, sha256 7a0a1e90...) on hetzner2,
-2026-12-11:
+2026-12-11, at the model of the review fixes:
 
 | run | expect | result |
 |---|---|---|
-| ForgejoLand (2 landers, MaxVer 4) | pass | no error, 14,981 distinct states |
-| ForgejoLandThree (3 landers) | pass | no error, 1,647,377 distinct states |
-| ForgejoLandLax | pass | no error, 22,320 distinct states |
-| ForgejoLandNoOutdated | violate | NeverMergedOutdated violated |
+| ForgejoLand (2 landers, MaxVer 4, no outside) | pass | no error, 35,925 distinct states |
+| ForgejoLandThree (3 landers) | pass | no error, 4,913,761 distinct states (18 s) |
+| ForgejoLandOutside (2 landers, 1 outside merge) | pass | no error, 262,671 distinct states |
+| ForgejoLandLax | pass | no error, 55,484 distinct states |
+| ForgejoLandNoLock | violate | NeverMergedOutdated violated |
+| ForgejoLandNoVerify | violate | NeverUnreported violated |
 | ForgejoLandNoHead | violate | NeverMergedUngated violated |
 | ForgejoLandLaxNoCheck | violate | NeverMergedRed violated |
-| ForgejoLandNever{Merged,Behind,RefusedHead,RefusedChecks,TwoGated,AllMerged} | violate | each violated |
-| forgejoland-walk-1..128 | matched | TRACE OK, all 128 |
-| forgejoland-breaker | forbidden at 7 | TRACE REFUSED at 7 of 7 |
+| ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,TwoGated,AllMerged} | violate | each violated |
+| forgejoland-walk-1..512 | matched | TRACE OK, all 512 |
+| forgejoland-breaker | forbidden at 8 | TRACE REFUSED at 8 of 8 |
