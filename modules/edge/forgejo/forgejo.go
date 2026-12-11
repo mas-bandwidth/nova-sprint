@@ -148,7 +148,14 @@ func (c *Client) doTotal(ctx context.Context, method, p string, query url.Values
 		return -1, &forge.FaultError{Kind: forge.FaultRateLimit, Identity: c.identity(), RetryAfter: till, Reason: "the seat is resting after Forgejo's rate limit"}
 	}
 	u := *c.base
-	u.Path += p
+	// p is escaped already, segment by segment (repoAPI_internal,
+	// branchPath_internal): it is the raw path, its slashes as they are
+	u.RawPath = c.base.EscapedPath() + p
+	unescaped, err := url.PathUnescape(u.RawPath)
+	if err != nil {
+		return -1, fmt.Errorf("forgejo: %s %s: %w", method, p, err)
+	}
+	u.Path = unescaped
 	u.RawQuery = query.Encode()
 	var rd io.Reader
 	if body != nil {
@@ -884,16 +891,33 @@ func (c *Client) Merge(ctx context.Context, repo string, pr int, sha string) (st
 }
 
 // lock is the lock of repo's base in this client (one per instance and
-// seat in a process: forgejoSeat), so two landings onto one base in this
-// process never merge at once.
+// seat in a process: forgejoSeat, keyed on APIKey), so two landings onto
+// one base in this process never merge at once. It is keyed on the
+// repository's <owner>/<repo> in lower case (Forgejo's names are
+// case-insensitive), so its https and ssh clone URLs share one lock.
 func (c *Client) lock(repo, base string) *sync.Mutex {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	k := repo + "\x00" + base
+	p, err := RepoPath(repo)
+	if err != nil {
+		p = repo
+	}
+	k := strings.ToLower(p) + "\x00" + base
 	if c.bases[k] == nil {
 		c.bases[k] = &sync.Mutex{}
 	}
 	return c.bases[k]
+}
+
+// branchPath_internal is branch as an API path: each segment escaped, the
+// slashes kept (Forgejo's branches/* route takes them; an escaped %2F some
+// proxies refuse).
+func branchPath_internal(branch string) string {
+	parts := strings.Split(branch, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
 
 // MergeOnto merges pull request pr only onto the base tip baseTip the head
@@ -937,7 +961,7 @@ func (c *Client) merge_internal(ctx context.Context, repo string, pr int, sha, b
 				ID string `json:"id"`
 			} `json:"commit"`
 		}
-		if err := c.do(ctx, http.MethodGet, rp+"/branches/"+url.PathEscape(base), nil, nil, &b); err != nil {
+		if err := c.do(ctx, http.MethodGet, rp+"/branches/"+branchPath_internal(base), nil, nil, &b); err != nil {
 			return "", fmt.Errorf("forgejo: the tip of %s on %s could not be read before the merge: %w", base, repo, err)
 		}
 		if !strings.EqualFold(b.Commit.ID, baseTip) {

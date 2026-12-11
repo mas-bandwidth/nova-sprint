@@ -99,7 +99,7 @@ func (l *lander) Land(ctx context.Context, s store.Stream, branch, head string) 
 	if err != nil {
 		return "", err
 	}
-	sha, err := l.land_internal(ctx, dir, s, branch, head)
+	sha, err := l.land_internal(ctx, dir, s, branch, head, os.Stderr)
 	return landResult(os.Stderr, sha, err, lock.Close())
 }
 
@@ -114,7 +114,7 @@ func landResult(w io.Writer, sha string, err, closeErr error) (string, error) {
 	return sha, errors.Join(err, closeErr)
 }
 
-func (l *lander) land_internal(ctx context.Context, dir string, s store.Stream, branch, head string) (string, error) {
+func (l *lander) land_internal(ctx context.Context, dir string, s store.Stream, branch, head string, w io.Writer) (string, error) {
 	g := l.clones.git
 	tip, ok, err := g.LsRemote(ctx, dir, "refs/heads/"+s.Base)
 	if err == nil && !ok {
@@ -132,7 +132,7 @@ func (l *lander) land_internal(ctx context.Context, dir string, s store.Stream, 
 		}
 		return l.pushBase_internal(ctx, dir, s, tip, head)
 	}
-	return l.mergePR_internal(ctx, s, branch, head)
+	return l.mergePR_internal(ctx, dir, s, branch, head, tip, w)
 }
 
 // forgeOf is the forge stream s lands through, as this process acts:
@@ -155,10 +155,30 @@ func (l *lander) forgeOf(s store.Stream) (forge.Forge, error) {
 	return l.forge, nil
 }
 
-func (l *lander) mergePR_internal(ctx context.Context, s store.Stream, branch, head string) (string, error) {
+// mergePR_internal merges branch's PR at head on green. On a forge whose
+// own outdated check cannot be trusted (forge.BaseMerger: Forgejo's reads a
+// count it updates in the background) the head must contain tip, the base
+// tip this landing read, and the merge goes through MergeOnto: the base
+// read live just before the merge call, and the merge's first parent
+// checked. A hand landing runs in its own process, so the run's landings
+// onto the same base are not serial with it: a merge of theirs between the
+// live read and the merge lands this one off the gated tip, which is said
+// on w as an INCIDENT (the head is on the base: landed).
+func (l *lander) mergePR_internal(ctx context.Context, dir string, s store.Stream, branch, head, tip string, w io.Writer) (string, error) {
 	fg, err := l.forgeOf(s)
 	if err != nil {
 		return "", err
+	}
+	bm, onto := fg.(forge.BaseMerger)
+	if onto {
+		up, err := l.clones.git.IsAncestor(ctx, dir, tip, head)
+		if err != nil {
+			return "", err
+		}
+		if !up {
+			return "", &verbs.OperationError{Problem: head + " does not contain " + s.Base + "'s tip " + tip + ", so its checks never ran on what the merge would make (Forgejo's own outdated check reads a stale count); nothing was merged",
+				Fix: "merge " + s.Base + " into " + branch + ", let its checks pass, then land it again", Exit: 1}
+		}
 	}
 	pr, ok, err := fg.PR(ctx, s.Repo, branch, s.Base)
 	if err == nil && !ok {
@@ -178,9 +198,22 @@ func (l *lander) mergePR_internal(ctx context.Context, s store.Stream, branch, h
 	if problem, fix, ok := git.HandVerdict(cmp.Or(pr.URL, fmt.Sprintf("#%d", pr.Number)), head, rollups[head]); !ok {
 		return "", &verbs.OperationError{Problem: problem + "; nothing was merged", Fix: fix, Exit: 1}
 	}
-	sha, err := fg.Merge(ctx, s.Repo, pr.Number, head)
-	if errors.Is(err, forge.ErrBehind) {
-		return "", &verbs.OperationError{Problem: s.Base + " moved since " + head + " was gated, and the forge refuses to merge a head behind its base; nothing was merged", Fix: "merge " + s.Base + " into " + branch + ", let its checks pass, then land it again", Exit: 1}
+	var sha string
+	if onto {
+		sha, err = bm.MergeOnto(ctx, s.Repo, pr.Number, head, s.Base, tip)
+	} else {
+		sha, err = fg.Merge(ctx, s.Repo, pr.Number, head)
+	}
+	switch {
+	case errors.Is(err, forge.ErrBehind):
+		return "", &verbs.OperationError{Problem: s.Base + " moved since " + head + " was gated (or the forge still counts it behind), and the forge refuses to merge a head behind its base; nothing was merged: " + edge.RedactN(err.Error(), edge.FailureMax),
+			Fix: "merge " + s.Base + " into " + branch + ", let its checks pass, then land it again", Exit: 1}
+	case errors.Is(err, forge.ErrNotYet):
+		return "", &verbs.OperationError{Problem: "the forge is still checking whether " + cmp.Or(pr.URL, fmt.Sprintf("#%d", pr.Number)) + " merges; nothing was merged", Fix: "land it again in a minute", Exit: 1}
+	case errors.Is(err, forge.ErrMergedOffBase) && edge.IsFullSHA(sha):
+		fmt.Fprintf(w, "nova-sprint: INCIDENT %s landed at %s, but not onto the tip %s it was gated on (another merge, the run's or someone's, landed between this landing's live read and the merge): %s\n",
+			head, sha, tip, edge.RedactN(err.Error(), edge.FailureMax))
+		return sha, nil
 	}
 	return sha, err
 }

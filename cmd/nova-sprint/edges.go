@@ -61,7 +61,8 @@ func newForgejoSeat(env func(string) string) *forgejoSeat {
 func (f *forgejoSeat) client(api string) (*forgejo.Client, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if c, ok := f.clients[api]; ok {
+	key := forgejo.APIKey(api) // one client, and one lock per base, per instance however --api spells it
+	if c, ok := f.clients[key]; ok {
 		return c, nil
 	}
 	name, token, err := forgejo.Seat(api, f.env)
@@ -72,7 +73,7 @@ func (f *forgejoSeat) client(api string) (*forgejo.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.clients[api] = c
+	f.clients[key] = c
 	return c, nil
 }
 

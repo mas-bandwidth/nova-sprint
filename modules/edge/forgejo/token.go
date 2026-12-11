@@ -84,6 +84,18 @@ func parseAPI_internal(api string) (*url.URL, error) {
 	return u, nil
 }
 
+// APIKey is api as one key per instance: the scheme, the host in lower
+// case and the path with no trailing slash, so two spellings of one API
+// share one client (and its locks) in a process; api as it is when it does
+// not parse.
+func APIKey(api string) string {
+	u, err := parseAPI_internal(api)
+	if err != nil {
+		return api
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host) + u.Path
+}
+
 // Seat is this process's token for the instance at api, read from its
 // environment by TokenEnv's name: the name, and the token (never printed,
 // logged or stored). A missing token is a refusal naming the variable and

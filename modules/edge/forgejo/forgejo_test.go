@@ -589,3 +589,48 @@ func TestRunsHaveNoAPI(t *testing.T) {
 		t.Fatalf("calls made: %v", w.srv.CallsOf())
 	}
 }
+
+// A base with a slash (a stream branch sprint/<ws>) is read live with its
+// slash as it is, never %2F, which some proxies refuse (the fake does).
+func TestMergeOntoABaseWithASlash(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	base := "sprint/ws"
+	w.git.Branches[base] = w.root
+	w.r.Rules = append(w.r.Rules, forgejotest.Rule{Name: "sprint/*", StatusCheck: true, Contexts: []string{check}, BlockOutdated: true})
+	head := w.branch("h", w.root)
+	w.green(head)
+	pr, err := w.c.OpenPR(t.Context(), repo, "h", base, "t", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := w.c.MergeOnto(t.Context(), repo, pr.Number, head, base, w.root)
+	if err != nil || w.git.Branches[base] != sha || w.git.Parent[sha][0] != w.root {
+		t.Fatalf("MergeOnto onto %s = %q, %v", base, sha, err)
+	}
+	calls := strings.Join(w.srv.CallsOf(), "\n")
+	if !strings.Contains(calls, "GET /repos/o/r/branches/sprint/ws") || strings.Contains(strings.ToLower(calls), "%2f") {
+		t.Fatalf("the live read did not keep the slash:\n%s", calls)
+	}
+	p, ok, err := w.c.Protection(t.Context(), repo, base)
+	if err != nil || !ok || p.Rule != "sprint/*" {
+		t.Fatalf("the base's rule: %+v %v %v", p, ok, err)
+	}
+}
+
+// One lock per repository and base however the stream spells its clone
+// URL (https or ssh, any case); one client per instance however --api
+// spells it.
+func TestLockAndClientKeys(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	if w.c.lock("https://forge.example/O/R.git", "main") != w.c.lock("ssh://git@git-alias:2222/o/r.git", "main") {
+		t.Fatal("https and ssh forms of one repository get two locks")
+	}
+	if w.c.lock(repo, "main") == w.c.lock(repo, "dev") || w.c.lock(repo, "main") == w.c.lock("https://forge.example/o/r2.git", "main") {
+		t.Fatal("two bases, or two repositories, share a lock")
+	}
+	if APIKey("https://Forge.Example/api/v1/") != APIKey(api) || APIKey("https://forge.example/x/api/v1") == APIKey(api) {
+		t.Fatalf("APIKey %q vs %q", APIKey("https://Forge.Example/api/v1/"), APIKey(api))
+	}
+}

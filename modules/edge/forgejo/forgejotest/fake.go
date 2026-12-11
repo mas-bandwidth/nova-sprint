@@ -221,12 +221,18 @@ func (s *Server) answer_internal(req *http.Request, p string) answer {
 				"block_on_outdated_branch": ru.BlockOutdated, "apply_to_admins": ru.ApplyToAdmins, "required_approvals": ru.Approvals, "require_signed_commits": ru.SignedCommits})
 		}
 		return okJSON(out)
-	case len(rest) == 2 && rest[0] == "branches" && req.Method == http.MethodGet:
-		tip, found := r.Git.Tip(rest[1])
+	case len(rest) >= 2 && rest[0] == "branches" && req.Method == http.MethodGet:
+		// branches/* takes the branch's slashes as they are; an escaped
+		// %2F is refused, as some proxies in front of Forgejo refuse it
+		if strings.Contains(strings.ToLower(req.URL.EscapedPath()), "%2f") {
+			return msg(http.StatusBadRequest, "an escaped slash in the path")
+		}
+		b := strings.Join(rest[1:], "/")
+		tip, found := r.Git.Tip(b)
 		if !found {
 			return msg(http.StatusNotFound, "branch not found")
 		}
-		return okJSON(map[string]any{"name": rest[1], "commit": map[string]string{"id": tip}})
+		return okJSON(map[string]any{"name": b, "commit": map[string]string{"id": tip}})
 	case len(rest) == 1 && rest[0] == "pulls" && req.Method == http.MethodGet:
 		var open []any
 		for _, pr := range r.Pulls {
