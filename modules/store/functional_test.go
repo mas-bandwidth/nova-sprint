@@ -665,6 +665,42 @@ func TestFunctionalMigrateRound33(t *testing.T) {
 	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
 }
 
+// TestFunctionalMigrateRound34 is a round 34 store upgraded in place: its
+// streams gain forge_api, empty on each; the API is then set, kept when
+// PutStream overwrites the stream (stream set --repo or --base), refused
+// when unchanged, and cleared.
+func TestFunctionalMigrateRound34(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	old, err := os.ReadFile("testdata/schema-round34.sql")
+	require.NoError(t, err)
+	dsn := startPG(t)
+	c := connect(t, dsn)
+	for _, q := range []string{string(old), "UPDATE sprint.meta SET hash = '" + round34Hash + "' WHERE id = 1",
+		"INSERT INTO sprint.streams (name, repo, base, epoch) VALUES ('s1', 'https://forge.example/o/r.git', 'main', 1)"} {
+		_, err = c.Exec(ctx, q)
+		require.NoError(t, err, q)
+	}
+	id, err := CheckSchema(ctx, dsn)
+	require.NoError(t, err, "Migrate would take it")
+	assert.Equal(t, SchemaIdentity{Present: true, Hash: round34Hash, Expected: schemaHash, KnownOlder: true, Owner: "nova", Round: 34}, id)
+	p := openPG(t, dsn) // Migrate
+	require.NoError(t, p.Migrate(ctx), "a second Migrate is a no-op")
+	h := &harness{t: t, s: p, ctx: ctx, epoch: 1}
+	assert.Equal(t, "", h.snap().Streams["s1"].ForgeAPI, "a migrated stream has no forge API")
+	api := "https://forge.example/api/v1"
+	h.ok(h.op("forge", nil, SetStreamForge{"s1", "forgejo"}, SetStreamForgeAPI{"s1", api}))
+	h.ok(h.op("move", nil, PutStream{"s1", "https://forge.example/o/r2.git", "main", 0, "", "forgejo"}))
+	got := h.snap().Streams["s1"]
+	assert.Equal(t, []string{"forgejo", api, "https://forge.example/o/r2.git"}, []string{got.Forge, got.ForgeAPI, got.Repo}, "PutStream keeps the forge API")
+	h.refused(h.op("again", nil, SetStreamForgeAPI{"s1", api}), `stream s1's forge API is already "`+api+`"`)
+	h.ok(h.op("clear", nil, SetStreamForgeAPI{"s1", ""}))
+	assert.Equal(t, "", h.snap().Streams["s1"].ForgeAPI)
+	fresh := newDatabase(t, dsn, "fresh")
+	openPG(t, fresh)
+	assert.Equal(t, columns(t, connect(t, fresh)), columns(t, c), "a new store's columns are in the migrated store's order")
+}
+
 // columns is every sprint table's columns in their order, the order a
 // positional INSERT (pg_dump --inserts) fills them in.
 func columns(t *testing.T, c *pgx.Conn) map[string][]string {
