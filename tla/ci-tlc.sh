@@ -42,6 +42,11 @@
 #                                      must pass            (TLC exit 0);
 #     its witnesses Hook{AnySession,ReplaceUnhooks,ReplaceChangesRole,UnhookNamesRole} and reach checks
 #     HookNever{Replaced,ActsAgain}, beside it, must be violated
+#   StreamMove.tla with StreamMove.cfg (stream set --repo: a stream moved to
+#     another repository)              must pass            (TLC exit 0);
+#     its witnesses StreamMove{NoPin,NoReach} and reach checks
+#     StreamMoveNever{Moved,RefusedPinned,RefusedUnreadable,RefusedUnreachable},
+#     each a cfg on StreamMove.tla, must be violated
 #   layer 6: Run.tla with Run.cfg, RunReports.cfg, RunInitiallyStopped.cfg,
 #     RunStopStart.cfg, RunFailover.cfg; RunClear.tla with RunClear.cfg;
 #     Setup.tla, SetupWalk.tla, SetupRun.tla, SetupChoices.tla (SetupChoices.cfg and
@@ -236,6 +241,7 @@ run AnsweredQuiet pass . AnsweredQuiet.cfg AnsweredQuiet.tla 2
 run JudgementId pass . JudgementId.cfg JudgementId.tla 2
 run JudgementIdEpisode pass . JudgementIdEpisode.cfg JudgementId.tla 2
 run Hook pass . Hook.cfg Hook.tla 2
+run StreamMove pass . StreamMove.cfg StreamMove.tla 2
 
 # Layer 6: the run (chooser, tick, pusher), its clear, setup and install.
 run Run pass . Run.cfg Run.tla 2
@@ -324,6 +330,13 @@ done
 # acts again on a later bus session).
 for m in NeverReplaced NeverActsAgain; do
     run "reach-Hook$m" violate . "Hook$m.cfg" Hook.tla 1
+done
+
+# StreamMove's reversed witnesses (a move with work in flight, a move without
+# the heads) and reach checks (a move, and each of its refusals), each a cfg
+# on StreamMove.tla.
+for m in NoPin NoReach NeverMoved NeverRefusedPinned NeverRefusedUnreadable NeverRefusedUnreachable; do
+    run "witness-StreamMove$m" violate . "StreamMove$m.cfg" StreamMove.tla 1
 done
 
 # SetupRun's reach checks (the run up on a fresh store, a stop and a move,

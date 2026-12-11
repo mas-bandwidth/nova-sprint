@@ -25,6 +25,8 @@
 #                       Steps.tla scenario on the Fake; steps-ok-*, steps-bad-* are the
 #                       model's own fixtures (make-steps-traces.py), checked too
 #   hook-walk-<seed>    modules/verbs/hook_trace_test.go TestHookTraceWalk, the verbs' hook walk on the Fake
+#   streammove-walk-<seed>  modules/verbs/streammove_trace_test.go TestStreamMoveTraceWalk, stream set
+#                       --repo on the Fake and the fake origin, with the sprint's work around it (group verbs)
 #   basered-walk-<n>    modules/run/basered_trace_test.go TestBaseRedTraceRefinementWalk, the run's
 #                       Ticker and BaseWatch on the Fake and a fake forge (group base-red)
 #   answeredquiet-walk-<n>  modules/run/answeredquiet_trace_test.go TestAnsweredQuietTraceRefinementWalk,
@@ -39,7 +41,7 @@
 #                       (the tick an invalid op threw away) is a committed fixture
 
 #   store-breaker, card-breaker, policy-breaker, hook-breaker, verbfence-breaker, basered-breaker,
-#   answeredquiet-breaker   the divergence breakers (committed fixtures,
+#   answeredquiet-breaker, streammove-breaker   the divergence breakers (committed fixtures,
 #                       rewritten here; each must be refused at its last record)
 #   runner-walk-<seed>  modules/edge/worker/trace_test.go TestRunnerTraceRefinementWalk
 #   runner-restart      TestRunnerTraceRefusesAResume: a crash while a harness runs; the
@@ -76,7 +78,7 @@ on() {
         { [ "$1" = steps ] && [ "${GROUP#steps-}" != "$GROUP" ]; }
 }
 
-find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
+find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'streammove-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
 export NOVA_TRACE_DIR="$OUT"
 # The walks write disjoint trace dirs, so they run in parallel; each one's
 # exit code is kept and any failure fails the script after all have ended.
@@ -89,7 +91,7 @@ if on steps-fixtures; then go test -count=1 -run 'TestMergeNagTraceWalk$|TestJud
 if on edge; then go test -count=1 -run 'TestLandEdgeTraceRefinementWalk$|TestLandEdgeTraceRefusesOldBehaviours$' ./modules/edge/git & pids+=($!); fi
 if on edge; then go test -count=1 -run 'TestRunnerTraceRefinementWalk$|TestRunnerTraceRefusesAResume$' ./modules/edge/worker & pids+=($!); fi
 if on hook; then go test -count=1 -run 'TestHookTraceWalk$|TestHookTraceRefusesDivergence$' ./modules/verbs/ & pids+=($!); fi
-if on verbs; then go test -count=1 -run 'TestVerbFenceTraceWalk$' ./modules/verbs/ & pids+=($!); fi
+if on verbs; then go test -count=1 -run 'TestVerbFenceTraceWalk$|TestStreamMoveTraceWalk$|TestStreamMoveTraceRefusesDivergence$' ./modules/verbs/ & pids+=($!); fi
 if on base-red; then go test -count=1 -run 'TestBaseRedTraceRefinementWalk$|TestBaseRedTraceRefusesDivergence' ./modules/run/ & pids+=($!); fi
 if on answered-quiet; then go test -count=1 -run 'TestAnsweredQuietTraceRefinementWalk$|TestAnsweredQuietTraceRefusesDivergence' ./modules/run/ & pids+=($!); fi
 if ! on store; then
@@ -114,7 +116,7 @@ for d in "$OUT"/*/; do
     name="$(basename "$d")"
     case "$name" in store-*) model=Store g=store ;; card-*) model=CardMachine g=card ;; policy-*) model=Policy g=policy ;; steps-walk-pre-*) model=Steps g=steps-pre ;; steps-walk-deal-*) model=Steps g=steps-deal ;;
         steps-walk-land-*|steps-walk-landbase-*) model=Steps g=steps-land ;; steps-walk-burst-*) model=Steps g=steps-burst ;; steps-*) model=Steps g=steps-fixtures ;;
-        landedge-*) model=LandEdge g=edge ;; runner-*) model=Runner g=edge ;; hook-*) model=Hook g=hook ;; verbfence-*) model=VerbFence g=verbs ;; basered-*) model=BaseRed g=base-red ;; answeredquiet-*) model=AnsweredQuiet g=answered-quiet ;; mergenag-*) model=MergeNag g=steps-fixtures ;; judgementid-*) model=JudgementId g=steps-fixtures ;; *) continue ;; esac
+        landedge-*) model=LandEdge g=edge ;; runner-*) model=Runner g=edge ;; hook-*) model=Hook g=hook ;; streammove-*) model=StreamMove g=verbs ;; verbfence-*) model=VerbFence g=verbs ;; basered-*) model=BaseRed g=base-red ;; answeredquiet-*) model=AnsweredQuiet g=answered-quiet ;; mergenag-*) model=MergeNag g=steps-fixtures ;; judgementid-*) model=JudgementId g=steps-fixtures ;; *) continue ;; esac
 
     on "$g" || continue
     ( bash "$HERE/check-trace.sh" "$model" "$d" > "$WORK/$name.out" 2>&1; echo $? > "$WORK/$name.code" ) &
