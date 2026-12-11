@@ -56,6 +56,10 @@
 #                       network for it; checkout: the tree not reset to the head for it
 #   runner-breaker-gate-fails-<cause>  the same walk with the old code's fail that bounces there,
 #                       refused at that record (both written here, not committed)
+#   forgejoland-walk-<seed>  modules/edge/git/forgejo_trace_test.go TestForgejoLandTraceWalk: two
+#                       streams landing onto one Forgejo base through forgejo.Client and forgejotest
+#                       (group edge); its breaker forgejoland-breaker (a merge accepted behind the
+#                       base) is a committed fixture, refused at its last record
 #   landedge-breaker-<old behaviour>   modules/edge/git/trace_test.go
 #                       TestLandEdgeTraceRefusesOldBehaviours: the old landing's judgements, its
 #                       gate rebuilt in flight, its whole-group conflict (committed fixtures, refused at their last record)
@@ -78,7 +82,7 @@ on() {
         { [ "$1" = steps ] && [ "${GROUP#steps-}" != "$GROUP" ]; }
 }
 
-find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'streammove-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
+find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'streammove-walk-*' -o -name 'forgejoland-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
 export NOVA_TRACE_DIR="$OUT"
 # The walks write disjoint trace dirs, so they run in parallel; each one's
 # exit code is kept and any failure fails the script after all have ended.
@@ -88,7 +92,7 @@ if on card; then go test -count=1 -run 'TestTraceColdWalk$|TestTraceRefusesDiver
 if on policy; then go test -count=1 -run 'TestTraceWalk$|TestTraceRefusesDivergence' ./modules/policy/ & pids+=($!); fi
 if on steps; then go test -count=1 -run 'TestTraceFixtures$' ./modules/steps/ & pids+=($!); fi
 if on steps-fixtures; then go test -count=1 -run 'TestMergeNagTraceWalk$|TestJudgementIdTraceWalk$|TestJudgementIdTraceRefusesDivergence$' ./modules/steps/ & pids+=($!); fi
-if on edge; then go test -count=1 -run 'TestLandEdgeTraceRefinementWalk$|TestLandEdgeTraceRefusesOldBehaviours$' ./modules/edge/git & pids+=($!); fi
+if on edge; then go test -count=1 -run 'TestLandEdgeTraceRefinementWalk$|TestLandEdgeTraceRefusesOldBehaviours$|TestForgejoLandTraceWalk$|TestForgejoLandTraceRefusesDivergence$' ./modules/edge/git & pids+=($!); fi
 if on edge; then go test -count=1 -run 'TestRunnerTraceRefinementWalk$|TestRunnerTraceRefusesAResume$' ./modules/edge/worker & pids+=($!); fi
 if on hook; then go test -count=1 -run 'TestHookTraceWalk$|TestHookTraceRefusesDivergence$' ./modules/verbs/ & pids+=($!); fi
 if on verbs; then go test -count=1 -run 'TestVerbFenceTraceWalk$|TestStreamMoveTraceWalk$|TestStreamMoveTraceRefusesDivergence$' ./modules/verbs/ & pids+=($!); fi
@@ -116,7 +120,7 @@ for d in "$OUT"/*/; do
     name="$(basename "$d")"
     case "$name" in store-*) model=Store g=store ;; card-*) model=CardMachine g=card ;; policy-*) model=Policy g=policy ;; steps-walk-pre-*) model=Steps g=steps-pre ;; steps-walk-deal-*) model=Steps g=steps-deal ;;
         steps-walk-land-*|steps-walk-landbase-*) model=Steps g=steps-land ;; steps-walk-burst-*) model=Steps g=steps-burst ;; steps-*) model=Steps g=steps-fixtures ;;
-        landedge-*) model=LandEdge g=edge ;; runner-*) model=Runner g=edge ;; hook-*) model=Hook g=hook ;; streammove-*) model=StreamMove g=verbs ;; verbfence-*) model=VerbFence g=verbs ;; basered-*) model=BaseRed g=base-red ;; answeredquiet-*) model=AnsweredQuiet g=answered-quiet ;; mergenag-*) model=MergeNag g=steps-fixtures ;; judgementid-*) model=JudgementId g=steps-fixtures ;; *) continue ;; esac
+        landedge-*) model=LandEdge g=edge ;; forgejoland-*) model=ForgejoLand g=edge ;; runner-*) model=Runner g=edge ;; hook-*) model=Hook g=hook ;; streammove-*) model=StreamMove g=verbs ;; verbfence-*) model=VerbFence g=verbs ;; basered-*) model=BaseRed g=base-red ;; answeredquiet-*) model=AnsweredQuiet g=answered-quiet ;; mergenag-*) model=MergeNag g=steps-fixtures ;; judgementid-*) model=JudgementId g=steps-fixtures ;; *) continue ;; esac
 
     on "$g" || continue
     ( bash "$HERE/check-trace.sh" "$model" "$d" > "$WORK/$name.out" 2>&1; echo $? > "$WORK/$name.code" ) &
