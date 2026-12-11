@@ -36,8 +36,8 @@ type (
 		// Forge is the card's stream's forge (next --json's "forge", ""
 		// none): the pass gives back a card whose forge this worker cannot
 		// work (store.Workable), never taking it.
-		Forge string
-		Gen, Attempt, Score                               int
+		Forge               string
+		Gen, Attempt, Score int
 	}
 	NextResponse struct {
 		Epoch, Width int

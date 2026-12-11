@@ -71,7 +71,7 @@ type wfWalk struct {
 	// race, when set, is the forge the next take's card's stream is set
 	// to between the pass's next and its take.
 	race  string
-	calls []wfCall // the sprint verbs the pass running now ran
+	calls []wfCall        // the sprint verbs the pass running now ran
 	raced map[string]bool // the cards whose Read the race recorded, this pass
 }
 
