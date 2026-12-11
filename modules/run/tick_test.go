@@ -86,12 +86,19 @@ func must(t *testing.T, st store.Store, id string, ws ...store.Write) {
 	}
 }
 
+// githubBeat is a hooked worker row's first heartbeat, as a worker whose
+// environment holds GH_GATE_TOKEN sends it: every forge (store.WorksForge),
+// no tiers and no slots, so nova-config's shape stays (roster.Advertised).
+func githubBeat(row string) store.Write {
+	return store.SetRowLoad{Row: row, Cores: 1, Forges: "forgejo,github,none"}
+}
+
 // seeded is a started sprint with one stream, one producer and alice hooked
 // in as a worker on the roster.
 func seeded(t *testing.T) (*store.Fake, roster.Roster) {
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"}, githubBeat("alice"))
 	must(t, f, "up", store.SetRowState{Row: "alice", State: "up"})
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	ro := roster.Roster{Workers: map[string]roster.Worker{"alice": {Name: "alice", Width: 1, Tiers: []string{"flash", "pro", "heavy", "frontier"}}}}
@@ -153,8 +160,8 @@ func TestTickRaisesSeenForAHookedRow(t *testing.T) {
 	t.Parallel()
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"})
-	must(t, f, "row2", store.PutRow{Name: "bob", Session: "sess-2", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"}, githubBeat("alice"))
+	must(t, f, "row2", store.PutRow{Name: "bob", Session: "sess-2", Role: "worker"}, githubBeat("bob"))
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	all := []string{"flash", "pro", "heavy", "frontier"}
 	ro := roster.Roster{Workers: map[string]roster.Worker{"alice": {Name: "alice", Width: 1, Tiers: all}, "bob": {Name: "bob", Width: 1, Tiers: all}}}
@@ -358,7 +365,7 @@ func TestServeTicksPushesAndLogs(t *testing.T) {
 	t.Parallel()
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"}, githubBeat("bench"))
 	must(t, f, "up", store.SetRowState{Row: "bench", State: "up"})
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	ro, err := NewConfigRoster(&fakeConfigSnapshot{}, noFriends{}, 8)
@@ -398,7 +405,7 @@ func TestServeFirstWhoFailurePlansNothing(t *testing.T) {
 	t.Parallel()
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"}, githubBeat("bench"))
 	must(t, f, "up", store.SetRowState{Row: "bench", State: "up"})
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	ro, err := NewConfigRoster(&fakeConfigSnapshot{}, noFriends{}, 8)
@@ -465,7 +472,7 @@ func TestTickFailedWhoReadIsNoSilence(t *testing.T) {
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
 	for _, n := range []string{"bench", "bench2"} {
-		must(t, f, "row "+n, store.PutRow{Name: n, Session: "sess-" + n, Role: "worker"})
+		must(t, f, "row "+n, store.PutRow{Name: n, Session: "sess-" + n, Role: "worker"}, githubBeat(n))
 		must(t, f, "up "+n, store.SetRowState{Row: n, State: "up"})
 	}
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
@@ -593,7 +600,7 @@ func TestTickDealsNothingWithoutAnActivePolicy(t *testing.T) {
 			f := store.NewFake()
 			must(t, f, "start", store.SetStopped{Stopped: false, Reason: "test"})
 			must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-			must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"})
+			must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"}, githubBeat("alice"))
 			must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 			if c.active {
 				must(t, f, "policy", activePolicy()...)
@@ -626,7 +633,7 @@ func TestTickDealsNothingWithoutAnActivePolicy(t *testing.T) {
 func TestTickDealsNothingToAStaleRow(t *testing.T) {
 	t.Parallel()
 	f, ro := seeded(t)
-	must(t, f, "beat", store.SetRowLoad{Row: "alice", Load1Centi: 100, Cores: 8, SlotsTotal: 8, Tiers: "flash,pro", Version: "v2.0.5"})
+	must(t, f, "beat", store.SetRowLoad{Row: "alice", Load1Centi: 100, Cores: 8, SlotsTotal: 8, Tiers: "flash,pro", Version: "v2.0.5", Forges: "forgejo,github,none"})
 	tk, err := NewTicker(context.Background(), f, &healthy{}, &answering{}, t0)
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +649,7 @@ func TestTickDealsNothingToAStaleRow(t *testing.T) {
 	if s := tk.Snapshot(); s.Cards["p1"].State != "ready" {
 		t.Fatalf("p1 is %s: dealt to a row below the run's release", s.Cards["p1"].State)
 	}
-	must(t, f, "beat at the run's release", store.SetRowLoad{Row: "alice", Load1Centi: 100, Cores: 8, SlotsTotal: 8, Tiers: "flash,pro", Version: "v2.0.6"})
+	must(t, f, "beat at the run's release", store.SetRowLoad{Row: "alice", Load1Centi: 100, Cores: 8, SlotsTotal: 8, Tiers: "flash,pro", Version: "v2.0.6", Forges: "forgejo,github,none"})
 	for i := 3; i < 6; i++ {
 		if _, err := tk.Tick(context.Background(), observe(i)); err != nil {
 			t.Fatal(err)

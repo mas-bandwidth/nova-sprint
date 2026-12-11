@@ -164,6 +164,8 @@ func TestTickSerializesSharedRepoBaseLaneFIFO(t *testing.T) {
 	)
 	s.row("r1", 6, "pro")
 	s.row("r2", 6, "pro", "heavy")
+	s.beat("r1", "forgejo,github,none") // their workers hold GH_GATE_TOKEN
+	s.beat("r2", "forgejo,github,none")
 	s.producer("pm", "s-main", "pro", "a/m")
 	s.producer("pp", "s-py", "pro", "a/p")
 	s.producer("pu", "s-unity", "pro", "a/u")

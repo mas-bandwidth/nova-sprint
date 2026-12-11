@@ -356,11 +356,7 @@ func (t *tick) cleared(j store.Judgement) string {
 	switch j.Kind {
 	case "unserved":
 		served, ai, _ := strings.Cut(j.About, "@") // the tier and routes, then the AI row (unservedAbout)
-		parts := strings.Split(served, "+")        // the tier, then the routes, then the forge
-		forge := ""
-		if l := parts[len(parts)-1]; len(parts) > 1 && strings.HasPrefix(l, forgeMark) {
-			forge, parts = strings.TrimPrefix(l, forgeMark), parts[:len(parts)-1]
-		}
+		parts, forge := splitForge(strings.Split(served, "+")) // the tier, then the routes; the forge
 		for _, n := range t.rowNames {
 			if _, resting := t.rested[n]; resting || (ai != "" && n != ai) { // a resting row serves no deal (serving); a pinned card no other row
 				continue

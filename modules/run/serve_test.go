@@ -44,7 +44,7 @@ func (unreachableGit) LsRemote(context.Context, string, string) (string, bool, e
 func dealable(t *testing.T) *store.Fake {
 	f := started(t)
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "bench", Session: "sess-1", Role: "worker"}, githubBeat("bench"))
 	must(t, f, "up", store.SetRowState{Row: "bench", State: "up"})
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	must(t, f, "ready", store.SetCardState{Card: "p1", State: "ready"})

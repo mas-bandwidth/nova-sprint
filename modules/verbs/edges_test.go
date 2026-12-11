@@ -52,7 +52,11 @@ func TestQueueEmpty(t *testing.T) {
 
 func TestFinishEdgeFailures(t *testing.T) {
 	t.Parallel()
-	withForge := func(s *store.Snapshot) { st := s.Streams["s"]; st.Forge = "github"; s.Streams["s"] = st }
+	withForge := func(s *store.Snapshot) {
+		st, a := s.Streams["s"], s.Rows["alice"]
+		st.Forge, a.Forges = "github", "forgejo,github,none" // alice's worker holds GH_GATE_TOKEN
+		s.Streams["s"], s.Rows["alice"] = st, a
+	}
 	finish := []string{"finish", "p1.w1@1", "--head", head}
 	runCases(t, []tcase{
 		// defect 34: no PR is asked of a card; the landing opens the group's

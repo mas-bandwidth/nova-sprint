@@ -46,7 +46,7 @@ func TestFreshStoreTicksNothingUntilStart(t *testing.T) {
 	t.Parallel()
 	f := store.NewFake()
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"}, githubBeat("alice"))
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	must(t, f, "policy", activePolicy()...)
 	ro := roster.Roster{Workers: map[string]roster.Worker{"alice": {Name: "alice", Width: 1, Tiers: []string{"flash", "pro", "heavy", "frontier"}}}}
@@ -102,7 +102,7 @@ func TestStoppedTickRaisesHookedRow(t *testing.T) {
 	t.Parallel()
 	f := store.NewFake()
 	must(t, f, "stream", store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"})
-	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"})
+	must(t, f, "row", store.PutRow{Name: "alice", Session: "sess-1", Role: "worker"}, githubBeat("alice"))
 	must(t, f, "card", store.PutCard{ID: "p1", Kind: "producer", Stream: "s", Tier: "pro", Brief: "do p1", Paths: []string{"a"}})
 	must(t, f, "policy", activePolicy()...)
 	ro := roster.Roster{Workers: map[string]roster.Worker{"alice": {Name: "alice", Width: 1, Tiers: []string{"flash", "pro", "heavy", "frontier"}}}}

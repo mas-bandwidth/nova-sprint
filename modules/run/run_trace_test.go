@@ -607,8 +607,8 @@ func traceSetup(t *testing.T, f *store.Fake, at time.Time) {
 	}
 	apply("setup-1",
 		store.PutStream{Name: "s", Repo: "https://example.invalid/r.git", Base: "main", Forge: "github"},
-		store.PutRow{Name: "r1", Session: "sess-1", Role: "worker"}, store.SetRowState{Row: "r1", State: "up"},
-		store.PutRow{Name: "r2", Session: "sess-2", Role: "worker"}, store.SetRowState{Row: "r2", State: "up"})
+		store.PutRow{Name: "r1", Session: "sess-1", Role: "worker"}, githubBeat("r1"), store.SetRowState{Row: "r1", State: "up"},
+		store.PutRow{Name: "r2", Session: "sess-2", Role: "worker"}, githubBeat("r2"), store.SetRowState{Row: "r2", State: "up"})
 	apply("setup-policy", activePolicy()...)
 	var ws []store.Write
 	for i, c := range append(slices.Clone(tracked), "p0", "p9") {

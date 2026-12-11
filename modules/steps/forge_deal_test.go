@@ -9,7 +9,7 @@ import (
 
 // beat is row's heartbeat advertising forges (worker.Runner.Forges).
 func (w *world) beat(row, forges string) {
-	w.must("beat", store.SetRowLoad{Row: row, Cores: 2, SlotsTotal: 2, Forges: forges})
+	w.must("beat", store.SetRowLoad{Row: row, Cores: 1, Forges: forges}) // no tiers and no slots: nova-config's shape stays (roster.Advertised)
 }
 
 // TestTickDealsGitHubCardsOnlyToRowsWithTheToken: a card of a github stream

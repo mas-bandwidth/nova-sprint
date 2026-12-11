@@ -137,6 +137,8 @@ func (s *sim) mergedOnce(st string) EdgeRequest {
 	s.t.Helper()
 	s.row("r1", 2, "pro")
 	s.row("r2", 1, "pro", "heavy")
+	s.beat("r1", "forgejo,github,none") // their workers hold GH_GATE_TOKEN: a trial stream's forge is github
+	s.beat("r2", "forgejo,github,none")
 	s.producer("p1", st, "pro", "a/x")
 	s.run(2)
 	s.take("p1.w1")
@@ -545,6 +547,8 @@ func TestTickPromotionInFlightWhenTheStreamLandsOnItsBase(t *testing.T) {
 	s.trialStream("c2", store.StreamLandMain)
 	s.row("r1", 2, "pro")
 	s.row("r2", 2, "pro", "heavy")
+	s.beat("r1", "forgejo,github,none") // their workers hold GH_GATE_TOKEN: a trial stream's forge is github
+	s.beat("r2", "forgejo,github,none")
 	s.producer("p1", "c2", "pro", "a/x")
 	s.producer("p2", "c2", "pro", "b/x")
 	s.run(2)

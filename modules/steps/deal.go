@@ -433,3 +433,12 @@ func unservedAbout(c store.Card, forge string) string {
 	}
 	return about
 }
+
+// splitForge is an unserved judgement's about parts without its forge mark,
+// and the forge it names ("" none).
+func splitForge(parts []string) ([]string, string) {
+	if l := parts[len(parts)-1]; len(parts) > 1 && strings.HasPrefix(l, forgeMark) {
+		return parts[:len(parts)-1], strings.TrimPrefix(l, forgeMark)
+	}
+	return parts, ""
+}
