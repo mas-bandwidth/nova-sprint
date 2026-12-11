@@ -86,7 +86,7 @@ on() {
         { [ "$1" = steps ] && [ "${GROUP#steps-}" != "$GROUP" ]; }
 }
 
-find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'streammove-walk-*' -o -name 'forgejoland-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
+find "$OUT" -mindepth 1 -maxdepth 1 -type d \( -name 'store-fake-*' -o -name 'store-pg-*' -o -name 'card-walk-*' -o -name 'policy-walk-*' -o -name 'steps-walk-*' -o -name 'landedge-walk-*' -o -name 'runner-walk-*' -o -name 'runner-breaker' -o -name 'runner-breaker-*' -o -name 'runner-restart' -o -name 'hook-walk-*' -o -name 'streammove-walk-*' -o -name 'workerforge-walk-*' -o -name 'forgejoland-walk-*' -o -name 'verbfence-walk-*' -o -name 'basered-walk-*' -o -name 'answeredquiet-walk-*' -o -name 'mergenag-walk-*' -o -name 'judgementid-walk-*' \) -exec rm -rf {} +
 export NOVA_TRACE_DIR="$OUT"
 # The walks write disjoint trace dirs, so they run in parallel; each one's
 # exit code is kept and any failure fails the script after all have ended.
