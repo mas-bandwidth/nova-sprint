@@ -81,7 +81,7 @@ type Server struct {
 	Token  string
 	Repos  map[string]*Repo
 	Calls  []string
-	Before func(method, path string) (int, string, bool) // a fault to answer instead (status, message, ok)
+	Before func(method, path string) (int, string, bool) // a fault to answer instead (status, message, ok), or a window before the answer
 	nextID int64
 }
 
@@ -113,13 +113,27 @@ type answer struct {
 
 func msg(status int, m string) answer { return answer{status, map[string]string{"message": m}} }
 
-// RoundTrip answers one request.
+// RoundTrip answers one request. Before, when set, is called first and
+// outside the server's lock, so it may make requests of its own (a test
+// runs another landing in the window before a merge is answered).
 func (s *Server) RoundTrip(req *http.Request) (*http.Response, error) {
+	p := strings.TrimPrefix(req.URL.EscapedPath(), "/api/v1")
+	s.mu.Lock()
+	s.Calls = append(s.Calls, req.Method+" "+p)
+	before, authorized := s.Before, req.Header.Get("Authorization") == "token "+s.Token
+	s.mu.Unlock()
+	var a answer
+	fault := false
+	if before != nil && authorized {
+		if st, m, ok := before(req.Method, p); ok {
+			a, fault = msg(st, m), true
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := strings.TrimPrefix(req.URL.EscapedPath(), "/api/v1")
-	s.Calls = append(s.Calls, req.Method+" "+p)
-	a := s.answer_internal(req, p)
+	if !fault {
+		a = s.answer_internal(req, p)
+	}
 	var raw []byte
 	if a.body != nil {
 		raw, _ = json.Marshal(a.body) // the fake's own values always encode
@@ -130,11 +144,6 @@ func (s *Server) RoundTrip(req *http.Request) (*http.Response, error) {
 func (s *Server) answer_internal(req *http.Request, p string) answer {
 	if req.Header.Get("Authorization") != "token "+s.Token {
 		return msg(http.StatusUnauthorized, "token is required")
-	}
-	if s.Before != nil {
-		if st, m, ok := s.Before(req.Method, p); ok {
-			return msg(st, m)
-		}
 	}
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	for i := range parts {
