@@ -188,3 +188,22 @@ func TestFunctionalCredentialEnvAnswersGitHubOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestFunctionalHasCommit: a commit in the clone is there; a well-formed
+// sha that is no object there, and a blob's sha, are not, with no error;
+// a directory that is no repository is an error, never "not there".
+func TestFunctionalHasCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, workDir, baseSHA, runGit := setupBareAndWorkRepo_internal(t)
+	blob := strings.TrimSpace(runGit(workDir, "hash-object", "-w", "--stdin"))
+	client := New(Config{AuthorName: "Test Author", AuthorEmail: "test@mas-bandwidth.com"})
+	for sha, want := range map[string]bool{baseSHA: true, strings.Repeat("f", 40): false, blob: false} {
+		if got, err := client.HasCommit(ctx, workDir, sha); err != nil || got != want {
+			t.Fatalf("HasCommit(%s) = %v, %v; want %v", sha, got, err, want)
+		}
+	}
+	if _, err := client.HasCommit(ctx, t.TempDir(), baseSHA); err == nil {
+		t.Fatal("HasCommit outside a repository answered without an error")
+	}
+}

@@ -13,13 +13,21 @@ import (
 // another server (an scp-like address, as git takes it).
 const newRepo = "git@git.example:o/r.git"
 
-// settled is the fixtures' sprint with no work in flight: p1's attempt was
-// withdrawn (p1 ready, no head), and p2 waits in review at its head with its
-// read dealt and not taken.
+// settled is the fixtures' sprint held for a move, with no work in flight:
+// p1's attempt was withdrawn (p1 ready, no head), and p2 waits in review at
+// its head with its read dealt and not taken.
 func settled(s *store.Snapshot) {
+	held(s)
 	p1, w1, r1 := s.Cards["p1"], s.Cards["p1.w1"], s.Cards["p2.r1"]
 	p1.State, w1.State, r1.State = "ready", "fail", "ready"
 	s.Cards["p1"], s.Cards["p1.w1"], s.Cards["p2.r1"] = p1, w1, r1
+}
+
+// held holds stream s, as a move needs.
+func held(s *store.Snapshot) {
+	st := s.Streams["s"]
+	st.Held = true
+	s.Streams["s"] = st
 }
 
 // movedWorld is a world from the fixtures' sprint changed by snap, whose
@@ -45,7 +53,7 @@ func TestStreamSetRepoMovesTheStream(t *testing.T) {
 	w := movedWorld(t, func(s *store.Snapshot) {
 		settled(s)
 		st := s.Streams["s"]
-		st.Gates, st.Held = []string{"make check"}, true
+		st.Gates = []string{"make check"}
 		s.Streams["s"] = st
 	}, true)
 	before := w.snap(t)
@@ -135,7 +143,15 @@ func TestStreamSetRepoRefusals(t *testing.T) {
 		exit   int
 		want   []string
 	}{
-		{name: "work in flight at the old address", snap: func(*store.Snapshot) {}, branch: true, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
+		{name: "an unheld stream", snap: func(s *store.Snapshot) {
+			settled(s)
+			st := s.Streams["s"]
+			st.Held = false
+			s.Streams["s"] = st
+		}, branch: true, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
+			want: []string{"stream s is not held; a move needs it held, so no consumer starts at the old repository while it moves",
+				"nova-sprint hold s --reason \"<why>\", then set --repo again, and unhold it after"}},
+		{name: "work in flight at the old address", snap: held, branch: true, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
 			want: []string{"stream s has work in flight at its repository o/r (p1.w1, p2.r1), which would push to and read the old address",
 				"nova-sprint hold p1 p2 --reason \"<why>\", then set --repo again and unhold them"}},
 		{name: "a card merging", snap: merging, branch: true, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
@@ -152,6 +168,9 @@ func TestStreamSetRepoRefusals(t *testing.T) {
 		{name: "a recorded head not there", snap: settled, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
 			want: []string{"1 recorded heads of stream s's cards are not at " + newRepo + ": p2 (sprint/s/p2 at cccccccccccc)",
 				"git push " + newRepo + " <head>:refs/heads/<branch>", "nova-sprint replace <card> --by <card>"}},
+		{name: "a fetch that fails looking for a head", snap: settled, as: "carol", args: []string{"--repo", newRepo}, exit: 2,
+			prep: func(w *world) { w.origin.containsE = errBroken },
+			want: []string{"the clone of " + newRepo + " could not be fetched or read to look for p2's head cccccccccccc (connection refused)", "make " + newRepo + " readable from this host"}},
 		{name: "a branch there at another commit", snap: settled, as: "carol", args: []string{"--repo", newRepo}, exit: 1,
 			prep: func(w *world) { w.origin.tips[newRepo+" sprint/s/p2"] = tip },
 			want: []string{"are not at " + newRepo + ": p2 (sprint/s/p2 at cccccccccccc)"}},
@@ -181,9 +200,10 @@ func TestStreamSetRepoRefusals(t *testing.T) {
 }
 
 // A card that changes between the move's read and its commit refuses the
-// op on its gen; the move reads again, and is refused on what it now reads
-// (a take: work in flight; a head recorded: the heads changed) or commits
-// (an unrelated write: a beat).
+// op on its gen, and an unhold on the stream fence; the move reads again,
+// and is refused on what it now reads (a take: work in flight; a head
+// recorded: the heads changed; the unhold: not held) or commits (an
+// unrelated write: a beat).
 func TestStreamSetRepoFencedOnItsCards(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -194,6 +214,7 @@ func TestStreamSetRepoFencedOnItsCards(t *testing.T) {
 	}{
 		{"a take between", store.SetCardState{Card: "p2.r1", State: "working"}, 1, "stream s has work in flight at its repository o/r (p2.r1)"},
 		{"a head recorded between", store.SetCardHead{Card: "p1", Head: tip}, 1, "the recorded heads of stream s's cards changed since this verb read them"},
+		{"an unhold between", store.SetStreamHeld{Stream: "s", Held: false}, 1, "stream s is not held; a move needs it held"},
 		{"a beat between", aliceBeat, 0, "STREAM s repo=" + newRepo + " (was o/r)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

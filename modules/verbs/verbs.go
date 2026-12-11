@@ -85,6 +85,8 @@ type Answerer interface {
 // address (git.CloneURL of the stream's repo and forge).
 type Origin interface {
 	Tip(ctx context.Context, url, branch string) (sha string, ok bool, err error)
+	// Contains is whether head contains ancestor at url: false when
+	// ancestor is no commit there; an error is the fetch's or git's.
 	Contains(ctx context.Context, url, ancestor, head string) (bool, error)
 	// Tree is every file path at commit sha (git ls-tree -r --name-only).
 	Tree(ctx context.Context, url, sha string) ([]string, error)

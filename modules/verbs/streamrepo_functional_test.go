@@ -77,6 +77,8 @@ func TestFunctionalStreamSetRepoOnPostgreSQL(t *testing.T) {
 		}
 	}
 
+	refused(1, "stream s is not held; a move needs it held", "nova-sprint hold s --reason")
+	apply(store.SetStreamHeld{Stream: "s", Held: true})
 	refused(1, "stream s has work in flight at its repository o/r (p1.w1, p2.r1)", "nova-sprint hold p1 p2 --reason")
 	apply(store.SetCardState{Card: "p1.w1", State: "fail"}, store.SetCardState{Card: "p1", State: "ready"},
 		store.SetCardState{Card: "p2.r1", State: "done"}, store.SetCardState{Card: "p2", State: "merging"})
@@ -91,12 +93,15 @@ func TestFunctionalStreamSetRepoOnPostgreSQL(t *testing.T) {
 	refused(1, "branch main is not at "+newRepo+"'s origin")
 	w.origin.tips[newRepo+" main"] = base
 	refused(1, "1 recorded heads of stream s's cards are not at "+newRepo+": p2 (sprint/s/p2 at cccccccccccc)", "nova-sprint replace <card>")
+	w.origin.containsE = errors.New("fatal: could not read from remote repository")
+	refused(2, "the clone of "+newRepo+" could not be fetched or read to look for p2's head cccccccccccc")
+	w.origin.containsE = nil
 
 	w.origin.tips[newRepo+" sprint/s/p2"] = head
 	before := snap()
 	want(t, w.do("carol", "stream", "set", "s", "--repo", newRepo), 0, "STREAM s repo="+newRepo+" (was o/r) base=main mode=auto forge=none applied at seq", "(p2) keep them")
 	after := snap()
-	if st := after.Streams["s"]; st.Repo != newRepo || st.Base != "main" || st.Pos != 1 || st.Forge != "" {
+	if st := after.Streams["s"]; st.Repo != newRepo || st.Base != "main" || st.Pos != 1 || st.Forge != "" || !st.Held {
 		t.Fatalf("stream %+v, want only its repository changed", st)
 	}
 	if !reflect.DeepEqual(after.Cards, before.Cards) {

@@ -228,13 +228,14 @@ func (l *fakeLander) CreateGroup(_ context.Context, s store.Stream, sha string) 
 }
 
 type fakeOrigin struct {
-	tips     map[string]string // "<clone address> branch" -> sha
-	contains bool
-	tree     []string          // every file at any base (nil: the root only)
-	files    map[string]string // a file's text at any base, by path
-	commits  []git.Commit      // the head's commits since the base (nil: none)
-	commitsE error
-	err      error
+	tips      map[string]string // "<clone address> branch" -> sha
+	contains  bool
+	containsE error             // Contains' own error (a failed fetch), beside err
+	tree      []string          // every file at any base (nil: the root only)
+	files     map[string]string // a file's text at any base, by path
+	commits   []git.Commit      // the head's commits since the base (nil: none)
+	commitsE  error
+	err       error
 }
 
 func (o *fakeOrigin) Commits(context.Context, string, string, string, string) ([]git.Commit, error) {
@@ -242,7 +243,7 @@ func (o *fakeOrigin) Commits(context.Context, string, string, string, string) ([
 }
 
 func (o *fakeOrigin) Contains(context.Context, string, string, string) (bool, error) {
-	return o.contains, o.err
+	return o.contains, cmp.Or(o.containsE, o.err)
 }
 
 func (o *fakeOrigin) Tree(context.Context, string, string) ([]string, error) {

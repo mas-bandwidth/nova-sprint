@@ -44,8 +44,8 @@
 #     HookNever{Replaced,ActsAgain}, beside it, must be violated
 #   StreamMove.tla with StreamMove.cfg (stream set --repo: a stream moved to
 #     another repository)              must pass            (TLC exit 0);
-#     its witnesses StreamMove{NoPin,NoReach} and reach checks
-#     StreamMoveNever{Moved,RefusedPinned,RefusedUnreadable,RefusedUnreachable},
+#     its witnesses StreamMove{NoPin,NoHeld,NoReach} and reach checks
+#     StreamMoveNever{Moved,RefusedUnheld,RefusedPinned,RefusedUnreadable,RefusedUnreachable,Fenced},
 #     each a cfg on StreamMove.tla, must be violated
 #   layer 6: Run.tla with Run.cfg, RunReports.cfg, RunInitiallyStopped.cfg,
 #     RunStopStart.cfg, RunFailover.cfg; RunClear.tla with RunClear.cfg;
@@ -332,10 +332,11 @@ for m in NeverReplaced NeverActsAgain; do
     run "reach-Hook$m" violate . "Hook$m.cfg" Hook.tla 1
 done
 
-# StreamMove's reversed witnesses (a move with work in flight, a move without
-# the heads) and reach checks (a move, and each of its refusals), each a cfg
-# on StreamMove.tla.
-for m in NoPin NoReach NeverMoved NeverRefusedPinned NeverRefusedUnreadable NeverRefusedUnreachable; do
+# StreamMove's reversed witnesses (a move with work in flight, a move of an
+# unheld stream raced by a read cut, a move without the heads) and reach
+# checks (a move, each of its refusals, a fenced commit), each a cfg on
+# StreamMove.tla.
+for m in NoPin NoHeld NoReach NeverMoved NeverRefusedUnheld NeverRefusedPinned NeverRefusedUnreadable NeverRefusedUnreachable NeverFenced; do
     run "witness-StreamMove$m" violate . "StreamMove$m.cfg" StreamMove.tla 1
 done
 

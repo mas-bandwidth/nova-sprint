@@ -143,8 +143,9 @@ func TestHandLandMergesOnlyOnGreen(t *testing.T) {
 // TestHandLandNoForgeRefusesARepoWithCI: a stream with no forge lands by
 // pushing straight onto base, which reads no check, so it is refused when
 // base or the card's head carries CI configuration, and when the trees
-// cannot be read (it cannot tell). With no CI it goes on to merge. git is a
-// fake: no process.
+// cannot be read (it cannot tell), naming what lands it: the forge, or a
+// merge by hand that land records. With no CI it goes on to merge. git is
+// a fake: no process.
 func TestHandLandNoForgeRefusesARepoWithCI(t *testing.T) {
 	t.Parallel()
 	tip, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -155,7 +156,8 @@ func TestHandLandNoForgeRefusesARepoWithCI(t *testing.T) {
 		pushes bool
 		says   []string
 	}{
-		{"workflow on base", map[string][]string{tip: append([]string{".github/workflows/ci.yml"}, plain...), head: plain}, false, []string{".github/workflows/ci.yml", "has CI", "--forge github"}},
+		{"workflow on base", map[string][]string{tip: append([]string{".github/workflows/ci.yml"}, plain...), head: plain}, false, []string{".github/workflows/ci.yml", "has CI", "--forge github",
+			"if not, merge sprint/s1/x onto main yourself once you have seen it green, push main, and nova-sprint land <card> --reason \"<why>\" records the head already on main"}},
 		{"CI added by the card", map[string][]string{tip: plain, head: append([]string{".gitlab-ci.yml"}, plain...)}, false, []string{".gitlab-ci.yml", "has CI"}},
 		{"trees unreadable", map[string][]string{}, false, []string{"cannot tell whether", "not a tree object"}},
 		{"no CI", map[string][]string{tip: plain, head: plain}, true, nil},

@@ -1,7 +1,6 @@
 package verbs
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -147,9 +146,10 @@ func (e *Engine) baseTip(ctx context.Context, s store.Stream, again string) (str
 // stream's base); cards merging have their gate let go and the group built
 // on the new base by the landing's next pass (edges.go land), and cards
 // working finish their attempt on the old base, their heads landing onto
-// the new one. A repository change (a move) is refused while work in
-// flight holds the old address (repoPinned) and unless every recorded head
-// is at the new one (headsAt); tla/StreamMove.tla models it.
+// the new one. A repository change (a move) is refused unless the stream
+// is held (repoHeld), while work in flight holds the old address
+// (repoPinned) and unless every recorded head is at the new one (headsAt);
+// tla/StreamMove.tla models it.
 func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	name := in.arg(0)
 	s, ok := snap.Streams[name]
@@ -209,6 +209,9 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	var heads []repoHead
 	if repo != oldRepo {
+		if err := repoHeld(snap, name); err != nil {
+			return "", err
+		}
 		if err := repoPinned(snap, name); err != nil {
 			return "", err
 		}
@@ -262,10 +265,15 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, api, gates, base, land, repo)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
 		if repo != oldRepo {
-			// the move was admitted on the cards as read: work taken or
-			// landing since, or a head moved, reads again; a card that
-			// changes between this plan and the commit refuses the op
-			// (its gen), and the next plan reads it
+			// the move was admitted on the cards as read, with the stream
+			// held: no deal and no read cut lands while it is (each expects
+			// the stream unheld), and an unhold is a stream write, which
+			// the Streams fence refuses. A card that changes between this
+			// plan and the commit (a report, a hold, a head) refuses the op
+			// on its gen, and the next plan reads it
+			if err := repoHeld(cur, name); err != nil {
+				return store.Op{}, err
+			}
 			if err := repoPinned(cur, name); err != nil {
 				return store.Op{}, err
 			}
@@ -417,6 +425,19 @@ func repoForge(name, repo, forge, verb string) error {
 	return nil
 }
 
+// repoHeld refuses moving stream name unless it is held: a read is cut on
+// a producer in review without moving the producer's gen (card move.go
+// oneRead), so no card fence sees it; the deal and the read cut each
+// expect the stream unheld, so a held stream starts no consumer before the
+// move commits (tla/StreamMove.tla, Break "noheld").
+func repoHeld(snap store.Snapshot, name string) error {
+	if !snap.Streams[name].Held {
+		return refuse("stream "+name+" is not held; a move needs it held, so no consumer starts at the old repository while it moves",
+			"nova-sprint hold "+name+" --reason \"<why>\", then set --repo again, and unhold it after")
+	}
+	return nil
+}
+
 // repoPinned refuses moving stream name while work in flight holds its old
 // address: a consumer working (its take receipt named the clone URL, which
 // the worker pushes and fetches at and refuses to change: runner.go
@@ -496,7 +517,6 @@ func (e *Engine) headsAt(ctx context.Context, s store.Stream, baseTip string, he
 		return RefusalOr(err, broken("git ls-remote of "+url+" failed ("+errText(err)+")", "make "+url+" readable from this host, then set --repo again"))
 	}
 	var missing []string
-	var why error
 	for _, h := range heads {
 		tip, ok := tips[h.Branch]
 		found := ok && tip == h.Head
@@ -504,8 +524,12 @@ func (e *Engine) headsAt(ctx context.Context, s store.Stream, baseTip string, he
 			if found || at == "" {
 				continue
 			}
-			in, err := e.Origin.Contains(ctx, url, h.Head, at)
-			found, why = in, cmp.Or(why, err) // an error is git's: a head absent there, or the fetch
+			// a head absent from the clone is not contained; an error is the
+			// fetch's or git's, and says nothing of the head
+			if found, err = e.Origin.Contains(ctx, url, h.Head, at); err != nil {
+				return RefusalOr(err, broken("the clone of "+url+" could not be fetched or read to look for "+h.Card+"'s head "+short(h.Head)+" ("+errText(err)+")",
+					"make "+url+" readable from this host, then set --repo again"))
+			}
 		}
 		if !found {
 			missing = append(missing, h.Card+" ("+h.Branch+" at "+short(h.Head)+")")
@@ -515,9 +539,6 @@ func (e *Engine) headsAt(ctx context.Context, s store.Stream, baseTip string, he
 		return nil
 	}
 	what := fmt.Sprintf("%d recorded heads of stream %s's cards are not at %s: %s", len(missing), s.Name, url, strings.Join(missing, ", "))
-	if why != nil {
-		what += " (git: " + oneLine(errText(why)) + ")"
-	}
 	return refuse(what, "push each from a clone that has it (git push "+url+" <head>:refs/heads/<branch>), or replace a card whose work is lost (nova-sprint replace <card> --by <card> --reason \"<why>\"), then set --repo again")
 }
 
