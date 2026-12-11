@@ -33,6 +33,10 @@ type (
 		// Tiers are what the harness serves (its adapter's Needs.Tiers),
 		// a comma list in store.Tiers' order: the roster deals by them.
 		Tiers string
+		// Forges are the forges whose streams the worker can work
+		// (store.WorkerForges: github only with GH_GATE_TOKEN), a comma
+		// list in store.Forges' order: the deal and the take go by them.
+		Forges string
 	}
 	// Beater pushes a heartbeat to the sprint (CLISprintClient is one).
 	Beater interface {
@@ -144,7 +148,7 @@ func ParseReserveStatus(out string) (used, total int, err error) {
 // distinct cause so a down store is one line, not one per period.
 func (r *Runner) beat_internal(ctx context.Context, row string) {
 	hb, merr := r.Meter.Sample(ctx)
-	hb.Tiers = r.advertised
+	hb.Tiers, hb.Forges = r.advertised, r.Forges
 	var serr error
 	if hb.Cores > 0 {
 		serr = r.Beater.Beat(ctx, row, hb)

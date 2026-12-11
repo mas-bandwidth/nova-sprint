@@ -33,6 +33,10 @@ var (
 type (
 	ConsumerSummary struct {
 		ID, Producer, Kind, Stream, State, Priority, Head string
+		// Forge is the card's stream's forge (next --json's "forge", ""
+		// none): the pass gives back a card whose forge this worker cannot
+		// work (store.Workable), never taking it.
+		Forge string
 		Gen, Attempt, Score                               int
 	}
 	NextResponse struct {
@@ -286,6 +290,9 @@ func (c *CLISprintClient) Beat(ctx context.Context, row string, hb Heartbeat) er
 		"--cores", strconv.Itoa(hb.Cores), "--slots-used", strconv.Itoa(hb.SlotsUsed), "--slots-total", strconv.Itoa(hb.SlotsTotal)}
 	if hb.Tiers != "" {
 		args = append(args, "--tiers", hb.Tiers)
+	}
+	if hb.Forges != "" {
+		args = append(args, "--forges", hb.Forges)
 	}
 	out, code, err := c.run_internal(ctx, c.argv_internal(args...))
 	return c.classifyCLIError_internal(out, code, err)

@@ -492,6 +492,14 @@ func TestBeat(t *testing.T) {
 	if r := w.snap(t).Rows["alice"]; r.Tiers != "flash,pro" {
 		t.Fatalf("the advertised tiers are kept in the store's order: %q", r.Tiers)
 	}
+	want(t, w.do("alice", "beat", "--load1", "0", "--cores", "8", "--slots-used", "0", "--slots-total", "8", "--forges", "none,github,forgejo"), 0, "applied")
+	if r := w.snap(t).Rows["alice"]; r.Forges != "forgejo,github,none" || r.Tiers != "" {
+		t.Fatalf("the advertised forges are kept in the store's order (and this beat advertised no tiers): %+v", r)
+	}
+	want(t, w.do("alice", "beat", "--load1", "0", "--cores", "8", "--slots-used", "0", "--slots-total", "8", "--forges", "forgejo,none"), 0, "applied")
+	if r := w.snap(t).Rows["alice"]; r.Forges != "forgejo,none" {
+		t.Fatalf("a beat without github takes it back: %q", r.Forges)
+	}
 }
 
 // A beat a worker process runs records that process's build
@@ -523,6 +531,7 @@ func TestBeatRefusals(t *testing.T) {
 		{name: "no cores", as: "alice", args: with("--cores", "0"), exit: 2, want: []string{"--cores takes a whole number, 1 or more"}},
 		{name: "slots over the total", as: "alice", args: with("--slots-used", "5"), exit: 2, want: []string{"--slots-used 5 is more than --slots-total 4"}},
 		{name: "an unknown tier", as: "alice", args: append(with("--load1", "1"), "--tiers", "flash,turbo"), exit: 2, want: []string{"--tiers takes a comma list of flash, pro, heavy, frontier"}},
+		{name: "an unknown forge", as: "alice", args: append(with("--load1", "1"), "--forges", "github,gitlab"), exit: 2, want: []string{"--forges takes a comma list of forgejo, github, none (got github,gitlab)"}},
 		{name: "a flag missing", as: "alice", args: []string{"beat", "--load1", "1"}, exit: 2, want: []string{"--cores takes a whole number"}},
 		{name: "unhooked", as: "dave", args: append([]string{"beat"}, good...), exit: 1, want: []string{"not hooked in: dave unhooked", "nova-sprint hook --as dave --role worker or --role coordinator"}},
 	})
