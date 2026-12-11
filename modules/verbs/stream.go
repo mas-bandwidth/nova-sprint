@@ -1,6 +1,7 @@
 package verbs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -127,23 +128,27 @@ func (e *Engine) baseTip(ctx context.Context, s store.Stream, again string) (str
 	return sha, nil
 }
 
-// runStreamSet is `stream set`: a stream's mode, forge, gates or base, one
-// write each. A change of mode, forge or base is admitted again (its
-// repository, base and group branch); the gates change nothing there. A
-// base change is refused while cards merged onto the old base wait for
-// their promotion to main (it looks for them on the stream's base); cards
-// merging have their gate let go and the group built on the new base by
-// the landing's next pass (edges.go land), and cards working finish their
-// attempt on the old base, their heads landing onto the new one.
+// runStreamSet is `stream set`: a stream's mode, forge, gates, base or
+// repository, one write each. A change of mode, forge, base or repository
+// is admitted again (its repository, base and group branch); the gates
+// change nothing there. A base change is refused while cards merged onto
+// the old base wait for their promotion to main (it looks for them on the
+// stream's base); cards merging have their gate let go and the group built
+// on the new base by the landing's next pass (edges.go land), and cards
+// working finish their attempt on the old base, their heads landing onto
+// the new one. A repository change (a move) is refused while work in
+// flight holds the old address (repoPinned) and unless every recorded head
+// is at the new one (headsAt); tla/StreamMove.tla models it.
 func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	name := in.arg(0)
 	s, ok := snap.Streams[name]
 	if !ok {
 		return "", refuse("no stream "+name, "nova-sprint stream add "+name+" --repo <org/repo>")
 	}
-	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") && !in.has("land") {
-		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, --land, or several")
+	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") && !in.has("land") && !in.has("repo") {
+		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, --land, --repo, or several")
 	}
+	oldRepo, repo := s.Repo, orWord(strings.TrimSpace(in.str("repo")), s.Repo)
 	land, err := streamLand(in, s.Land)
 	if err != nil {
 		return "", err
@@ -186,9 +191,19 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
+	var heads []repoHead
+	if repo != oldRepo {
+		if err := repoForge(name, repo, forge); err != nil {
+			return "", err
+		}
+		if err := repoPinned(snap, name); err != nil {
+			return "", err
+		}
+		heads = repoHeads(snap, name)
+	}
 	var ws []store.Write
-	if base != oldBase { // overwrites repo, base, pos, mode and forge; keeps held and gates
-		ws = append(ws, store.PutStream{Name: name, Repo: s.Repo, Base: base, Pos: s.Pos, Mode: mode, Forge: forge})
+	if base != oldBase || repo != oldRepo { // overwrites repo, base, pos, mode and forge; keeps held and gates
+		ws = append(ws, store.PutStream{Name: name, Repo: repo, Base: base, Pos: s.Pos, Mode: mode, Forge: forge})
 	} else {
 		if mode != orWord(s.Mode, store.StreamAuto) {
 			ws = append(ws, store.SetStreamMode{Stream: name, Mode: mode})
@@ -208,9 +223,13 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s%s unchanged", name, mode, orWord(forge, "none"), landField(land))}, gateLines(gates)...)...), nil
 	}
 	// the stream it makes is admitted as stream add admits one
-	s.Mode, s.Forge, s.Base = mode, forge, base
+	s.Mode, s.Forge, s.Base, s.Repo = mode, forge, base, repo
 	if landing {
-		if _, err := e.admitStream(ctx, s, "set the stream again"); err != nil {
+		tip, err := e.admitStream(ctx, s, "set the stream again")
+		if err != nil {
+			return "", err
+		}
+		if err := e.headsAt(ctx, s, tip, heads); err != nil {
 			return "", err
 		}
 		if err := e.ensureGroup(ctx, s); err != nil {
@@ -224,8 +243,22 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		if err := promotionDue(cur, name, s.Land, land); err != nil {
 			return store.Op{}, err
 		}
-		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, land)
+		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, land, repo)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
+		if repo != oldRepo {
+			// the move was admitted on the cards as read: work taken or
+			// landing since, or a head moved, reads again; a card that
+			// changes between this plan and the commit refuses the op
+			// (its gen), and the next plan reads it
+			if err := repoPinned(cur, name); err != nil {
+				return store.Op{}, err
+			}
+			if now := repoHeads(cur, name); !slices.Equal(now, heads) {
+				return store.Op{}, refuse("the recorded heads of stream "+name+"'s cards changed since this verb read them", "nova-sprint stream set "+name+" --repo "+repo+" again")
+			}
+			op.Expect = append(op.Expect, liveCardGens(cur, name)...)
+			op.Note = "repo " + oldRepo + " -> " + repo
+		}
 		if land != s.Land && land == store.StreamLandBase {
 			// a card of the stream that goes on base after this read (a land
 			// result) asks a promotion: the switch reads again
@@ -244,7 +277,18 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	}
 	line := fmt.Sprintf("STREAM %s mode=%s forge=%s%s applied at seq %d", name, mode, orWord(forge, "none"), landField(land), r.Seq)
 	var moved []string
-	if base != oldBase {
+	if repo != oldRepo {
+		line = fmt.Sprintf("STREAM %s repo=%s (was %s) base=%s mode=%s forge=%s%s applied at seq %d", name, repo, oldRepo, base, mode, orWord(forge, "none"), landField(land), r.Seq)
+		url, _ := git.CloneURL(repo, forge) // admitted above: it has one
+		moved = append(moved, "NOTE every card of "+name+" is taken, finished, read and landed at "+url+" from now on; a process that cannot read it is refused at hook")
+		if len(heads) > 0 {
+			ids := make([]string, len(heads))
+			for i, h := range heads {
+				ids[i] = h.Card
+			}
+			moved = append(moved, "NOTE cards whose recorded heads were found at "+url+" ("+strings.Join(ids, ", ")+") keep them")
+		}
+	} else if base != oldBase {
 		line = fmt.Sprintf("STREAM %s base=%s (was %s) mode=%s forge=%s%s applied at seq %d", name, base, oldBase, mode, orWord(forge, "none"), landField(land), r.Seq)
 		if len(merging) > 0 {
 			moved = append(moved, "NOTE cards merging ("+strings.Join(merging, ", ")+"): the landing lets go of any gate built on "+oldBase+" and builds the group on "+base+" at its next pass")
@@ -333,6 +377,121 @@ func streamChange(name string) func(was, now store.Snapshot) string {
 		}
 		return ""
 	}
+}
+
+// repoForge refuses a repository a stream's forge cannot name: a github
+// stream names its repository <org>/<repo> (gh -R), so a repository on
+// another server is given with --forge none.
+func repoForge(name, repo, forge string) error {
+	if forge == "github" && !git.IsOrgRepo(repo) {
+		return refuse("stream "+name+" lands through github, which names its repository <org>/<repo>, not "+repo,
+			"for a repository on another server, give it with --forge none: nova-sprint stream set "+name+" --repo "+repo+" --forge none")
+	}
+	return nil
+}
+
+// repoPinned refuses moving stream name while work in flight holds its old
+// address: a consumer working (its take receipt named the clone URL, which
+// the worker pushes and fetches at and refuses to change: runner.go
+// jobRemote_internal) or a producer merging (the landing clones the
+// repository once per request and keeps it for every pass: run/edges.go
+// land). Either would act on a repository that is no longer the stream's.
+func repoPinned(snap store.Snapshot, name string) error {
+	var working, merging, holds []string
+	for _, id := range slices.Sorted(maps.Keys(snap.Cards)) {
+		c := snap.Cards[id]
+		switch {
+		case c.Stream != name:
+		case c.Kind != "producer" && c.State == "working":
+			working = append(working, id)
+			holds = append(holds, c.Of)
+		case c.Kind == "producer" && c.State == "merging":
+			merging = append(merging, id)
+		}
+	}
+	slices.Sort(holds)
+	holds = slices.Compact(holds)
+	switch {
+	case len(working) > 0:
+		return refuse("stream "+name+" has work in flight at its repository "+snap.Streams[name].Repo+" ("+strings.Join(working, ", ")+"), which would push to and read the old address",
+			"hold those cards so their attempts are withdrawn (branches and heads kept): nova-sprint hold "+strings.Join(holds, " ")+" --reason \"<why>\", then set --repo again and unhold them")
+	case len(merging) > 0:
+		return refuse("stream "+name+" has cards merging ("+strings.Join(merging, ", ")+"), whose landing would land them at the old address",
+			"let the landing settle them (landed, or a land judgement answered: nova-sprint judge), then set --repo again")
+	}
+	return nil
+}
+
+// repoHead is a card's recorded head on its branch, which a move needs at
+// the new repository.
+type repoHead struct{ Card, Branch, Head string }
+
+// repoHeads is every producer of stream name that is not landed or failed
+// and has a recorded head, by id: the work a move carries.
+func repoHeads(snap store.Snapshot, name string) []repoHead {
+	var out []repoHead
+	for _, id := range slices.Sorted(maps.Keys(snap.Cards)) {
+		c := snap.Cards[id]
+		if c.Stream == name && c.Kind == "producer" && c.Head != "" && c.State != "landed" && c.State != "fail" {
+			out = append(out, repoHead{Card: id, Branch: branchOf(snap, c), Head: c.Head})
+		}
+	}
+	return out
+}
+
+// liveCardGens fences a move on every card of stream name that is not
+// final: a deal, a take, a report or a hold between the plan and the
+// commit refuses the op.
+func liveCardGens(snap store.Snapshot, name string) []store.Expect {
+	var out []store.Expect
+	for _, id := range slices.Sorted(maps.Keys(snap.Cards)) {
+		if c := snap.Cards[id]; c.Stream == name && !slices.Contains([]string{"landed", "fail", "done"}, c.State) {
+			out = append(out, store.CardGen{Card: id, Gen: c.Gen})
+		}
+	}
+	return out
+}
+
+// headsAt refuses moving stream s unless every head is at its new
+// repository: the tip of its branch there, or an ancestor of that tip or of
+// the base tip baseTip. One ls-remote of the card branches; a clone's fetch
+// only for a head that is not a tip.
+func (e *Engine) headsAt(ctx context.Context, s store.Stream, baseTip string, heads []repoHead) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	url, err := streamURL(s)
+	if err != nil {
+		return err
+	}
+	tips, err := e.Origin.Branches(ctx, url, "sprint/"+s.Name+"/")
+	if err != nil {
+		return RefusalOr(err, broken("git ls-remote of "+url+" failed ("+errText(err)+")", "make "+url+" readable from this host, then set --repo again"))
+	}
+	var missing []string
+	var why error
+	for _, h := range heads {
+		tip, ok := tips[h.Branch]
+		found := ok && tip == h.Head
+		for _, at := range []string{tip, baseTip} {
+			if found || at == "" {
+				continue
+			}
+			in, err := e.Origin.Contains(ctx, url, h.Head, at)
+			found, why = in, cmp.Or(why, err) // an error is git's: a head absent there, or the fetch
+		}
+		if !found {
+			missing = append(missing, h.Card+" ("+h.Branch+" at "+short(h.Head)+")")
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	what := fmt.Sprintf("%d recorded heads of stream %s's cards are not at %s: %s", len(missing), s.Name, url, strings.Join(missing, ", "))
+	if why != nil {
+		what += " (git: " + oneLine(errText(why)) + ")"
+	}
+	return refuse(what, "push each from a clone that has it (git push "+url+" <head>:refs/heads/<branch>), or replace a card whose work is lost (nova-sprint replace <card> --by <card> --reason \"<why>\"), then set --repo again")
 }
 
 // streamGates is --gate over the stream's own gates: each given one
