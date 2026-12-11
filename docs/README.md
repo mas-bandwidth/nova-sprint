@@ -644,8 +644,10 @@ nova-secrets exec --only FORGEJO_TOKEN_<HOST> -- nova-sprint stream add '<stream
 the API's host upper-cased, other characters `_`. The run needs the same
 secret among its keys. The base must be protected on Forgejo: it must require
 the status checks its workflows post, named `<workflow> / <job> (<event>)`,
-and block the merge of an outdated branch. Forgejo has no merge queue, so that
-protection is the landing's gate ([LANDING.md](LANDING.md#a-stream-on-forgejo-2026-12-11)). The default `auto`
+and block the merge of an outdated branch; a stream that lands on main from
+another base needs the default branch protected the same way. Forgejo has no
+merge queue, so the landing merges onto one base at a time in its process and
+reads the base live before each merge ([LANDING.md](LANDING.md#a-stream-on-forgejo-2026-12-11)). The default `auto`
 mode selects single or grouped landing as appropriate; `group` is accepted and
 behaves as `auto`, and `hand` leaves landing to the coordinator. A card is
 landed when its work is on the repository's default branch: on a `--base` that
