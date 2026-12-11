@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
 	"os"
@@ -97,6 +98,14 @@ type PRInfo struct {
 	BaseRef   string `json:"baseRefName"`
 	Mergeable string `json:"mergeable"`
 }
+// ErrBehind is a merge the forge refused because the head does not
+// contain the base's tip: the base moved after the gate (Forgejo's
+// block-on-outdated-branch protection says so; GitHub's merge never
+// does). The landing reads it as base_moved and gates again on the new
+// tip, never as a refusal for the coordinator (LANDING.md, "A stream on
+// Forgejo").
+var ErrBehind = errors.New("the head is behind the base: the base moved after the gate")
+
 type FaultError struct {
 	Kind             FaultKind
 	Identity, Reason string

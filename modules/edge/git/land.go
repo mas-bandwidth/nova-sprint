@@ -591,6 +591,10 @@ func gateAndMerge_internal(ctx context.Context, g Git, fg forge.Forge, req LandR
 		return res, nil
 	}
 	sha, err := fg.Merge(ctx, req.Repo, pr.Number, res.GatedSHA)
+	if errors.Is(err, forge.ErrBehind) { // the forge's own outdated block (Forgejo): another landing merged first
+		res.Outcome, res.Reason = OutcomeBaseMoved, "the forge refused the merge of "+res.PR+" onto a base that moved after the gate: "+edge.RedactN(err.Error(), edge.FailureMax)
+		return res, nil
+	}
 	if err != nil {
 		res.Outcome, res.Reason = OutcomeRefused, "GitHub refused the merge of "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
 		return res, nil
