@@ -53,12 +53,6 @@ A change that needs to break one of them is Glenn's decision, asked first.
 
 ## Change nova-sprint
 
-Before contributing, read the [Contributor Assignment Agreement](https://github.com/mas-bandwidth/.github/blob/main/CAA.md).
-It assigns copyright in the contribution to Más Bandwidth LLC and grants you a
-license to use your own contribution; the agreement gives the full terms.
-The repository's [contributor check](.github/workflows/cla.yml) requires the
-applicable author signatures; use the authorized commit identity.
-
 Read [the test instructions](docs/TESTING.md) and the relevant source before editing.
 The [layer map](docs/SEAMS.md) and the [card contract](docs/CARD-CONTRACT.md)
 explain the boundaries. Keep changes scoped and preserve existing work.
