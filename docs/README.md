@@ -632,7 +632,20 @@ sprint_env nova-sprint stream add '<stream>' --repo '<org>/<repo>' --base '<base
 ```
 
 Use the GitHub forge when you want the engine to open PRs and check CI. Without
-it, a stream has no PR/CI integration and lands by hand. The default `auto`
+it, a stream has no PR/CI integration and lands by hand. A repository on a
+Forgejo instance uses `--forge forgejo`, named by its clone URL with the
+instance's API:
+
+```sh
+nova-secrets exec --only FORGEJO_TOKEN_<HOST> -- nova-sprint stream add '<stream>' --repo 'https://<host>/<org>/<repo>.git' --base '<base-branch>' --forge forgejo --api 'https://<host>/api/v1'
+```
+
+`FORGEJO_TOKEN_<HOST>` is your seat's Forgejo access token for that instance:
+the API's host upper-cased, other characters `_`. The run needs the same
+secret among its keys. The base must be protected on Forgejo: it must require
+the status checks its workflows post, named `<workflow> / <job> (<event>)`,
+and block the merge of an outdated branch. Forgejo has no merge queue, so that
+protection is the landing's gate ([LANDING.md](LANDING.md#a-stream-on-forgejo-2026-12-11)). The default `auto`
 mode selects single or grouped landing as appropriate; `group` is accepted and
 behaves as `auto`, and `hand` leaves landing to the coordinator. A card is
 landed when its work is on the repository's default branch: on a `--base` that

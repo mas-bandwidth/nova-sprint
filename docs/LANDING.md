@@ -400,8 +400,9 @@ gate. The card machine has no base, so a switch changes no card state.
 
 `nova-sprint stream set <s> --repo <r>` moves a stream to another
 repository, for example after the old one moved to another server. Give
-`<r>` as `<org>/<repo>` with forge github, or as a clone URL or path with
-`--forge none` (a stream on another server has no PR or CI and lands by
+`<r>` as `<org>/<repo>` with forge github, as a clone URL with `--forge
+forgejo --api https://<host>/api/v1` (a Forgejo instance: next section), or
+as a clone URL or path with `--forge none` (a stream on another server has no PR or CI and lands by
 hand: a tree that carries CI configuration is never pushed onto by
 `nova-sprint land`, so merge the card's branch onto the base yourself once
 you have seen it green, push, and `nova-sprint land <card>` records the
@@ -432,6 +433,95 @@ report or a head written meanwhile): either makes it read again.
 (`InFlightAtStream`, `HeadsAtStream`; the witness `StreamMoveNoHeld` is a
 read cut raced past an unheld move), bound to the code by
 `streammove-walk-<seed>` traces.
+
+### A stream on Forgejo (2026-12-11)
+
+A repository on a Forgejo instance (robotgamedevelopers' private
+repositories on robothub, mas-bandwidth's on mashub) lands as a github
+stream does: the same ladder, the same `LandPass`, through the forge
+interface (`forge.Forge`) implemented over Forgejo's REST API
+(`modules/edge/forgejo`). Forgejo Actions runs the repository's own
+`.github/workflows/`, so the workflows stay; with `--forge none` a tree
+that carries them is never pushed onto by `land`.
+
+```sh
+nova-sprint stream add <s> --repo https://<host>/<org>/<repo>.git --forge forgejo --api https://<host>/api/v1
+nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<host>/api/v1   # a held stream moved onto it
+```
+
+- **The repository is its clone URL; the API is its own flag.** git clones
+  the URL as given (https, or `ssh://git@<host>/...` with this host's ssh
+  key: the sprint adds no git credential for a Forgejo host); the API's
+  `<owner>/<repo>` is the URL's path. `--api` is required with forgejo,
+  refused with github or none, kept while the forge stays forgejo,
+  changed alone by `stream set --api`, and dropped when the stream leaves
+  forgejo. It is not derived from the URL, because the clone host may be
+  an ssh alias or another name than the web host (git-robot's web and API
+  are robothub). The store keeps it as `streams.forge_api` (round 35).
+- **The seat's token.** Every call is made as this process's seat, with
+  its Forgejo access token from the environment variable
+  `FORGEJO_TOKEN_<HOST>`: the API's host (and port) upper-cased, every
+  other character `_` (`FORGEJO_TOKEN_ROBOTHUB_ROBOTGAMEDEVELOPERS_AI`,
+  `FORGEJO_TOKEN_MASHUB_MAS_BANDWIDTH_COM`), one per instance. Keep it as
+  the seat's secret of that name and hand it to nova-sprint with
+  `nova-secrets exec`; the run's service lists it among sprint-run's keys
+  (setup accepts any `FORGEJO_TOKEN_*` there). The token goes only in the
+  `Authorization` header (a redirect to another host drops it), is held in
+  memory only, and is redacted from any message that echoes it. A missing
+  token is a refusal naming the variable and how to supply it; in the run,
+  a land request of that stream ends `fault`, naming it.
+- **Admission is the gate's proof.** `stream add`, `stream set` and `check`
+  refuse a forgejo stream unless the seat can write the repository and
+  the base's protection rule (the rule named for the branch, else the first
+  glob that matches) requires at least one status check and blocks the
+  merge of an outdated branch. Forgejo shows protections to repository
+  admins only, so the seat must be one. Forgejo names an Actions check
+  `<workflow> / <job> (<event>)` (`ci / test (pull_request)`), so the
+  rule's list is written fresh in those names, not copied from GitHub.
+- **The land gate is Forgejo's required status checks.** The landing reads
+  a head's commit statuses (the newest of each context, every page) as it
+  reads a GitHub rollup: `success` green; `skipped` green with nothing run
+  (all skipped is no verdict); `pending` pending; `failure` red, except a
+  job Actions cancelled ("Has been cancelled": stopped, no verdict);
+  `error` and `warning` no verdict. It merges a green head with
+  `head_commit_id`, by the first style the repository allows (merge,
+  squash, rebase). Forgejo then applies the base's protection itself: it
+  refuses unless the required checks are `success` on the head as it is
+  now, the head contains the base's tip, and the head is still the one
+  gated. The sprint never sends `force_merge`, so an admin seat is bound
+  too.
+- **Serial landing with no merge queue.** The landing reads the base tip
+  just before its merge call, but another stream's merge can land in
+  between. Forgejo's block-on-outdated-branch closes that window: its
+  refusal ("The head branch is behind the base branch") comes back as
+  `forge.ErrBehind`, which the landing reads as `base_moved`, asked again
+  and gated on the new tip, never a judgement. A hand landing (`land`) says
+  to merge the base in. A merge refused for its checks or a moved head is
+  `merge_refused`, the coordinator's.
+- **What the API cannot do.** Forgejo's API has no way to cancel or rerun an
+  Actions run or to read a job's log. So the landing lists no runs to
+  cancel (`Runs` is none, and a kept gate is read to its verdict), a
+  rerun of a stopped check is a fault that names its page, and a red
+  check's lines name the page instead of quoting it.
+
+`tla/ForgejoLand.tla` models it. Landers land heads onto one base with no
+merge queue; a pass gates a green head containing the base tip; and
+Forgejo answers the merge later, in its own order, while pushes, check
+results and other merges come between. `NeverMergedRed`,
+`NeverMergedUngated` and `NeverMergedOutdated` (serial landing: what CI
+passed is what lands) hold for two and three landers. The reversed
+witnesses break each in turn: `ForgejoLandNoOutdated` (no
+block-on-outdated-branch), `ForgejoLandNoHead` (no `head_commit_id`) and
+`ForgejoLandLaxNoCheck` (a landing that gates a pending head, with no
+required checks). `ForgejoLandLax` (the same landing bug with the checks
+required) passes, so the forge holds the gate alone. Reach checks show
+each answer, two landings gated at once, and every lander merged. The code
+is bound by `forgejoland-walk-<seed>` traces
+(`modules/edge/git/forgejo_trace_test.go`: `LandPass` for two streams
+through `forgejo.Client` and `forgejotest`, Forgejo in memory, over the git
+fake, with the other stream's landing run inside the window before a
+merge is answered), and the breaker `forgejoland-breaker` (a merge
+accepted behind the base) is refused.
 
 ### Requests rebuilt, nothing unexplained
 
@@ -730,6 +820,14 @@ the walk), checked by `tla/check-trace.sh LandEdge`.
   coordinator sees no judgement for it (each pass is asked again). Not
   seen live yet; the fix would be a policy choice (merge a green gate whose
   base moved by a fast-forward-safe rule, or hold other landings).
+- **A forgejo stream's red base opens no base-red judgement.** The base
+  watch (`run/basewatch.go`) reads github streams only; a forgejo
+  stream's landing still reads the base tip's checks on a red pass
+  (shared red), but nothing watches the base between landings.
+- **Forgejo's mergeable is read as UNKNOWN when false.** Forgejo says
+  neither "checking" nor "conflicting" apart from false; a gated head
+  contains the base tip, so it cannot conflict while that tip stands, and
+  the landing waits (pending) rather than judging a conflict.
 - **The kept gate is in memory.** A restart mid-landing builds on the tip
   as it is, once.
 
@@ -743,7 +841,7 @@ the walk), checked by `tla/check-trace.sh LandEdge`.
   record; `modules/store/landings.go`: the reasons (`landed on main`, `on
   base`), `BaseMerge`; `modules/store/pg.go` `migrateLanded`: the store's
   migration.
-- Layer 4 (`modules/edge/git/land.go` `LandPass` and `PromotePass`; `Git.Main`; `modules/edge/forge` PR, Checks, Merge,
+- Layer 4 (`modules/edge/git/land.go` `LandPass` and `PromotePass`; `Git.Main`; `modules/edge/forge` (and `modules/edge/forgejo` for a forgejo stream) PR, Checks, Merge,
   FailedLines): one pass of either automatic rung, a red one with the base
   tip's own red beside it; `modules/edge/git/git.go`: the
   group branch's name and its blockers.

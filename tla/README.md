@@ -1813,3 +1813,53 @@ The breaker (`tla/traces/judgementid-breaker`, a committed fixture,
 `TestJudgementIdTraceRefusesDivergence`) is the collided store, its deadline,
 and the tick as the first planner left it: its op invalid, the store as it
 was. Refused at 3 of 3 (Tick).
+
+# The landing on Forgejo (ForgejoLand.tla, layer 4)
+
+`ForgejoLand.tla` models a forgejo stream's landing (docs/LANDING.md, "A
+stream on Forgejo"). Several landers, each a stream landing one head, land
+onto one base with no merge queue. `base` counts the merges onto the base
+(its tip). Each head contains the base tip `on[l]`, is at version `ver[l]`
+(a push or a rebuild makes a new head), and has the checks `ci[l]` (none,
+pending, green, red). `Pass(l)` is one `LandPass` up to its merge call. A
+head that does not contain the base tip is rebuilt on it (rung 2's group
+branch); otherwise the pass ends on its checks, and a green head is gated
+(`gated`, `gver`). `Merge(l)` is Forgejo's answer, a later step, with any
+push, check result or other lander's merge in between. Forgejo answers in
+its own order: required checks on the head as it is now (`checks`), the
+outdated block (`behind`, which the landing reads as base_moved), then
+`head_commit_id` (`head`). Otherwise it merges (`ok`).
+
+Invariants: `NeverMergedRed`, `NeverMergedUngated` and `NeverMergedOutdated`
+(serial landing: every merge was of a head containing the tip it merged
+onto). `Break` names the reversed witnesses: `nooutdated`, `nohead` and
+`laxnocheck` break them in turn. `lax`, a landing that gates a pending
+head while Forgejo still requires the checks, must pass: the forge holds
+the gate by itself. Reach checks: `ForgejoLandNever{Merged,Behind,
+RefusedHead,RefusedChecks,TwoGated,AllMerged}`.
+
+Trace validation: `modules/edge/git/forgejo_trace_test.go`
+`TestForgejoLandTraceWalk` (`forgejoland-walk-<seed>`, 32 seeds per commit,
+128 nightly) runs `LandPass` for streams a and b through `forgejo.Client`
+against `forgejotest` over the git fake. The fake's hook on the merge call
+is the window: it records the gate, then pushes the head, posts checks, or
+runs the other stream's whole pass before Forgejo answers.
+`ForgejoLandTrace.tla` checks each walk with `ForgejoLandTrace.cfg`. The
+breaker `forgejoland-breaker` is a committed fixture: a merged in b's
+window, then refused behind, forged as accepted. It is refused at its last
+record.
+
+Results, tla2tools v1.8.0 (the CI jar, sha256 7a0a1e90...) on hetzner2,
+2026-12-11:
+
+| run | expect | result |
+|---|---|---|
+| ForgejoLand (2 landers, MaxVer 4) | pass | no error, 14,981 distinct states |
+| ForgejoLandThree (3 landers) | pass | no error, 1,647,377 distinct states |
+| ForgejoLandLax | pass | no error, 22,320 distinct states |
+| ForgejoLandNoOutdated | violate | NeverMergedOutdated violated |
+| ForgejoLandNoHead | violate | NeverMergedUngated violated |
+| ForgejoLandLaxNoCheck | violate | NeverMergedRed violated |
+| ForgejoLandNever{Merged,Behind,RefusedHead,RefusedChecks,TwoGated,AllMerged} | violate | each violated |
+| forgejoland-walk-1..128 | matched | TRACE OK, all 128 |
+| forgejoland-breaker | forbidden at 7 | TRACE REFUSED at 7 of 7 |
