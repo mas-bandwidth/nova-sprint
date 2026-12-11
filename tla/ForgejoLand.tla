@@ -37,10 +37,18 @@
 (* results, rechecks and outside merges come (the lock holds this          *)
 (* process's other landers back).                                          *)
 (*                                                                         *)
+(* Hand: the landers landed by hand (nova-sprint land, a judgement         *)
+(* answered land), each in a process of its own: not serial with the run's *)
+(* landers or each other. A hand landing refuses a head that does not      *)
+(* contain the base tip ("handrefused"), and merges through the same live  *)
+(* read and first-parent check, so a race with the run's merges is a       *)
+(* reported incident.                                                      *)
+(*                                                                         *)
 (* NeverMergedRed: every merge was of a head whose checks were green.      *)
 (* NeverMergedUngated: every merge was of the head the landing gated.      *)
-(* NeverMergedOutdated (serial landing): with no outside merges, every     *)
-(* merge was of a head that contained the tip it merged onto.              *)
+(* NeverMergedOutdated (serial landing): with no outside merges and no     *)
+(* hand landings, every merge was of a head that contained the tip it      *)
+(* merged onto.                                                            *)
 (* NeverUnreported: a merge onto any other tip is reported.                *)
 (*                                                                         *)
 (* Break names a reversed witness (ForgejoLand*.cfg, run by ci-tlc.sh):    *)
@@ -48,7 +56,9 @@
 (* stored count the only outdated check) breaks NeverMergedOutdated;       *)
 (* "noverify" (no first-parent check) breaks NeverUnreported; "nohead" (no *)
 (* head_commit_id) breaks NeverMergedUngated; "laxnocheck" (a landing that *)
-(* gates a pending head, and no required checks) breaks NeverMergedRed.    *)
+(* gates a pending head, and no required checks) breaks NeverMergedRed;    *)
+(* "handplain" (the hand landing before this fix: plain Merge, no tip      *)
+(* check, no live read, no parent check) breaks NeverUnreported.           *)
 (* "lax" alone (the same landing bug, the checks required) must pass.      *)
 (* ForgejoLandNever*.cfg are reach checks. ForgejoLandTrace.tla binds the  *)
 (* code (modules/edge/git/forgejo_trace_test.go).                          *)
@@ -59,11 +69,12 @@ CONSTANTS
   Landers,     \* the streams of this process landing onto the base, one head each
   MaxVer,      \* the most versions a head reaches (pushes and rebuilds)
   MaxOutside,  \* the most merges onto the base from outside this process
+  Hand,        \* the landers landed by hand, each from a process of its own
   Break        \* "none", or the reversed witness (above)
 
 N      == Cardinality(Landers) + MaxOutside
 CIs    == {"none", "pending", "green", "red"}
-Saids  == {"none", "pushed", "ci", "rechecked", "outside", "rebuilt", "absent", "pending", "red", "gated",
+Saids  == {"none", "pushed", "ci", "rechecked", "outside", "rebuilt", "handrefused", "absent", "pending", "red", "gated",
            "moved", "locked", "ok", "incident", "checks", "behind", "head"}
 Merges == [l : Landers, on : 0..N, at : 0..N, ver : 1..MaxVer, gver : 0..MaxVer, ci : CIs, reported : BOOLEAN]
 
@@ -157,10 +168,18 @@ Gates(l) == ci[l] = "green" \/ (Break \in {"lax", "laxnocheck"} /\ ci[l] = "pend
 \* One pass of the landing, up to MergeOnto. A rebuild's pull is the group
 \* branch's: opened at the first rebuild (its count computed then: not
 \* behind), the same pull after (its count as it was).
+\* A hand landing that does not contain the base tip is refused (merge the
+\* base in first); it never rebuilds. The plain hand landing of before
+\* ("handplain") checked nothing of the kind.
+HandPlain(l) == Break = "handplain" /\ l \in Hand
+
 Pass(l) ==
   /\ ~done[l]
   /\ ~gated[l]
-  /\ IF on[l] # base
+  /\ IF l \in Hand /\ on[l] # base /\ ~HandPlain(l)
+       THEN /\ said' = "handrefused"
+            /\ UNCHANGED <<on, ver, ci, rung2, stale, gated, gver>>
+     ELSE IF on[l] # base /\ l \notin Hand
        THEN /\ ver[l] < MaxVer
             /\ on' = [on EXCEPT ![l] = base]
             /\ ver' = [ver EXCEPT ![l] = @ + 1]
@@ -181,12 +200,13 @@ Pass(l) ==
   /\ UNCHANGED <<base, outside, locked, done, merged>>
 
 \* MergeOnto takes the base's lock and reads the base live ("nolock": the
-\* code before, neither).
+\* code before, neither). The lock is the run's process's: a hand landing
+\* takes none that holds the run back, nor does the run hold it.
 Lock(l) ==
   /\ gated[l]
   /\ ~locked[l]
-  /\ Break = "nolock" \/ \A o \in Landers : ~locked[o]
-  /\ IF Break # "nolock" /\ on[l] # base
+  /\ Break = "nolock" \/ l \in Hand \/ \A o \in Landers \ Hand : ~locked[o]
+  /\ IF Break # "nolock" /\ ~HandPlain(l) /\ on[l] # base
        THEN /\ gated' = [gated EXCEPT ![l] = FALSE]
             /\ said' = "moved"
             /\ UNCHANGED locked
@@ -201,6 +221,8 @@ ChecksRefuse(l) == Break # "laxnocheck" /\ ci[l] # "green"
 HeadMoved(l)    == Break # "nohead" /\ ver[l] # gver[l]
 OffBase(l)      == on[l] # base
 
+Reports(l)      == Break # "noverify" /\ ~HandPlain(l)
+
 Commit(l) ==
   /\ locked[l]
   /\ locked' = [locked EXCEPT ![l] = FALSE]
@@ -208,11 +230,11 @@ Commit(l) ==
   /\ CASE ChecksRefuse(l) -> said' = "checks" /\ UNCHANGED <<base, done, merged>>
        [] stale[l]        -> said' = "behind" /\ UNCHANGED <<base, done, merged>>
        [] HeadMoved(l)    -> said' = "head" /\ UNCHANGED <<base, done, merged>>
-       [] OTHER           -> /\ said' = IF OffBase(l) /\ Break # "noverify" THEN "incident" ELSE "ok"
+       [] OTHER           -> /\ said' = IF OffBase(l) /\ Reports(l) THEN "incident" ELSE "ok"
                              /\ base' = base + 1
                              /\ done' = [done EXCEPT ![l] = TRUE]
                              /\ merged' = merged \cup {[l |-> l, on |-> on[l], at |-> base, ver |-> ver[l], gver |-> gver[l], ci |-> ci[l],
-                                                        reported |-> OffBase(l) /\ Break # "noverify"]}
+                                                        reported |-> OffBase(l) /\ Reports(l)]}
   /\ UNCHANGED <<outside, on, ver, ci, rung2, stale, gver>>
 
 Next ==
@@ -235,6 +257,7 @@ NeverBehind        == said # "behind"
 NeverRefusedHead   == said # "head"
 NeverRefusedChecks == said # "checks"
 NeverIncident      == said # "incident"
+NeverHandRefused   == said # "handrefused"
 NeverTwoGated      == Cardinality({l \in Landers : gated[l]}) < 2
 NeverAllMerged     == \E l \in Landers : ~done[l]
 =============================================================================

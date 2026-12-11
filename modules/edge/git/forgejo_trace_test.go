@@ -481,6 +481,7 @@ const forgejoLandTraceCfg = `CONSTANTS
   Landers = {"a", "b"}
   MaxVer = 4
   MaxOutside = 1
+  Hand = {}
   Break = "none"
 
 SPECIFICATION TraceSpec

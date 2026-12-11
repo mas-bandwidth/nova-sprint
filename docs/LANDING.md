@@ -520,7 +520,19 @@ nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<hos
   or another sprint) can land between the live read and the merge; then
   the card is landed (it is on the base) and the run reports an incident
   (an edge fault naming the merge and its first parent). The lock is
-  in-process: two processes landing onto one base are not serial.
+  in-process, keyed on the instance and the repository's `<owner>/<repo>`
+  in lower case, so a stream's https and ssh URLs share it: two processes
+  landing onto one base are not serial.
+- **A hand landing** (`nova-sprint land`, a judgement answered land) runs in
+  its own process, so it is not serial with the run. On Forgejo it
+  refuses a head that does not contain the base tip it read (merge the base
+  in first), then merges through the same `MergeOnto`: the base read live
+  just before the merge call (a base that moved is a refusal), and the
+  merge's first parent checked. A run's merge that lands between the live
+  read and the hand merge makes the card landed, with an `INCIDENT` line
+  on stderr naming the head, the merge and the gated tip. "Please try
+  again later" is a refusal to land it again in a minute. The live read
+  keeps a base's slashes (`branches/sprint/<ws>`, never `%2F`).
 - **Forgejo's answers.** Forgejo's own outdated refusal ("The head branch is
   behind the base branch") is `forge.ErrBehind`. The landing reads the base
   again: if it moved, the outcome is `base_moved`; if it did not (the
@@ -549,7 +561,10 @@ witness breaks one: `ForgejoLandNoLock` is the code before this fix, with
 Forgejo's stored count as the only outdated check, and breaks
 `NeverMergedOutdated`; `ForgejoLandNoVerify` breaks `NeverUnreported`;
 `ForgejoLandNoHead` breaks `NeverMergedUngated`; and
-`ForgejoLandLaxNoCheck` breaks `NeverMergedRed`. `ForgejoLandLax` (a
+`ForgejoLandLaxNoCheck` breaks `NeverMergedRed`; `ForgejoLandHandPlain` (the
+hand landing before: a plain merge, no tip, live or parent check) breaks
+`NeverUnreported`, which `ForgejoLandHand` (a hand landing beside two of
+the run's) holds. `ForgejoLandLax` (a
 landing that gates a pending head, the checks still required) passes, so
 the forge holds the check gate alone. The code is bound by
 `forgejoland-walk-<seed>` traces (`modules/edge/git/forgejo_trace_test.go`:

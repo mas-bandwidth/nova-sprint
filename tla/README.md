@@ -1834,12 +1834,18 @@ the stored count (`behind`), `head_commit_id` (`head`). Otherwise it
 merges onto the base as it is then, and the first-parent check reports a
 merge off the gated tip (`incident`).
 
-Invariants: `NeverMergedRed`, `NeverMergedUngated`, `NeverMergedOutdated`
-(with no outside merges) and `NeverUnreported`. Reversed witnesses:
+`Hand` are landers landed by hand (`nova-sprint land`), each from a
+process of its own, so the run's lock does not hold them: a hand landing
+refuses a head that does not contain the base tip (`handrefused`) and
+merges through the same live read and first-parent check (the coordinator's
+re-review of 9a4cc0add). Invariants: `NeverMergedRed`, `NeverMergedUngated`,
+`NeverMergedOutdated` (with no outside merges and no hand landings) and
+`NeverUnreported`. Reversed witnesses:
 `nolock` (the code before the lock and the live read, with Forgejo's stored
 count as the only outdated check; the cold review of 8e8b3e4eb) breaks
 `NeverMergedOutdated`; `noverify` breaks `NeverUnreported`; `nohead` and
-`laxnocheck` break the other two. `lax` (a landing that gates a pending
+`laxnocheck` break the other two; `handplain` (the hand landing before
+the fix) breaks `NeverUnreported`. `lax` (a landing that gates a pending
 head, the checks still required) must pass. Reach checks:
 `ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,
 TwoGated,AllMerged}`.
@@ -1867,6 +1873,9 @@ Results, tla2tools v1.8.0 (the CI jar, sha256 7a0a1e90...) on hetzner2,
 | ForgejoLandThree (3 landers) | pass | no error, 4,913,761 distinct states (18 s) |
 | ForgejoLandOutside (2 landers, 1 outside merge) | pass | no error, 262,671 distinct states |
 | ForgejoLandLax | pass | no error, 55,484 distinct states |
+| ForgejoLandHand (run a, b; hand h) | pass | no error, 5,897,521 distinct states (16 s) |
+| ForgejoLandHandPlain | violate | NeverUnreported violated |
+| ForgejoLandHand{NeverIncident,NeverRefused,Outdated} | violate | each violated (a hand landing racing the run is a reported incident) |
 | ForgejoLandNoLock | violate | NeverMergedOutdated violated |
 | ForgejoLandNoVerify | violate | NeverUnreported violated |
 | ForgejoLandNoHead | violate | NeverMergedUngated violated |
