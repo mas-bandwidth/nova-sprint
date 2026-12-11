@@ -518,8 +518,12 @@ nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<hos
   tip). Then it merges, and checks the merge commit's first parent is that
   tip. Only a merge from outside this process (a person, another process
   or another sprint) can land between the live read and the merge; then
-  the card is landed (it is on the base) and the run reports an incident
-  (an edge fault naming the merge and its first parent). The lock is
+  the card is landed (it is on the base) and the incident is recorded:
+  `forge.OffBaseError` names the merge, the base, the merge's first parent
+  and the gated tip, its line (`INCIDENT merge <sha> landed on <base> onto
+  <parent>, not the gated tip <tip>: ...`) is appended to the landed
+  card's reason in the store, so `show` and the board carry it, and the
+  run's log has it as an edge fault too. The lock is
   in-process, keyed on the instance and the repository's `<owner>/<repo>`
   in lower case, so a stream's https and ssh URLs share it: two processes
   landing onto one base are not serial.
@@ -529,8 +533,9 @@ nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<hos
   in first), then merges through the same `MergeOnto`: the base read live
   just before the merge call (a base that moved is a refusal), and the
   merge's first parent checked. A run's merge that lands between the live
-  read and the hand merge makes the card landed, with an `INCIDENT` line
-  on stderr naming the head, the merge and the gated tip. "Please try
+  read and the hand merge makes the card landed, and the same `INCIDENT`
+  line is recorded in the card's reason (after the coordinator's reason),
+  in the land op's note, and in the verb's output. "Please try
   again later" is a refusal to land it again in a minute. The live read
   keeps a base's slashes (`branches/sprint/<ws>`, never `%2F`).
 - **Forgejo's answers.** Forgejo's own outdated refusal ("The head branch is

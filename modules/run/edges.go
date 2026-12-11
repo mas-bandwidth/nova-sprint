@@ -365,6 +365,9 @@ func landItem(id string, res git.LandResult, err error, wait time.Duration) step
 		if len(res.SharedRed) > 0 {
 			it.Reason = SharedRedReason(res)
 		}
+		if res.Incident != "" { // recorded in the landed card's reason: show and the board carry it
+			it.Reason = strings.TrimPrefix(it.Reason+"; "+res.Incident, "; ")
+		}
 		return it
 	case res.Outcome == git.OutcomeAbsent:
 		it.Outcome = "no-ci"

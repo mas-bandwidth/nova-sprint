@@ -22,8 +22,11 @@ type Lander interface {
 	// with a forge merges its PR (opened when there is none) by the
 	// repository's allowed method; one without merges onto base and pushes
 	// it, fast-forward only. Anything that keeps it from merging is a
-	// refusal naming its fix.
-	Land(ctx context.Context, s store.Stream, branch, head string) (string, error)
+	// refusal naming its fix. incident is a merge that landed but not
+	// onto the base tip it was gated on (forge.OffBaseError's line), ""
+	// for none: the landing records it in the card's reason and the op's
+	// note.
+	Land(ctx context.Context, s store.Stream, branch, head string) (merge, incident string, err error)
 	// Heads is every branch at the stream's origin: refs/heads/<name> -> sha.
 	Heads(ctx context.Context, s store.Stream) (map[string]string, error)
 	// CreateGroup creates the stream's group branch at sha (its base tip);
@@ -69,11 +72,15 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 	ctx = git.WithIdentity(ctx, snap.Identity.Name, snap.Identity.Email)
 	s := snap.Streams[c.Stream]
 	merge, onBase := store.BaseMerge(c.Reason)
+	incident := ""
 	if !onBase {
 		var err error
-		if merge, err = e.Lander.Land(ctx, s, branchOf(snap, c), c.Head); err != nil {
+		if merge, incident, err = e.Lander.Land(ctx, s, branchOf(snap, c), c.Head); err != nil {
 			return "", RefusalOr(err, broken("the hand landing of "+id+" failed: "+errText(err), "fix what it names, then nova-sprint land "+id+" --reason \"<why>\" again"))
 		}
+	}
+	if incident != "" { // the card's reason and the op's note carry it (show, the board, the log)
+		reason += "; " + incident
 	}
 	// landed means on main: a merge onto another base is recorded on base;
 	// on a stream that lands on its base the merge onto it is the landing
@@ -98,9 +105,12 @@ func (e *Engine) handLand(ctx context.Context, in *input, snap store.Snapshot, i
 	if judgement != "" {
 		r.Answer = "land"
 	}
-	line, err := e.move(ctx, in, snap, fixed(r), id)
+	line, err := e.moveNoted(ctx, in, snap, fixed(r), id, noteOf(in, incident))
 	if err != nil {
 		return "", RefusalOr(err, broken("merged at "+merge+" but not recorded: "+errText(err), "nova-sprint land "+id+" --reason \"<why>\" again (the head is on base, so it records at once)"))
+	}
+	if incident != "" {
+		line += "\n" + incident
 	}
 	if !on {
 		return fmt.Sprintf("ON BASE %s head=%s merge=%s by hand (landed when %s is on main): %s", id, c.Head, merge, s.Base, line), nil

@@ -203,16 +203,17 @@ type fakeLander struct {
 	landErr, headErr error
 	createErr        error
 	landed, created  []string
-	offMain          bool // OnMain says no
-	offBase          bool // OnBase says no
+	offMain          bool   // OnMain says no
+	offBase          bool   // OnBase says no
+	incident         string // Land's incident ("" none)
 }
 
-func (l *fakeLander) Land(_ context.Context, _ store.Stream, branch, head string) (string, error) {
+func (l *fakeLander) Land(_ context.Context, _ store.Stream, branch, head string) (string, string, error) {
 	if l.landErr != nil {
-		return "", l.landErr
+		return "", "", l.landErr
 	}
 	l.landed = append(l.landed, branch+"@"+head)
-	return l.merge, nil
+	return l.merge, l.incident, nil
 }
 
 func (l *fakeLander) Heads(context.Context, store.Stream) (map[string]string, error) {

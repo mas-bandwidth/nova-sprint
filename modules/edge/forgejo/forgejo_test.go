@@ -419,8 +419,10 @@ func TestMergeOffTheGatedBaseIsAnIncident(t *testing.T) {
 		return 0, "", false
 	}
 	sha, err := w.c.MergeOnto(t.Context(), repo, pr.Number, head, "main", w.root)
-	if !errors.Is(err, forge.ErrMergedOffBase) || sha == "" || w.git.Parent[sha][0] != outside || !strings.Contains(err.Error(), "first parent "+outside) {
-		t.Fatalf("MergeOnto = %q, %v; want the merge and ErrMergedOffBase", sha, err)
+	var oe *forge.OffBaseError
+	if !errors.Is(err, forge.ErrMergedOffBase) || !errors.As(err, &oe) || sha == "" || w.git.Parent[sha][0] != outside ||
+		*oe != (forge.OffBaseError{Merge: sha, Base: "main", Parent: outside, Gated: w.root}) || !strings.Contains(oe.Incident(), "INCIDENT merge "+sha+" landed on main onto "+outside+", not the gated tip "+w.root) {
+		t.Fatalf("MergeOnto = %q, %v; want the merge and its OffBaseError", sha, err)
 	}
 }
 

@@ -1009,14 +1009,14 @@ func (c *Client) merge_internal(ctx context.Context, repo string, pr int, sha, b
 		} `json:"parents"`
 	}
 	if err := c.do(ctx, http.MethodGet, rp+"/git/commits/"+url.PathEscape(merge), nil, nil, &mc); err != nil {
-		return merge, fmt.Errorf("%w: merge %s of pull request #%d on %s: its parents could not be read to check it: %w", forge.ErrMergedOffBase, merge, pr, repo, err)
+		return merge, &forge.OffBaseError{Merge: merge, Base: base, Gated: baseTip, Cause: err}
 	}
 	if len(mc.Parents) == 0 || !strings.EqualFold(mc.Parents[0].SHA, baseTip) {
-		first := "none"
+		first := "no parent"
 		if len(mc.Parents) > 0 {
-			first = mc.Parents[0].SHA
+			first = strings.ToLower(mc.Parents[0].SHA)
 		}
-		return merge, fmt.Errorf("%w: merge %s of pull request #%d on %s has first parent %s, not the gated base tip %s: something outside this process moved %s between the live read and the merge", forge.ErrMergedOffBase, merge, pr, repo, first, baseTip, base)
+		return merge, &forge.OffBaseError{Merge: merge, Base: base, Parent: first, Gated: baseTip}
 	}
 	return merge, nil
 }

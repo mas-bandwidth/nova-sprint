@@ -626,8 +626,12 @@ func gateAndMerge_internal(ctx context.Context, g Git, fg forge.Forge, req LandR
 		res.Outcome, res.Reason = OutcomePending, "the forge is still checking "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
 		return res, nil
 	case errors.Is(err, forge.ErrMergedOffBase) && edge.IsFullSHA(sha):
-		// it is on the base: landed, and an incident for the run to say
-		res.Incident = edge.RedactN(err.Error(), edge.FailureMax)
+		// it is on the base: landed, and an incident the run says and
+		// records in the landed card's reason
+		res.Incident = "INCIDENT merge " + sha + " landed off the gated tip " + res.BaseTip
+		if oe := (*forge.OffBaseError)(nil); errors.As(err, &oe) {
+			res.Incident = oe.Incident()
+		}
 	case err != nil:
 		res.Outcome, res.Reason = OutcomeRefused, "the forge refused the merge of "+res.PR+": "+edge.RedactN(err.Error(), edge.FailureMax)
 		return res, nil

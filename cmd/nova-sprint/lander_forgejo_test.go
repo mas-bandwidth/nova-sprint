@@ -140,7 +140,7 @@ func TestHandLandOnForgejo(t *testing.T) {
 	}
 	w.Reset()
 	sha, err = h.l.land_internal(ctx, h.l.clones.dir, h.s, "sprint/s1/x", head, &w)
-	if err != nil || sha == "" || h.g.Parent[sha][0] != run || !strings.Contains(w.String(), "INCIDENT "+head+" landed at "+sha) || !strings.Contains(w.String(), "not onto the tip "+h.root) || !strings.Contains(w.String(), "first parent") {
+	if err != nil || sha == "" || h.g.Parent[sha][0] != run || w.String() != "INCIDENT merge "+sha+" landed on main onto "+run+", not the gated tip "+h.root+": another merge landed between the live read and this merge, so the base holds a merge its CI never saw" {
 		t.Fatalf("a merge off the gated tip: %q, %v, said %q", sha, err, w.String())
 	}
 

@@ -117,7 +117,7 @@ func TestHandLandMergesOnlyOnGreen(t *testing.T) {
 		fg := newHandForge(t, head, c.state, c.nodes)
 		l := &lander{clones: &origin{dir: t.TempDir(), git: handGit(tip, nil, &ops)}, forge: fg}
 		s := store.Stream{Name: "s1", Repo: "o/r", Base: "main", Forge: "github"}
-		sha, err := l.Land(context.Background(), s, "sprint/s1/x", head)
+		sha, _, err := l.Land(context.Background(), s, "sprint/s1/x", head)
 		if fg.reads != 1 {
 			t.Errorf("%s: the checks at the head were read %d times, want once (never polled)", c.name, fg.reads)
 		}
@@ -165,7 +165,7 @@ func TestHandLandNoForgeRefusesARepoWithCI(t *testing.T) {
 		var ops []string
 		l := &lander{clones: &origin{dir: t.TempDir(), git: handGit(tip, c.trees, &ops)}}
 		ctx := git.WithIdentity(context.Background(), "Test", "test@example.invalid")
-		_, err := l.Land(ctx, store.Stream{Name: "s1", Repo: "https://example.invalid/r.git", Base: "main"}, "sprint/s1/x", head)
+		_, _, err := l.Land(ctx, store.Stream{Name: "s1", Repo: "https://example.invalid/r.git", Base: "main"}, "sprint/s1/x", head)
 		if c.pushes {
 			if !slices.Equal(ops, []string{"checkout"}) {
 				t.Errorf("%s: ops %v (err %v), want the merge begun", c.name, ops, err)

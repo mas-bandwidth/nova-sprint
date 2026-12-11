@@ -304,7 +304,7 @@ func TestLandBoundsAStaleBehindAndSaysAnIncident(t *testing.T) {
 		t.Fatalf("results %+v after %d merges, %d pauses; want a fault after the wait", got, merges, pauses)
 	}
 	off := mergeOntoForge{merge: func() (string, error) {
-		return strings.Repeat("e", 40), fmt.Errorf("%w: merge eee has first parent fff, not the gated base tip", forge.ErrMergedOffBase)
+		return strings.Repeat("e", 40), &forge.OffBaseError{Merge: strings.Repeat("e", 40), Base: "main", Parent: strings.Repeat("f", 40), Gated: strings.Repeat("b", 40)}
 	}}
 	said = nil
 	e = &Edges{Git: restGit{landed: &landed}, Forgejo: func(string) (forge.Forge, error) { return off, nil }, ReposDir: t.TempDir(),
@@ -312,8 +312,9 @@ func TestLandBoundsAStaleBehindAndSaysAnIncident(t *testing.T) {
 		Pause: func(context.Context, time.Duration) error { return nil }}
 	e.land(context.Background(), req, s)
 	got = e.Results()
-	if len(got) != 1 || got[0].Outcome != "landed" || got[0].Merge != strings.Repeat("e", 40) || len(said) != 1 || !strings.Contains(said[0], "incident") || !strings.Contains(said[0], "first parent") {
-		t.Fatalf("results %+v, said %q; want landed and the incident said", got, said)
+	incident := "INCIDENT merge " + strings.Repeat("e", 40) + " landed on main onto " + strings.Repeat("f", 40) + ", not the gated tip " + strings.Repeat("b", 40)
+	if len(got) != 1 || got[0].Outcome != "landed" || got[0].Merge != strings.Repeat("e", 40) || !strings.HasPrefix(got[0].Reason, incident) || len(said) != 1 || !strings.Contains(said[0], incident) {
+		t.Fatalf("results %+v, said %q; want landed, the incident in its reason, and said", got, said)
 	}
 	if again, _ := askAgain_internal(git.LandResult{Outcome: git.OutcomeBaseMoved}, nil, 10*LandPoll, LandPoll); !again {
 		t.Fatal("a base that moved is not asked again")

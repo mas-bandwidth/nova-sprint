@@ -94,13 +94,15 @@ func (l *lander) OnBase(ctx context.Context, s store.Stream, sha string) (bool, 
 // pushed fast-forward.
 // One lock on the clone is held from the fetch through the push (a merge
 // with no forge checks out and merges in the clone's work tree).
-func (l *lander) Land(ctx context.Context, s store.Stream, branch, head string) (string, error) {
+func (l *lander) Land(ctx context.Context, s store.Stream, branch, head string) (string, string, error) {
 	dir, lock, err := l.locked(ctx, s, "refs/heads/"+s.Base, "refs/heads/"+branch)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	sha, err := l.land_internal(ctx, dir, s, branch, head, os.Stderr)
-	return landResult(os.Stderr, sha, err, lock.Close())
+	var incident strings.Builder
+	sha, err := l.land_internal(ctx, dir, s, branch, head, &incident)
+	sha, err = landResult(os.Stderr, sha, err, lock.Close())
+	return sha, strings.TrimSpace(incident.String()), err
 }
 
 // landResult is a landing's outcome: a merge that succeeded is landed at
@@ -211,8 +213,13 @@ func (l *lander) mergePR_internal(ctx context.Context, dir string, s store.Strea
 	case errors.Is(err, forge.ErrNotYet):
 		return "", &verbs.OperationError{Problem: "the forge is still checking whether " + cmp.Or(pr.URL, fmt.Sprintf("#%d", pr.Number)) + " merges; nothing was merged", Fix: "land it again in a minute", Exit: 1}
 	case errors.Is(err, forge.ErrMergedOffBase) && edge.IsFullSHA(sha):
-		fmt.Fprintf(w, "nova-sprint: INCIDENT %s landed at %s, but not onto the tip %s it was gated on (another merge, the run's or someone's, landed between this landing's live read and the merge): %s\n",
-			head, sha, tip, edge.RedactN(err.Error(), edge.FailureMax))
+		// the head is on the base: landed, and the incident goes to the
+		// card's record (w is the landing's incident)
+		line := "INCIDENT merge " + sha + " of " + head + " landed off the gated tip " + tip
+		if oe := (*forge.OffBaseError)(nil); errors.As(err, &oe) {
+			line = oe.Incident()
+		}
+		fmt.Fprint(w, line)
 		return sha, nil
 	}
 	return sha, err
