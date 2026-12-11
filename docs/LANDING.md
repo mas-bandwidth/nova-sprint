@@ -457,7 +457,7 @@ nova-sprint stream set <s> --repo <clone URL> --forge forgejo --api https://<hos
   changed alone by `stream set --api`, and dropped when the stream leaves
   forgejo. It is not derived from the URL, because the clone host may be
   an ssh alias or another name than the web host (git-robot's web and API
-  are robothub). The store keeps it as `streams.forge_api` (round 35).
+  are robothub). The store keeps it as `streams.forge_api` (round 37).
 - **The seat's token.** Every call is made as this process's seat, with
   its Forgejo access token from the environment variable
   `FORGEJO_TOKEN_<HOST>`: the API's host (and port) upper-cased, every

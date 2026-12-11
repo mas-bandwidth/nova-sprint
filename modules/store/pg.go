@@ -139,7 +139,7 @@ const round33Hash = "2290f9236111cbbb97e01d98a2aa169a11b3faadf0c59b69f8d5e73d2c1
 // round34Hash is the schema hash of round 34's schema.sql
 // (testdata/schema-round34.sql): its streams have no forge_api column.
 // Running schema.sql on it adds streams.forge_api, empty on every stream
-// (round 35: a stream may land through a forgejo forge at its own API),
+// (round 37: a stream may land through a forgejo forge at its own API),
 // then the new hash is recorded.
 const round34Hash = "620136bba6e3f29f4152abd73d05a3593a6cce2001095d7a319c1e0474260249"
 

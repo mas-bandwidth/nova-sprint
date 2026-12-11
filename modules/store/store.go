@@ -177,7 +177,7 @@ type Stream struct {
 	Land string `json:"land,omitempty"`
 	// ForgeAPI is the base URL of the forge's API, for a forge that is not
 	// at one fixed address (forgejo: https://<host>/api/v1), "" for none
-	// (round 35). Set by SetStreamForgeAPI; kept when PutStream overwrites
+	// (round 37). Set by SetStreamForgeAPI; kept when PutStream overwrites
 	// the stream, as Land is.
 	ForgeAPI string `json:"forge_api,omitempty"`
 	// Removed is set by RemoveStream (round 33): no card of the epoch names

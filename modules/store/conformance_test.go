@@ -677,7 +677,7 @@ func streamSettings(h *harness) {
 	require.NoError(h.t, json.Unmarshal([]byte(`{"name":"s1","repo":"r","base":"main","held":false,"pos":1}`), &old))
 	assert.Equal(h.t, Stream{Name: "s1", Repo: "r", Base: "main", Pos: 1, Mode: "auto"}, old, "an image from before round 22 reads as auto")
 
-	// Round 35: the forge API is set alone, refused when unchanged, kept
+	// Round 37: the forge API is set alone, refused when unchanged, kept
 	// when PutStream overwrites the stream, and in the images.
 	api := "https://forge.example/api/v1"
 	h.ok(h.op("api", nil, SetStreamForge{"s2", "forgejo"}, SetStreamForgeAPI{"s2", api}))

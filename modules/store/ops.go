@@ -140,7 +140,7 @@ type SetStreamMode struct{ Stream, Mode string }
 type SetStreamForge struct{ Stream, Forge string }
 
 // SetStreamForgeAPI sets the base URL of the API of the forge a stream
-// lands through ("" for none: github's is fixed; round 35); refused when
+// lands through ("" for none: github's is fixed; round 37); refused when
 // it is the stream's already. The store keeps the text; which forge needs
 // one is the verb's to check.
 type SetStreamForgeAPI struct{ Stream, API string }

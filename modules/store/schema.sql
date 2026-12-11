@@ -77,7 +77,8 @@ ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS removed boolean NOT NULL DEF
 -- long-lived branch that never merges into main). Added after removed, so a
 -- store Migrate upgrades and a new store have the columns in the same order.
 ALTER TABLE sprint.streams ADD COLUMN IF NOT EXISTS land text NOT NULL DEFAULT '' CHECK (land IN ('', 'base'));
--- Round 35: the base URL of the API of the forge a stream lands through,
+-- Round 37 (35 and 36 are rowan/trial-isolation's and work-board's): the
+-- base URL of the API of the forge a stream lands through,
 -- for a forge with no one fixed address (forgejo: https://<host>/api/v1);
 -- '' for none (github's is fixed, and a stream with no forge has none).
 -- Added after land, so a store Migrate upgrades and a new store have the

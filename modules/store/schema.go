@@ -11,14 +11,14 @@ import (
 )
 
 // schemaRound is the review round whose schema.sql this binary carries: round
-// 35 added streams.forge_api (the API base of a stream's forgejo forge); 34 added streams.land (a stream that lands its producers on its base); 33 added streams.removed (a stream no card names, removed); 32 added rows.retired (a row nova-config no longer names); 31 added streams.gates (a stream's gates); 30 added cards.bounce_base (an unhold's fresh bounce budget); 29 dropped the card state blocked (a held card is waiting with its reason);
+// 37 added streams.forge_api (the API base of a stream's forgejo forge; 35 and 36 are taken by rowan/trial-isolation and work-board, whose schemas are merged with this one where they meet); 34 added streams.land (a stream that lands its producers on its base); 33 added streams.removed (a stream no card names, removed); 32 added rows.retired (a row nova-config no longer names); 31 added streams.gates (a stream's gates); 30 added cards.bounce_base (an unhold's fresh bounce budget); 29 dropped the card state blocked (a held card is waiting with its reason);
 // 28 added the row heartbeat's version; 27 added the row heartbeat's cpu_peak_deci; 26 added the epoch row's commit_name and commit_email (the sprint's commit
 // identity; v2-stitch's round 24, renumbered past the deployed line's 25 at
 // the merge of 2026-11-07); 25 added cards.usage and sprint.balances; 23
 // added cards.model and the row heartbeat's four columns of sprint.rows (22
 // dropped the five configuration columns of sprint.rows; 17 added
 // cards.red; no round between changed the schema).
-const schemaRound = 35
+const schemaRound = 37
 
 // SchemaIdentity is what CheckSchema found in a database. Expected is the
 // schema hash this binary carries, the one Migrate records (the only place it

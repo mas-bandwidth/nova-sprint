@@ -57,9 +57,10 @@
 #   runner-breaker-gate-fails-<cause>  the same walk with the old code's fail that bounces there,
 #                       refused at that record (both written here, not committed)
 #   forgejoland-walk-<seed>  modules/edge/git/forgejo_trace_test.go TestForgejoLandTraceWalk: two
-#                       streams landing onto one Forgejo base through forgejo.Client and forgejotest
-#                       (group edge); its breaker forgejoland-breaker (a merge accepted behind the
-#                       base) is a committed fixture, refused at its last record
+#                       streams landing onto one Forgejo base through forgejo.Client.MergeOnto and
+#                       forgejotest (a stored behind-count only a recheck updates; group edge); its
+#                       breaker forgejoland-breaker (a lock forged past a base that moved under
+#                       Forgejo's stale count) is a committed fixture, refused at its last record
 #   landedge-breaker-<old behaviour>   modules/edge/git/trace_test.go
 #                       TestLandEdgeTraceRefusesOldBehaviours: the old landing's judgements, its
 #                       gate rebuilt in flight, its whole-group conflict (committed fixtures, refused at their last record)

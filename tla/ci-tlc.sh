@@ -48,11 +48,12 @@
 #     StreamMoveNever{Moved,RefusedUnheld,RefusedPinned,RefusedUnreadable,RefusedUnreachable,Fenced},
 #     each a cfg on StreamMove.tla, must be violated
 #   ForgejoLand.tla with ForgejoLand.cfg, ForgejoLandThree.cfg (two and three
-#     landers) and ForgejoLandLax.cfg (a landing that gates a pending head,
-#     Forgejo's required checks still on: the forge holds the gate alone)
+#     landers), ForgejoLandOutside.cfg (merges from outside this process) and
+#     ForgejoLandLax.cfg (a landing that gates a pending head, Forgejo's
+#     required checks still on: the forge holds the gate alone)
 #                                      must pass            (TLC exit 0);
-#     its witnesses ForgejoLand{NoOutdated,NoHead,LaxNoCheck} and reach checks
-#     ForgejoLandNever{Merged,Behind,RefusedHead,RefusedChecks,TwoGated,AllMerged},
+#     its witnesses ForgejoLand{NoLock,NoVerify,NoHead,LaxNoCheck} and reach checks
+#     ForgejoLandNever{Merged,Moved,Behind,RefusedHead,RefusedChecks,Incident,TwoGated,AllMerged},
 #     each a cfg on ForgejoLand.tla, must be violated
 #   layer 6: Run.tla with Run.cfg, RunReports.cfg, RunInitiallyStopped.cfg,
 #     RunStopStart.cfg, RunFailover.cfg; RunClear.tla with RunClear.cfg;
@@ -251,6 +252,7 @@ run Hook pass . Hook.cfg Hook.tla 2
 run StreamMove pass . StreamMove.cfg StreamMove.tla 2
 run ForgejoLand pass . ForgejoLand.cfg ForgejoLand.tla 2
 run ForgejoLandThree pass . ForgejoLandThree.cfg ForgejoLand.tla 4
+run ForgejoLandOutside pass . ForgejoLandOutside.cfg ForgejoLand.tla 4
 run ForgejoLandLax pass . ForgejoLandLax.cfg ForgejoLand.tla 2
 
 # Layer 6: the run (chooser, tick, pusher), its clear, setup and install.
@@ -350,11 +352,12 @@ for m in NoPin NoHeld NoReach NeverMoved NeverRefusedUnheld NeverRefusedPinned N
     run "witness-StreamMove$m" violate . "StreamMove$m.cfg" StreamMove.tla 1
 done
 
-# ForgejoLand's reversed witnesses (no block-on-outdated-branch, no
-# head_commit_id, a lax landing with no required checks) and reach checks
-# (each of Forgejo's answers, two landings gated at once, every lander
+# ForgejoLand's reversed witnesses (no lock and no live read: Forgejo's
+# stale stored count the only outdated check; no first-parent check; no
+# head_commit_id; a lax landing with no required checks) and reach checks
+# (each answer, an incident, two landings gated at once, every lander
 # merged), each a cfg on ForgejoLand.tla.
-for m in NoOutdated NoHead LaxNoCheck NeverMerged NeverBehind NeverRefusedHead NeverRefusedChecks NeverTwoGated NeverAllMerged; do
+for m in NoLock NoVerify NoHead LaxNoCheck NeverMerged NeverMoved NeverBehind NeverRefusedHead NeverRefusedChecks NeverIncident NeverTwoGated NeverAllMerged; do
     run "witness-ForgejoLand$m" violate . "ForgejoLand$m.cfg" ForgejoLand.tla 1
 done
 
