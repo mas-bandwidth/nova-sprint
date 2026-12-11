@@ -98,6 +98,7 @@ type PRInfo struct {
 	BaseRef   string `json:"baseRefName"`
 	Mergeable string `json:"mergeable"`
 }
+
 // ErrBehind is a merge the forge refused because the head does not
 // contain the base's tip: the base moved after the gate (Forgejo's
 // block-on-outdated-branch protection says so; GitHub's merge never

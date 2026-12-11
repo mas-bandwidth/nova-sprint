@@ -36,7 +36,7 @@ func CloneURL(repo, forge string) (string, error) {
 		return repo, nil
 	}
 	if forge != "github" {
-		return "", fmt.Errorf("git refused: forge %q has no clone address for %s: the forges are github and none", forge, repo)
+		return "", fmt.Errorf("git refused: forge %q has no clone address for %s: the forges are github (an <org>/<repo>), forgejo and none (each by its clone URL)", forge, repo)
 	}
 	if !IsOrgRepo(repo) {
 		return "", fmt.Errorf("git refused: repository %q is neither <org>/<repo> nor a clone URL: name it --repo <org>/<repo>", repo)

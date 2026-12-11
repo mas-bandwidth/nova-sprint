@@ -36,6 +36,11 @@ type Engine struct {
 	Origin   Origin   // a stream's repository at origin
 	Lander   Lander   // the hand landing and the group branch
 	Forge    Forge    // the host's gh identity, as admission proves it
+	// Forgejo is the Forgejo forge of the instance whose API is api, as
+	// this process's seat (its FORGEJO_TOKEN_<HOST>): admission's reads of
+	// a forgejo stream. An error is the seat having no token (a
+	// *forgejo.MissingTokenError) or an API base it cannot take.
+	Forgejo func(api string) (ForgejoForge, error)
 	Doctor   Doctor   // nova-fleet, nova-tools and the store's schema
 	Archive  Archive  // backup and restore
 	Services Services // run, worker and dash

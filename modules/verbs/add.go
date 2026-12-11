@@ -223,12 +223,12 @@ func addOrder(pending map[string]card.Add) ([]string, error) {
 	return order, nil
 }
 
-// addBaseRed is add's BASE RED line for producers onto a github stream whose
+// addBaseRed is add's BASE RED line for producers onto a stream with a forge whose
 // base tip is red (baseRedLine; the cards are admitted), or its warning when
 // the checks cannot be read; a sentinel alone is never dealt and needs none.
 func (e *Engine) addBaseRed(ctx context.Context, snap store.Snapshot, adds []card.Add) (string, error) {
 	s := snap.Streams[adds[0].Stream]
-	if s.Forge != "github" || !slices.ContainsFunc(adds, func(a card.Add) bool { return a.Kind == "producer" }) {
+	if s.Forge == "" || !slices.ContainsFunc(adds, func(a card.Add) bool { return a.Kind == "producer" }) {
 		return "", nil
 	}
 	tip, err := e.baseTip(ctx, s, "add the card again")

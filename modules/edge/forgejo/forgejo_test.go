@@ -100,8 +100,8 @@ func TestCheckAPIRefusesWhatIsNotAnAPIBase(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                                     "no API base",
 		"http://forge.example/api/v1":          "is not https",
-		"https://forge.example":                "does not end in /api/v1",
-		"https://forge.example/o/r.git":        "does not end in /api/v1",
+		"https://forge.example":                "does not end in api/v1",
+		"https://forge.example/o/r.git":        "does not end in api/v1",
 		"https://u:p@forge.example/api/v1":     "has a user",
 		"https://forge.example/api/v1?x=1":     "has a user, query",
 		"forge.example/api/v1":                 "is not https",
@@ -146,8 +146,8 @@ func TestRepoPathFromCloneAddresses(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
 		"https://robothub.example/robotgamedevelopers/nova-stella.git": "robotgamedevelopers/nova-stella",
-		"ssh://git@git-robot:2222/robotgamedevelopers/nova-stella.git":  "robotgamedevelopers/nova-stella",
-		"git@git-robot:robotgamedevelopers/nova-stella.git":             "robotgamedevelopers/nova-stella",
+		"ssh://git@git-robot:2222/robotgamedevelopers/nova-stella.git": "robotgamedevelopers/nova-stella",
+		"git@git-robot:robotgamedevelopers/nova-stella.git":            "robotgamedevelopers/nova-stella",
 		"o/r": "o/r",
 	} {
 		if got, err := RepoPath(in); err != nil || got != want {

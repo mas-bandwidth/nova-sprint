@@ -67,7 +67,7 @@ func CheckAPI(api string) error {
 
 func parseAPI_internal(api string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(api))
-	form := "give the API as https://<host>/api/v1 (the instance's web address with /api/v1)"
+	form := "give the API as https://<host>/api/v1, the instance's web address followed by api/v1"
 	switch {
 	case api == "":
 		return nil, fmt.Errorf("forgejo refused: no API base: %s", form)
@@ -78,7 +78,7 @@ func parseAPI_internal(api string) (*url.URL, error) {
 	case u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
 		return nil, fmt.Errorf("forgejo refused: API base %q names no host, or has a user, query or fragment: %s", api, form)
 	case !strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/api/v1"):
-		return nil, fmt.Errorf("forgejo refused: API base %q does not end in /api/v1: %s", api, form)
+		return nil, fmt.Errorf("forgejo refused: API base %q does not end in api/v1: %s", api, form)
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	return u, nil

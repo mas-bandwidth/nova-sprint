@@ -9,20 +9,23 @@ import (
 	"strings"
 
 	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
 	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
 	"github.com/mas-bandwidth/nova-sprint/modules/steps"
 	"github.com/mas-bandwidth/nova-sprint/modules/store"
 )
 
-// forges are the forges the verb takes: none, or github. The store keeps
-// an open string; an empty forge is no PR and no CI, landed by hand.
-var forges = []string{"", "github"}
+// forges are the forges the verb takes: none, github, or forgejo. The
+// store keeps an open string; an empty forge is no PR and no CI, landed by
+// hand. A forgejo stream also names its instance's API (--api): GitHub's
+// is fixed, a Forgejo instance's is its own.
+var forges = []string{"", "github", forgejo.Kind}
 
 // runStreamAdd is `stream add`: a stream, its repository and base branch
 // (checked at origin), its landing mode and forge, as store state.
 func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot) (string, error) {
 	name, repo, base := in.arg(0), in.str("repo"), orWord(in.str("base"), "main")
-	mode, forge, err := streamSettings(in, store.StreamAuto, "")
+	mode, forge, api, err := streamSettings(in, store.StreamAuto, "", "")
 	if err != nil {
 		return "", err
 	}
@@ -43,12 +46,17 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if _, ok := snap.Streams[name]; ok {
 		return "", refuse("stream "+name+" exists", "nova-sprint stream set "+name+" --mode <m> --forge <f>, or nova-sprint show "+name)
 	}
-	tip, err := e.admitStream(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge}, "add the stream again")
+	if forge == forgejo.Kind { // a github stream's repository is refused by git.CloneURL, naming its form
+		if err := repoForge(name, repo, forge, "add"); err != nil {
+			return "", err
+		}
+	}
+	tip, err := e.admitStream(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge, ForgeAPI: api}, "add the stream again")
 	if err != nil {
 		return "", err
 	}
-	redLine := e.baseRedLine(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge}, tip)
-	if err := e.ensureGroup(ctx, store.Stream{Name: name, Repo: repo, Base: base, Mode: mode, Forge: forge}); err != nil {
+	redLine := e.baseRedLine(ctx, store.Stream{Name: name, Repo: repo, Base: base, Forge: forge, ForgeAPI: api}, tip)
+	if err := e.ensureGroup(ctx, store.Stream{Name: name, Repo: repo, Base: base, Mode: mode, Forge: forge, ForgeAPI: api}); err != nil {
 		return "", err
 	}
 	// The admission reads the forge for seconds while a running sprint's
@@ -71,6 +79,9 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		op := e.newOp("stream-add", in.actor, s, name)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: s.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
 		op.Writes = []store.Write{store.PutStream{Name: name, Repo: repo, Base: base, Pos: pos, Mode: mode, Forge: forge}}
+		if api != "" {
+			op.Writes = append(op.Writes, store.SetStreamForgeAPI{Stream: name, API: api})
+		}
 		if len(gates) > 0 {
 			op.Writes = append(op.Writes, store.SetStreamGates{Stream: name, Gates: gates})
 		}
@@ -89,7 +100,7 @@ func runStreamAdd(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
-	lines := []string{fmt.Sprintf("STREAM %s repo=%s base=%s mode=%s forge=%s%s applied at seq %d", name, repo, base, mode, orWord(forge, "none"), landField(land), r.Seq)}
+	lines := []string{fmt.Sprintf("STREAM %s repo=%s base=%s mode=%s forge=%s%s%s applied at seq %d", name, repo, base, mode, orWord(forge, "none"), apiField(api), landField(land), r.Seq)}
 	if len(gates) > 0 {
 		lines = append(append(lines, gateLines(gates)...), e.gatelessWarn(ctx, snap, store.Stream{Name: name, Gates: gates})...)
 	}
@@ -116,7 +127,7 @@ func (e *Engine) baseTip(ctx context.Context, s store.Stream, again string) (str
 	}
 	sha, ok, err := e.Origin.Tip(ctx, url, s.Base)
 	if err != nil {
-		fix := "make " + url + " readable from this host (for GitHub: gh auth login on this host as an identity that can read it), then " + again
+		fix := "make " + url + " readable from this host (for GitHub: gh auth login on this host as an identity that can read it; for Forgejo: the host's ssh key or git credential for it), then " + again
 		if s.Forge == "" && git.IsOrgRepo(s.Repo) {
 			fix = "an <org>/<repo> is cloned through its forge: give stream " + s.Name + " --forge github, then " + again
 		}
@@ -145,8 +156,8 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if !ok {
 		return "", refuse("no stream "+name, "nova-sprint stream add "+name+" --repo <org/repo>")
 	}
-	if !in.has("mode") && !in.has("forge") && !in.has("gate") && !in.has("base") && !in.has("land") && !in.has("repo") {
-		return "", misuse("stream set", "stream set changes --mode, --forge, --gate, --base, --land, --repo, or several")
+	if !in.has("mode") && !in.has("forge") && !in.has("api") && !in.has("gate") && !in.has("base") && !in.has("land") && !in.has("repo") {
+		return "", misuse("stream set", "stream set changes --mode, --forge, --api, --gate, --base, --land, --repo, or several")
 	}
 	oldRepo, repo := s.Repo, orWord(strings.TrimSpace(in.str("repo")), s.Repo)
 	land, err := streamLand(in, s.Land)
@@ -183,7 +194,7 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 				"let the promotion land them on main (nova-sprint show "+name+"), then set the base again")
 		}
 	}
-	mode, forge, err := streamSettings(in, s.Mode, s.Forge)
+	mode, forge, api, err := streamSettings(in, s.Mode, s.Forge, s.ForgeAPI)
 	if err != nil {
 		return "", err
 	}
@@ -191,11 +202,13 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
-	var heads []repoHead
-	if repo != oldRepo {
-		if err := repoForge(name, repo, forge); err != nil {
+	if repo != oldRepo || forge != s.Forge {
+		if err := repoForge(name, repo, forge, "set"); err != nil {
 			return "", err
 		}
+	}
+	var heads []repoHead
+	if repo != oldRepo {
 		if err := repoPinned(snap, name); err != nil {
 			return "", err
 		}
@@ -212,6 +225,9 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			ws = append(ws, store.SetStreamForge{Stream: name, Forge: forge})
 		}
 	}
+	if api != s.ForgeAPI { // after a PutStream, which keeps the stream's API
+		ws = append(ws, store.SetStreamForgeAPI{Stream: name, API: api})
+	}
 	landing := len(ws) > 0
 	if land != s.Land { // after a PutStream, which keeps the stream's land
 		ws = append(ws, store.SetStreamLand{Stream: name, Land: land})
@@ -220,10 +236,10 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		ws = append(ws, store.SetStreamGates{Stream: name, Gates: gates})
 	}
 	if len(ws) == 0 {
-		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s%s unchanged", name, mode, orWord(forge, "none"), landField(land))}, gateLines(gates)...)...), nil
+		return done(waitNext, append([]string{fmt.Sprintf("STREAM %s mode=%s forge=%s%s%s unchanged", name, mode, orWord(forge, "none"), apiField(api), landField(land))}, gateLines(gates)...)...), nil
 	}
 	// the stream it makes is admitted as stream add admits one
-	s.Mode, s.Forge, s.Base, s.Repo = mode, forge, base, repo
+	s.Mode, s.Forge, s.ForgeAPI, s.Base, s.Repo = mode, forge, api, base, repo
 	if landing {
 		tip, err := e.admitStream(ctx, s, "set the stream again")
 		if err != nil {
@@ -243,7 +259,7 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 		if err := promotionDue(cur, name, s.Land, land); err != nil {
 			return store.Op{}, err
 		}
-		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, gates, base, land, repo)
+		op := e.newOp("stream-set", in.actor, cur, name, mode, forge, api, gates, base, land, repo)
 		op.Expect = []store.Expect{store.UnchangedSince{Seq: cur.Seq, Streams: true, Hooks: true}} // and the caller still the coordinator it was read as
 		if repo != oldRepo {
 			// the move was admitted on the cards as read: work taken or
@@ -275,10 +291,10 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 	if err != nil {
 		return "", err
 	}
-	line := fmt.Sprintf("STREAM %s mode=%s forge=%s%s applied at seq %d", name, mode, orWord(forge, "none"), landField(land), r.Seq)
+	line := fmt.Sprintf("STREAM %s mode=%s forge=%s%s%s applied at seq %d", name, mode, orWord(forge, "none"), apiField(api), landField(land), r.Seq)
 	var moved []string
 	if repo != oldRepo {
-		line = fmt.Sprintf("STREAM %s repo=%s (was %s) base=%s mode=%s forge=%s%s applied at seq %d", name, repo, oldRepo, base, mode, orWord(forge, "none"), landField(land), r.Seq)
+		line = fmt.Sprintf("STREAM %s repo=%s (was %s) base=%s mode=%s forge=%s%s%s applied at seq %d", name, repo, oldRepo, base, mode, orWord(forge, "none"), apiField(api), landField(land), r.Seq)
 		url, _ := git.CloneURL(repo, forge) // admitted above: it has one
 		moved = append(moved, "NOTE every card of "+name+" is taken, finished, read and landed at "+url+" from now on; a process that cannot read it is refused at hook")
 		if len(heads) > 0 {
@@ -289,7 +305,7 @@ func runStreamSet(e *Engine, ctx context.Context, in *input, snap store.Snapshot
 			moved = append(moved, "NOTE cards whose recorded heads were found at "+url+" ("+strings.Join(ids, ", ")+") keep them")
 		}
 	} else if base != oldBase {
-		line = fmt.Sprintf("STREAM %s base=%s (was %s) mode=%s forge=%s%s applied at seq %d", name, base, oldBase, mode, orWord(forge, "none"), landField(land), r.Seq)
+		line = fmt.Sprintf("STREAM %s base=%s (was %s) mode=%s forge=%s%s%s applied at seq %d", name, base, oldBase, mode, orWord(forge, "none"), apiField(api), landField(land), r.Seq)
 		if len(merging) > 0 {
 			moved = append(moved, "NOTE cards merging ("+strings.Join(merging, ", ")+"): the landing lets go of any gate built on "+oldBase+" and builds the group on "+base+" at its next pass")
 		}
@@ -371,7 +387,7 @@ func streamChange(name string) func(was, now store.Snapshot) string {
 		if _, ok := now.Streams[name]; !ok {
 			return "stream " + name + " is gone since this verb read it"
 		}
-		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || a.Land != b.Land || !slices.Equal(a.Gates, b.Gates) {
+		if a.Repo != b.Repo || a.Base != b.Base || a.Mode != b.Mode || a.Forge != b.Forge || a.ForgeAPI != b.ForgeAPI || a.Land != b.Land || !slices.Equal(a.Gates, b.Gates) {
 			return fmt.Sprintf("stream %s changed since this verb read it (repo=%s base=%s mode=%s forge=%s land=%s gates=%d, now repo=%s base=%s mode=%s forge=%s land=%s gates=%d)",
 				name, a.Repo, a.Base, orWord(a.Mode, store.StreamAuto), orWord(a.Forge, "none"), landWord(a.Land), len(a.Gates), b.Repo, b.Base, orWord(b.Mode, store.StreamAuto), orWord(b.Forge, "none"), landWord(b.Land), len(b.Gates))
 		}
@@ -381,11 +397,22 @@ func streamChange(name string) func(was, now store.Snapshot) string {
 
 // repoForge refuses a repository a stream's forge cannot name: a github
 // stream names its repository <org>/<repo> (gh -R), so a repository on
-// another server is given with --forge none.
-func repoForge(name, repo, forge string) error {
-	if forge == "github" && !git.IsOrgRepo(repo) {
+// another server is given with --forge forgejo (a Forgejo instance) or
+// --forge none; a forgejo stream names it by its clone URL (what git
+// clones; the API's <owner>/<repo> is its path), never <org>/<repo>, which
+// names no server. verb is add or set, for the fix.
+func repoForge(name, repo, forge, verb string) error {
+	switch {
+	case forge == "github" && !git.IsOrgRepo(repo):
 		return refuse("stream "+name+" lands through github, which names its repository <org>/<repo>, not "+repo,
-			"for a repository on another server, give it with --forge none: nova-sprint stream set "+name+" --repo "+repo+" --forge none")
+			"for a repository on another server, give it with --forge none: nova-sprint stream "+verb+" "+name+" --repo "+repo+" --forge none; on a Forgejo instance, with --forge forgejo --api https://<host>/api/v1")
+	case forge == forgejo.Kind && git.IsOrgRepo(repo):
+		return refuse("stream "+name+" lands through forgejo, which names its repository by its clone URL, not "+repo,
+			"give --repo https://<host>/"+repo+".git, or its ssh:// URL, as git clones it")
+	case forge == forgejo.Kind:
+		if _, err := forgejo.RepoPath(repo); err != nil {
+			return RefusalOr(err, refuse(errText(err), "give --repo as the clone URL https://<host>/<owner>/<repo>.git or ssh://git@<host>/<owner>/<repo>.git"))
+		}
 	}
 	return nil
 }
@@ -587,12 +614,15 @@ func landField(land string) string {
 	return " land=" + land
 }
 
-// streamSettings is --mode and --forge over the stream's own; `--forge
-// none` clears the forge.
-func streamSettings(in *input, mode, forge string) (string, string, error) {
+// streamSettings is --mode, --forge and --api over the stream's own;
+// `--forge none` clears the forge. A forgejo forge needs its API
+// (forgejo.CheckAPI's form), kept from the stream when not given; another
+// forge has none: --api with it is misuse, and a stream that leaves
+// forgejo drops its API.
+func streamSettings(in *input, mode, forge, api string) (string, string, string, error) {
 	mode = orWord(in.str("mode"), orWord(mode, store.StreamAuto))
 	if !slices.Contains(store.StreamModes, mode) {
-		return "", "", misuse(in.verb, "--mode is one of "+strings.Join(store.StreamModes, " "))
+		return "", "", "", misuse(in.verb, "--mode is one of "+strings.Join(store.StreamModes, " "))
 	}
 	if in.has("forge") {
 		forge = in.str("forge")
@@ -601,7 +631,31 @@ func streamSettings(in *input, mode, forge string) (string, string, error) {
 		forge = ""
 	}
 	if !slices.Contains(forges, forge) {
-		return "", "", misuse(in.verb, "--forge is github, or none for no PR and no CI")
+		return "", "", "", misuse(in.verb, "--forge is github, or none for no PR and no CI, or forgejo (with --api) for a Forgejo instance")
 	}
-	return mode, forge, nil
+	if in.has("api") {
+		api = strings.TrimSuffix(strings.TrimSpace(in.str("api")), "/")
+	}
+	switch {
+	case forge != forgejo.Kind && in.has("api") && api != "":
+		return "", "", "", misuse(in.verb, "--api is a forgejo forge's API: give it only with --forge forgejo (github's is fixed; a stream with no forge has none)")
+	case forge != forgejo.Kind:
+		api = ""
+	case api == "":
+		return "", "", "", misuse(in.verb, "--forge forgejo needs --api https://<host>/api/v1, its instance's API (the web address followed by api/v1)")
+	}
+	if forge == forgejo.Kind {
+		if err := forgejo.CheckAPI(api); err != nil {
+			return "", "", "", misuse(in.verb, errText(err))
+		}
+	}
+	return mode, forge, api, nil
+}
+
+// apiField is " api=<api>" for a stream with a forge API, else "".
+func apiField(api string) string {
+	if api == "" {
+		return ""
+	}
+	return " api=" + api
 }
