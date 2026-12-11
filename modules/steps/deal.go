@@ -107,7 +107,7 @@ func (t *tick) dealWork(c store.Card) {
 	answered := t.rowsAnswer(c, "work")
 	serving := t.serving(c)
 	if len(serving) == 0 {
-		q := "no open row serves tier " + c.Tier + routesClause(c) + "; ready " + c.ID + " waits"
+		q := "no open row serves tier " + c.Tier + routesClause(c) + t.forgeClause(c) + "; ready " + c.ID + " waits"
 		var resting []string // serving is empty: every candidate rests after faults
 		for _, f := range t.candidates(c, "work") {
 			resting = append(resting, f.Name)
@@ -115,7 +115,7 @@ func (t *tick) dealWork(c store.Card) {
 		if len(resting) > 0 {
 			q += "; resting after faults, dealt to again when the rest ends: " + strings.Join(resting, ", ")
 		}
-		t.judge("unserved", unservedAbout(c), q)
+		t.judge("unserved", unservedAbout(c, t.v.Streams[c.Stream].Forge), q)
 		return
 	}
 	named := t.named(c, serving)
@@ -399,12 +399,35 @@ func routesClause(c store.Card) string {
 	return out
 }
 
+// forgeClause is " on stream <s>, whose forge github is worked only by a
+// friend row or a worker whose environment holds GH_GATE_TOKEN" for a card
+// of a stream whose forge needs a worker credential (store.WorkerCredential),
+// else "".
+func (t *tick) forgeClause(c store.Card) string {
+	f := t.v.Streams[c.Stream].Forge
+	k := store.WorkerCredential(f)
+	if k == "" {
+		return ""
+	}
+	return " on stream " + c.Stream + ", whose forge " + f + " is worked only by a friend row or a worker whose environment holds " + k + " (nova-secrets grant " + k + " --to <bench>, then restart its worker)"
+}
+
+// forgeMark is the part of an unserved judgement's about that names a forge
+// needing a worker credential (unservedAbout; cleared reads it back).
+const forgeMark = "forge:"
+
 // unservedAbout is what an unserved judgement is about: the card's tier,
-// then "+<route>" for each route it declares, then "@<row>" for the AI row
-// it pins (cleared reads it back), so a tier served without the route, or
-// by another row than the AI, does not clear it.
-func unservedAbout(c store.Card) string {
-	about := strings.Join(append([]string{c.Tier}, card.NeedsRoutes(c.Brief)...), "+")
+// then "+<route>" for each route it declares, then "+forge:<forge>" when its
+// stream's forge needs a worker credential, then "@<row>" for the AI row
+// it pins (cleared reads it back), so a tier served without the route, by a
+// row that cannot work the forge, or by another row than the AI, does not
+// clear it.
+func unservedAbout(c store.Card, forge string) string {
+	parts := append([]string{c.Tier}, card.NeedsRoutes(c.Brief)...)
+	if store.WorkerCredential(forge) != "" {
+		parts = append(parts, forgeMark+forge)
+	}
+	about := strings.Join(parts, "+")
 	if ai := card.PinnedAI(c.Brief); ai != "" {
 		about += "@" + ai
 	}

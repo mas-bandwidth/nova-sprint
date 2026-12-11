@@ -112,7 +112,7 @@ func TestTakeSaysWhetherThePriorHeadIsFinished(t *testing.T) {
 func TestTakeJSONIsTheReceipt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.f.Apply(t.Context(), store.Op{ID: "forge", Epoch: 1, Actor: "carol", Kind: "stream-set", At: t0, Writes: []store.Write{store.SetStreamForge{Stream: "s", Forge: "github"}}})
+	w.f.Apply(t.Context(), store.Op{ID: "forge", Epoch: 1, Actor: "carol", Kind: "stream-set", At: t0, Writes: []store.Write{store.SetStreamForge{Stream: "s", Forge: "github"}, store.SetRowLoad{Row: "bob", Cores: 2, Forges: "github"}}})
 	r := w.do("bob", "take", "p2.r1@1", "--json")
 	want(t, r, 0)
 	var got takeReceipt
