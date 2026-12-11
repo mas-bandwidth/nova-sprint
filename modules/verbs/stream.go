@@ -667,7 +667,7 @@ func streamSettings(in *input, mode, forge, api string) (string, string, string,
 	}
 	if forge == forgejo.Kind {
 		if err := forgejo.CheckAPI(api); err != nil {
-			return "", "", "", misuse(in.verb, errText(err))
+			return "", "", "", RefusalOr(err, misuse(in.verb, errText(err)))
 		}
 	}
 	return mode, forge, api, nil

@@ -175,8 +175,10 @@ func (c *Client) do(ctx context.Context, method, p string, query url.Values, bod
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var m struct{ Message string }
-		_ = json.Unmarshal(raw, &m) // ignored: a body that is not Forgejo's JSON keeps its first line below
-		msg := cmp.Or(m.Message, strings.SplitN(string(raw), "\n", 2)[0])
+		msg := strings.SplitN(string(raw), "\n", 2)[0] // a body that is not Forgejo's JSON: its first line
+		if json.Unmarshal(raw, &m) == nil && m.Message != "" {
+			msg = m.Message
+		}
 		ae := &APIError{Method: method, Path: p, Status: resp.StatusCode, Message: c.redact(edge.RedactN(msg, edge.FailureMax))}
 		if resp.StatusCode == http.StatusNotFound {
 			return errors.Join(ErrNotFound, ae)
