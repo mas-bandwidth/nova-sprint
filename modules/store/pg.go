@@ -143,6 +143,13 @@ const round33Hash = "2290f9236111cbbb97e01d98a2aa169a11b3faadf0c59b69f8d5e73d2c1
 // then the new hash is recorded.
 const round34Hash = "620136bba6e3f29f4152abd73d05a3593a6cce2001095d7a319c1e0474260249"
 
+// round37Hash is the schema hash of round 37's schema.sql
+// (testdata/schema-round37.sql): its rows have no forges column. Running
+// schema.sql on it adds rows.forges, empty on every row (round 38: a worker
+// advertises the forges whose streams it can work, so a github card goes
+// only to a worker holding GH_GATE_TOKEN), then the new hash is recorded.
+const round37Hash = "6b3db8a9697a61ee4147637fb73e6e00a06f0f6588881ebdbfe434f532e8679d"
+
 // schemaHash is the sha256, in hex, of the schema the binary carries with
 // comments, indentation and blank lines stripped, so editing a comment does
 // not refuse every store.

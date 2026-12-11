@@ -408,6 +408,7 @@ type SetRowLoad struct {
 	Tiers                                    string // the tiers the worker serves, a comma list of Tiers ("" none advertised)
 	CPUPeakDeci                              int    // the highest CPU busy percent over the last 10 s, across all cores, in tenths: 0 to 1000
 	Version                                  string // the release of the binary that beat ("" unknown)
+	Forges                                   string // the forges the worker can work, a comma list of Forges ("" none advertised; round 38)
 }
 
 // RetireRow retires a row nova-config no longer names (round 32; Glenn,
@@ -680,6 +681,9 @@ func rowSpec(w Write) spec {
 			}
 			if v.Tiers != JoinTiers(SplitTiers(v.Tiers)) {
 				c.fail("load tiers %q are not a comma list of %s in that order, each once", v.Tiers, strings.Join(Tiers, ", "))
+			}
+			if f, ok := ParseForges(v.Forges); !ok || f != v.Forges {
+				c.fail("load forges %q are not a comma list of %s in that order, each once", v.Forges, strings.Join(Forges, ", "))
 			}
 		}, "load").then(func(w *work) (string, error) { return w.setRowLoad(v) })
 	case SetRowHeld:

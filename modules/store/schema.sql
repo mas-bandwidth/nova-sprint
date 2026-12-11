@@ -152,6 +152,12 @@ ALTER TABLE sprint.rows ADD COLUMN IF NOT EXISTS retired boolean NOT NULL DEFAUL
 -- name it as their holder (the foreign key above), but no read shows it and no write
 -- but a hook (PutRow, which brings it back) takes it; a clear does not carry it into
 -- the next epoch. Appended last.
+ALTER TABLE sprint.rows ADD COLUMN IF NOT EXISTS forges text NOT NULL DEFAULT '';
+-- forges (round 38): the forges whose streams the worker can work, as it advertised
+-- in its heartbeat, a comma list of forgejo, github and none ('' when it did not say
+-- in this session; cleared with tiers): a card of a stream whose forge needs a worker
+-- credential (github: GH_GATE_TOKEN) is dealt to a worker row, and taken by it, only
+-- when the row named that forge (store.WorksForge). Appended last.
 
 -- One NOT NULL state column with a CHECK and one holder column with a
 -- foreign key: a card is in exactly one state and has at most one holder, by

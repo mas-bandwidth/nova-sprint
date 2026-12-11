@@ -391,6 +391,21 @@ func TestRound34Hash(t *testing.T) {
 	assert.True(t, knownOlder(round34Hash))
 }
 
+// round37Hash is the hash of round 37's schema.sql, kept in testdata: its
+// rows have no forges column, which this build's schema adds (round 38: a
+// worker advertises the forges it can work). Unit: reads a file in the
+// package, no store.
+func TestRound37Hash(t *testing.T) {
+	t.Parallel()
+	old, err := os.ReadFile("testdata/schema-round37.sql")
+	require.NoError(t, err)
+	assert.Equal(t, round37Hash, hashSchema(string(old)))
+	assert.NotEqual(t, round37Hash, schemaHash)
+	assert.NotContains(t, string(old), "forges")
+	assert.Contains(t, schemaSQL, "ADD COLUMN IF NOT EXISTS forges")
+	assert.True(t, knownOlder(round37Hash))
+}
+
 // PoliciesNamed is the newest versions of one kind under one name, newest
 // first and at most max; another name or kind is never among them.
 func TestPoliciesNamedNewestFirst(t *testing.T) {
