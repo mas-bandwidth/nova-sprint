@@ -756,8 +756,12 @@ checks are listed in CARD-CONTRACT.md "Admission"; here is where they live.
   the retired keys with the line.
 - `hook`: the snapshot read proves the store credential (none is
   `CredentialFix`); then every stream's base is read at once from this
-  process, which is what finish and read will need. A worker is asked for no
-  forge token.
+  process, which is what finish and read will need: each it cannot read is
+  one `WARN` line naming `hold` and `stream set --repo`, and the hook goes
+  on, in either role (2026-12-11: nova-stella's repository was deleted and
+  no hook could succeed, so no one could hold or repoint it). A worker is
+  asked for no forge token; one without `GH_GATE_TOKEN` does not read a
+  github stream's base (it is dealt none of its cards).
 - `up` step 7: `WorkersReady` also checks every bench's binary is this
   version (at once over the benches); the worker runs its probe (harness
   lists the policy's model ids, seat holds the provider keys) before its

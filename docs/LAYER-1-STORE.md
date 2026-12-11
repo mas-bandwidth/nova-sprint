@@ -985,6 +985,14 @@ store now begins stopped, its reason `never started` (`store.NeverStarted`,
   cleared with `Tiers`; the tick deals a worker row behind the run's release nothing and
   `check` names it (defect D3, 2026-11-07). Round 27's schema is a known older one Migrate
   upgrades (`round27Hash`, `TestFunctionalMigrateRound27`).
+  Round 38 adds `Row.Forges`, `SetRowLoad.Forges` (`rows.forges`, appended last): the forges
+  whose streams the worker can work, as its heartbeat advertised them (`beat --forges`), a
+  comma list of `Forges` (forgejo, github, none) in that order; github only when its
+  environment holds `GH_GATE_TOKEN` (`WorkerForges`). Kept and cleared with `Tiers`. The
+  tick deals a worker row a card of a stream whose forge needs a worker credential only
+  when the row advertised that forge, and `take` refuses it otherwise (`WorksForge`;
+  `tla/WorkerForge.tla`); a friend row is not asked. Round 37's schema (v2.0.67's) is a
+  known older one Migrate upgrades (`round37Hash`, `TestFunctionalMigrateRound37`).
 
 ## Built: the sprint's commit identity (stitch w4I, 2026-11-07; schema round 24)
 
