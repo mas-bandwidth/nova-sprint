@@ -374,7 +374,7 @@ func keepSiblingGrants_internal(jobDir string, trees []string) error {
 	if err := os.MkdirAll(kept, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path+".tmp", []byte(strings.Join(trees, "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path+".tmp", []byte(strings.Join(trees, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(path+".tmp", path)

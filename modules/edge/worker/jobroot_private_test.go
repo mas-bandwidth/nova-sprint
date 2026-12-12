@@ -12,13 +12,21 @@ import (
 // output, any of which can carry the job's proxy key and so the worker's
 // key-proxy token (ProxyKey). Every directory of the worker's root that
 // holds a job's files is 0700, so no other login on the host can read them
-// (follow-up (b) of #879's cold read). The tests run under the process's
-// umask, which on every build host leaves 0755 for a MkdirAll(0o755).
+// (follow-up (b) of #879's cold read).
 
 // privateModes_internal fails t for each of paths that another login could
-// enter or list (any group or other bit).
+// enter or list (any group or other bit). It first checks that this
+// process's umask leaves a MkdirAll(0o755) open to others, so a check that
+// passes is the code's 0700, not the umask's.
 func privateModes_internal(t *testing.T, what string, paths ...string) {
 	t.Helper()
+	control := filepath.Join(t.TempDir(), "control")
+	if err := os.MkdirAll(control, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(control); err != nil || st.Mode().Perm()&0o055 == 0 {
+		t.Fatalf("the umask makes every directory private (control %v, %v): this test cannot tell the code's 0700 from it; run it under umask 022", st, err)
+	}
 	for _, p := range paths {
 		st, err := os.Stat(p)
 		if err != nil {
@@ -78,7 +86,7 @@ func TestProbeDirectoriesArePrivate(t *testing.T) {
 func TestServeRowMakesAnOlderWorkersJobRootPrivate(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	dirs := []string{"jobs", "probes", "quarantine", RecordsDir, RetiredDir, RemotesDir}
+	dirs := []string{"jobs", "probes", "quarantine", RecordsDir, RetiredDir, RemotesDir, KeptLogsDir, SealedDir}
 	for _, d := range dirs {
 		p := filepath.Join(root, d, "old")
 		if err := os.MkdirAll(p, 0o755); err != nil {
@@ -99,15 +107,37 @@ func TestServeRowMakesAnOlderWorkersJobRootPrivate(t *testing.T) {
 	for _, d := range dirs {
 		paths = append(paths, filepath.Join(root, d))
 	}
+	// a live job's directory and a row's probes, left 0755 inside them
+	paths = append(paths, filepath.Join(root, "jobs", "old"), filepath.Join(root, "probes", "old"))
 	privateModes_internal(t, "an older worker's root", paths...)
 }
 
-// A file where a private directory should be is refused by name: the
+// A file or a link where a private directory should be is refused by name
+// (a link is never followed, so nothing it points at is changed): the
 // worker never runs a job it cannot keep private.
 func TestServeRowRefusesAJobRootThatIsNotADirectory(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "jobs"), []byte("x"), 0o600); err != nil {
+	for _, kind := range []string{"file", "link"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			serveOverAJobsThatIsNotADirectory_internal(t, kind)
+		})
+	}
+}
+
+func serveOverAJobsThatIsNotADirectory_internal(t *testing.T, kind string) {
+	t.Helper()
+	root, elsewhere := t.TempDir(), t.TempDir()
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if kind == "file" {
+		err = os.WriteFile(filepath.Join(root, "jobs"), []byte("x"), 0o600)
+	} else {
+		err = os.Symlink(elsewhere, filepath.Join(root, "jobs"))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	r, err := NewRunner(Runner{Host: "b1", RootDir: root, Now: testClock_internal(), Sleep: noSleep_internal,
@@ -119,7 +149,10 @@ func TestServeRowRefusesAJobRootThatIsNotADirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = r.ServeRow(context.Background(), "b1", "")
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(root, "jobs")) {
-		t.Fatalf("ServeRow over a jobs file: %v, want a refusal naming %s", err, filepath.Join(root, "jobs"))
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(root, "jobs")+" is not a directory") {
+		t.Fatalf("ServeRow over a jobs %s: %v, want a refusal naming %s as not a directory", kind, err, filepath.Join(root, "jobs"))
+	}
+	if st, err := os.Stat(elsewhere); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("the directory a jobs link points at was changed: %v, %v", st, err)
 	}
 }

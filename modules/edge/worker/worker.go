@@ -187,32 +187,62 @@ const RecordsDir = "records"
 
 // PrivateDirs are the directories of a worker's root that hold a job's
 // files: its directory (<root>/jobs/<consumer>, the job root), a probe's,
-// its kept, retired or quarantined record and its clone URL. A harness's
+// its kept, retired or quarantined record, its clone URL, its kept log
+// tails and its sealed tree. A harness's
 // log, home or `env` output can carry its proxy key (ProxyKey) and so the
 // worker's key-proxy token, so each is 0700: no other login on the host can
 // enter it, and a directory made 0755 inside it is out of reach too.
-var PrivateDirs = []string{"jobs", "probes", "quarantine", RecordsDir, RetiredDir, RemotesDir}
+var PrivateDirs = []string{"jobs", "probes", "quarantine", RecordsDir, RetiredDir, RemotesDir, KeptLogsDir, SealedDir}
 
 // privateRoots_internal makes each of root's PrivateDirs 0700, making a
-// missing one and tightening one an older worker left looser; a path there
-// that is not a directory is refused by name, and the worker does not start.
+// missing one and tightening one an older worker left looser, and tightens
+// each directory directly in jobs and probes too (a job's or a row's
+// probes: a login that opened one before could otherwise keep using it).
+// A path there that is not a directory (a file, a link) is refused by name,
+// and the worker does not start.
 func privateRoots_internal(root string) error {
 	for _, name := range PrivateDirs {
 		p := filepath.Join(root, name)
+		if err := privateDir_internal(p, true); err != nil {
+			return err
+		}
+		if name != "jobs" && name != "probes" {
+			continue
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return fmt.Errorf("worker refused: the private directory %s could not be read: %w", p, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				if err := privateDir_internal(filepath.Join(p, e.Name()), false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// privateDir_internal makes p 0700 (create: making it when missing), never
+// following a link there.
+func privateDir_internal(p string, create bool) error {
+	st, err := os.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) && create {
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			return fmt.Errorf("worker refused: the private directory %s could not be made: %w", p, err)
 		}
-		st, err := os.Stat(p)
-		if err != nil {
-			return fmt.Errorf("worker refused: the private directory %s: %w", p, err)
-		}
-		if !st.IsDir() {
-			return fmt.Errorf("worker refused: %s is not a directory: move it aside, so the worker makes its own, private to this login (0700)", p)
-		}
-		if st.Mode().Perm() != 0o700 {
-			if err := os.Chmod(p, 0o700); err != nil {
-				return fmt.Errorf("worker refused: %s is %#o and could not be made 0700 (private to this login): %w", p, st.Mode().Perm(), err)
-			}
+		st, err = os.Lstat(p)
+	}
+	if err != nil {
+		return fmt.Errorf("worker refused: the private directory %s: %w", p, err)
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("worker refused: %s is not a directory (a file or a link): move it aside, so the worker makes its own, private to this login (0700)", p)
+	}
+	if st.Mode().Perm() != 0o700 {
+		if err := os.Chmod(p, 0o700); err != nil {
+			return fmt.Errorf("worker refused: %s is %#o and could not be made 0700 (private to this login): %w", p, st.Mode().Perm(), err)
 		}
 	}
 	return nil
