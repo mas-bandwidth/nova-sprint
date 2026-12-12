@@ -79,3 +79,20 @@ func TestDirtyBuildDoesNotClaimCommitIdentity(t *testing.T) {
 		t.Fatalf("unknown %q", got)
 	}
 }
+
+func TestModuleInstallAnswersItsTag(t *testing.T) {
+	t.Parallel()
+	if got := buildVersion("v2.0.69", nil); got != "v2.0.69" {
+		t.Fatalf("go install @tag %q", got)
+	}
+	checkout := []debug.BuildSetting{{Key: "vcs.revision", Value: "0123456789abcdef"}, {Key: "vcs.modified", Value: "false"}}
+	if got := buildVersion("v2.0.70-0.20261212151206-0123456789ab", checkout); got != "dev+0123456789ab" {
+		t.Fatalf("checkout %q", got)
+	}
+	if got := buildVersion("(devel)", nil); got != "dev" {
+		t.Fatalf("devel %q", got)
+	}
+	if got := buildVersion("", nil); got != "dev" {
+		t.Fatalf("empty %q", got)
+	}
+}
