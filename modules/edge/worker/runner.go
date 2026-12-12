@@ -680,7 +680,7 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 	r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 	var last WallRunResult
 	var runErr error
-	r.Proxy.ConsumeStatus(job.Consumer) // a provider status from before this run is not this run's
+	r.Proxy.ConsumeStatus(proxyJob_internal(job)) // a provider status from before this run is not this run's
 	for attempt := 1; attempt <= r.Timeouts.LaunchTries; attempt++ {
 		// a verdict is this run's: an earlier run's is never read as it
 		if err := os.Remove(filepath.Join(job.JobDir, "result.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -698,12 +698,12 @@ func (r *Runner) runStep_internal(ctx context.Context, job Job, rec *JobRecord) 
 			r.report("job record "+filepath.Base(job.JobDir), WriteJobRecord(job.JobDir, *rec))
 		}
 		r.report("harness logs", keepLogs_internal(job.JobDir, last))
-		job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(job.Consumer))
+		job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(proxyJob_internal(job)))
 		out := ClassifyJob(h, job, last.ExitCode, last.Elapsed, r.Timeouts.LaunchGrace, last.Output)
 		if !out.Retryable5xx || attempt == r.Timeouts.LaunchTries {
 			// the harvest classifies this launch from the same status: read
 			// here it was forgotten, and the harvest saw none
-			r.Proxy.RecordStatus(job.Consumer, job.ProxyStatus)
+			r.Proxy.RecordStatus(proxyJob_internal(job), job.ProxyStatus)
 			break
 		}
 		job.ProxyStatus = 0
@@ -824,7 +824,7 @@ func (r *Runner) harvestStep_internal(ctx context.Context, job Job, rec *JobReco
 	if err != nil {
 		return err
 	}
-	job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(job.Consumer))
+	job.ProxyStatus = cmp.Or(job.ProxyStatus, r.Proxy.ConsumeStatus(proxyJob_internal(job)))
 	out := ClassifyJob(h, job, res.ExitCode, res.Elapsed, r.Timeouts.LaunchGrace, res.Output)
 	if fault, why := isInfraFault_internal(res, runErr); fault && out.Result != "fault" && (runErr != nil || (out.Result != "ok" && out.Result != "yes" && out.Result != "fix")) {
 		out = Outcome{Result: "fault", Reason: why}

@@ -323,7 +323,7 @@ func (h *ClaudeHarness) Command(j Job) ([]string, []string) {
 		cfgDir := cmp.Or(h.ConfigDir, filepath.Join(j.JobDir, "home", ".claude"))
 		env = append(env,
 			"ANTHROPIC_BASE_URL="+ProxyRouteURL(j.ProxyAddr, provider),
-			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(j.Consumer),
+			"ANTHROPIC_AUTH_TOKEN="+ProxyKey(proxyJob_internal(j)),
 			"ANTHROPIC_MODEL="+id,
 			"ANTHROPIC_SMALL_FAST_MODEL="+id,
 			"CLAUDE_CONFIG_DIR="+cfgDir,
@@ -378,7 +378,7 @@ func (h *CodexHarness) Command(j Job) ([]string, []string) {
 func (h *OpenCodeHarness) Command(j Job) ([]string, []string) {
 	argv := append(append([]string{"opencode", "run"}, modelFlag_internal(j, "")...), buildPrompt_internal(j))
 	env := baseWallEnv_internal(j)
-	if cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
+	if cfg := OpenCodeConfig(j.ProxyAddr, proxyJob_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model)); j.ProxyAddr != "" && cfg != "" {
 		env = append(env, "OPENCODE_CONFIG_CONTENT="+cfg)
 	}
 	return argv, SanitizeJobWallEnv(env, j.JobDir, j.ProxyAddr)
@@ -482,7 +482,7 @@ func openCodeConfigRefusal_internal(v string) error {
 // OpenCodeConfig and the wall's check is never a bare "not in the
 // harness's model list".
 func (h *OpenCodeHarness) WallRefusal(j Job) error {
-	cfg := OpenCodeConfig(j.ProxyAddr, j.Consumer, j.Routes, append(slices.Clone(j.Models), j.Model))
+	cfg := OpenCodeConfig(j.ProxyAddr, proxyJob_internal(j), j.Routes, append(slices.Clone(j.Models), j.Model))
 	if j.ProxyAddr == "" || cfg == "" {
 		return nil
 	}

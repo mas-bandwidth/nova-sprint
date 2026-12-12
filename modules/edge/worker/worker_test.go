@@ -368,7 +368,7 @@ func TestHarnessAdaptersAndWallWrapping(t *testing.T) {
 	oh, _ := NewHarness("opencode")
 	_, oEnv := oh.Command(j)
 	envStr := strings.Join(oEnv, "\n")
-	if !strings.Contains(envStr, `"baseURL":"http://127.0.0.1:19999/deepseek/v1"`) || !strings.Contains(envStr, `"apiKey":"`+ProxyKey("p1.w1")+`"`) {
+	if !strings.Contains(envStr, `"baseURL":"http://127.0.0.1:19999/deepseek/v1"`) || !strings.Contains(envStr, `"apiKey":"`+ProxyKey(proxyJob_internal(j))+`"`) {
 		t.Fatalf("opencode env missing proxy wiring: %v", oEnv)
 	}
 	dirtyEnv := append(oEnv, "NOVA_PG_DSN=postgres://secret", "GH_TOKEN=ghp_secret", "DEEPSEEK_API_KEY=sk-secret")
