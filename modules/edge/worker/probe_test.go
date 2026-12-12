@@ -348,7 +348,9 @@ func TestKeyProxyRoutesByProviderPrefix(t *testing.T) {
 	for _, model := range []string{"deepseek/deepseek-flash", "inception/mercury-3", "paperinstruments/ultramarine-1-flash"} {
 		base := ProxyBaseURL("127.0.0.1:7000", model)
 		rec := httptest.NewRecorder()
-		p.ServeHTTP(rec, httptest.NewRequest("POST", base+"/chat/completions", strings.NewReader("{}")))
+		req := httptest.NewRequest("POST", base+"/chat/completions", strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1"))
+		p.ServeHTTP(rec, req)
 		if rec.Code != 200 {
 			t.Fatalf("%s: %d %s", model, rec.Code, rec.Body)
 		}
@@ -361,7 +363,9 @@ func TestKeyProxyRoutesByProviderPrefix(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	q := threeProviders_internal(t, map[string]string{})
-	q.ServeHTTP(rec, httptest.NewRequest("POST", "/deepseek/v1/chat/completions", strings.NewReader("{}")))
+	qreq := httptest.NewRequest("POST", "/deepseek/v1/chat/completions", strings.NewReader("{}"))
+	qreq.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1"))
+	q.ServeHTTP(rec, qreq)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "DEEPSEEK_API_KEY is not in the worker's environment") {
 		t.Fatalf("a missing key at request time: %d %s", rec.Code, rec.Body)
 	}
