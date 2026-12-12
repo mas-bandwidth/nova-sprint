@@ -254,7 +254,7 @@ func (r *Runner) setAside_internal(jobDir string, rec JobRecord, why string) {
 	if fileExists_internal(dst) {
 		dst += fmt.Sprintf("-%d", r.Now().Unix())
 	}
-	err := os.MkdirAll(filepath.Dir(dst), 0o755)
+	err := os.MkdirAll(filepath.Dir(dst), 0o700)
 	if err == nil {
 		err = os.Rename(jobDir, dst)
 	}

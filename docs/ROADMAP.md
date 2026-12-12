@@ -35,7 +35,8 @@ Ideas and future work for nova-sprint. Nothing here is scheduled; the owner deci
 | A card's no verdict (a timed-out or stopped check) stays run again after the bounded re-runs, never turned into a red bounce: a timeout is never a failure | ❌ |
 | A card dealt but not taken stays ready, offered to its holder row; it is working only once the holder's take is recorded | ❌ |
 | The worker's loopback key proxy refuses callers without the worker's per-process token: it forwarded any local login's request with the real provider key (closed by PR #879) | ✅ |
-| complete | 3% |
+| The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token | ✅ |
+| complete | 6% |
 
 [Source data](roadmap.sexp)
 

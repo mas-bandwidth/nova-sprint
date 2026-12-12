@@ -185,6 +185,39 @@ func ReadJobRecord(jobDir string) (JobRecord, error) {
 // directory whose copy differs is refused (ErrJobDirChanged).
 const RecordsDir = "records"
 
+// PrivateDirs are the directories of a worker's root that hold a job's
+// files: its directory (<root>/jobs/<consumer>, the job root), a probe's,
+// its kept, retired or quarantined record and its clone URL. A harness's
+// log, home or `env` output can carry its proxy key (ProxyKey) and so the
+// worker's key-proxy token, so each is 0700: no other login on the host can
+// enter it, and a directory made 0755 inside it is out of reach too.
+var PrivateDirs = []string{"jobs", "probes", "quarantine", RecordsDir, RetiredDir, RemotesDir}
+
+// privateRoots_internal makes each of root's PrivateDirs 0700, making a
+// missing one and tightening one an older worker left looser; a path there
+// that is not a directory is refused by name, and the worker does not start.
+func privateRoots_internal(root string) error {
+	for _, name := range PrivateDirs {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return fmt.Errorf("worker refused: the private directory %s could not be made: %w", p, err)
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("worker refused: the private directory %s: %w", p, err)
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("worker refused: %s is not a directory: move it aside, so the worker makes its own, private to this login (0700)", p)
+		}
+		if st.Mode().Perm() != 0o700 {
+			if err := os.Chmod(p, 0o700); err != nil {
+				return fmt.Errorf("worker refused: %s is %#o and could not be made 0700 (private to this login): %w", p, st.Mode().Perm(), err)
+			}
+		}
+	}
+	return nil
+}
+
 // ErrJobDirChanged: a job directory's record or receipt is not the copy the
 // worker kept outside it.
 var ErrJobDirChanged = errors.New("refused: the job directory's copy is not the one the worker kept outside it: the job directory was changed after the worker wrote it, and the worker acts only on its own copy")
@@ -208,7 +241,7 @@ func writeKept_internal(jobDir, name string, data []byte) error {
 		dirs = append(dirs, kept)
 	}
 	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		tmp := filepath.Join(dir, name+".tmp")

@@ -35,6 +35,7 @@
      ("no-verdict-is-never-red" "A card's no verdict (a timed-out or stopped check) stays run again after the bounded re-runs, never turned into a red bounce: a timeout is never a failure")
      ("dealt-untaken-stays-ready" "A card dealt but not taken stays ready, offered to its holder row; it is working only once the holder's take is recorded")
      ("unauthenticated-key-proxy" "The worker's loopback key proxy refuses callers without the worker's per-process token: it forwarded any local login's request with the real provider key (closed by PR #879)")
+     ("job-root-private" "The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token")
      )
    :columns (("done" "done"))
    :cells (
@@ -67,6 +68,7 @@
      ("no-verdict-is-never-red" "done" "t-no-verdict-is-never-red")
      ("dealt-untaken-stays-ready" "done" "t-dealt-untaken-stays-ready")
      ("unauthenticated-key-proxy" "done" "t-unauthenticated-key-proxy")
+     ("job-root-private" "done" "t-job-root-private")
      ))
   (:id "resources" :type :roadmap :title "Resources"
    :rows (
@@ -119,6 +121,9 @@
   (:id "t-unauthenticated-key-proxy" :type :task :title "The worker's loopback key proxy refuses callers without the worker's per-process token: it forwarded any local login's request with the real provider key (closed by PR #879)" :state :done
    :evidence ("modules/edge/worker/proxy_auth_test.go: TestKeyProxyRefusesRequestsWithoutTheProcessToken, TestKeyProxyForwardsTheProcessTokenAndRecordsTheJob, TestProxyKeyCarriesA128BitToken" "PR #879")
    :note "found 2026-12-12: KeyProxy (modules/edge/worker/proxy.go) on 127.0.0.1 (e.g. 127.0.0.1:61180 on mini-m5, run as the person's login) swapped in the real key for any request, and the harness's key was the fixed placeholder nova-proxy-placeholder-<consumer>, so another login on the host (a CI runner login) could spend the DeepSeek and Inception keys. Fixed: ProxyKey carries a 128-bit crypto/rand token made at worker start; ServeHTTP checks it in constant time (Bearer or x-api-key) before routing and answers 401 otherwise")
+  (:id "t-job-root-private" :type :task :title "The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token" :state :done
+   :evidence ("modules/edge/worker/jobroot_private_test.go: TestTakenJobsDirectoriesArePrivate, TestProbeDirectoriesArePrivate, TestServeRowMakesAnOlderWorkersJobRootPrivate, TestServeRowRefusesAJobRootThatIsNotADirectory")
+   :note "follow-up (b) of PR #879's cold read, 2026-12-12: live job dirs were 0755 (runner.go initJob, worker.go writeKept), so a harness log or env output could put the proxy token in a world-readable file while the worker runs. Fixed: PrivateDirs (jobs, probes, quarantine, records, retired, remotes) made or tightened to 0700 by ServeRow before the bus hook; job, probe and kept-record directories made 0700")
   (:id "t-resources-defined-across-the-fleet" :type :task :title "The user defines resources across the fleet: CPUs, memory, GPUs, or anything else" :state :todo :note "the owner, 2026-11-15: 'Here the user will define resources, it might be, CPUs, it might be, memory, GPU ... whatever, across the fleet.' An idea, not designed: what a resource is, where it is declared and how much of it each machine has are the owner's to settle")
   (:id "t-cards-acquire-and-release-resources" :type :task :title "A card acquires the resources it needs to do its work, and releases them when it is done" :state :todo :note "the owner, 2026-11-15: 'cards will need to acquire and release resources to do their work.' Today a bench's nova-reserve slots are the only limit on work in flight")
   (:id "t-resource-tags-on-cards-and-runners" :type :task :title "Cards and GitHub runners carry resource tags that say what resources they need to run" :state :todo :note "the owner, 2026-11-15: 'cards and github runners will have resource tags, and these resource tags will say what resources they need to run.' His example: 'a machine might have a ps5 toolchain and a ps5 attached to run. ok, that's a ps5 tag. etc.' So a tag can name a thing a machine has (a toolchain and a device), not only a quantity")
