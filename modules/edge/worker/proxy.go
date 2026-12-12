@@ -2,7 +2,10 @@ package worker
 
 import (
 	"cmp"
+	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
@@ -19,10 +22,31 @@ import (
 
 const ProxyPlaceholderKey = "nova-proxy-placeholder"
 
-// ProxyKey is the placeholder key a job's harness is given: the proxy
-// swaps it for the route's real key, and reads the job from it, so a
-// provider status is the job's that made the request.
-func ProxyKey(consumer string) string { return ProxyPlaceholderKey + "-" + consumer }
+// proxyToken_internal is this process's proxy secret: 128 random bits, hex,
+// made when the worker starts and never written anywhere. Only the worker
+// and the harnesses it gives ProxyKey to hold it; the proxy refuses (401)
+// every request whose key does not carry it, so another login on the host
+// that reaches the loopback port cannot spend the routes' keys.
+var proxyToken_internal = newProxyToken_internal()
+
+// proxyTokenLen_internal is the token's length in hex digits.
+const proxyTokenLen_internal = 32
+
+func newProxyToken_internal() string {
+	b := make([]byte, proxyTokenLen_internal/2)
+	if _, err := rand.Read(b); err != nil { // crypto/rand never fails on a supported OS (Go 1.24+)
+		panic("key proxy: no random token: " + err.Error())
+	}
+	return hex.EncodeToString(b)
+}
+
+// ProxyKey is the key a job's harness is given: the placeholder, the
+// process's proxy token, and the job. The proxy checks the token, swaps the
+// key for the route's real one, and reads the job from it, so a provider
+// status is the job's that made the request.
+func ProxyKey(consumer string) string {
+	return ProxyPlaceholderKey + "-" + proxyToken_internal + "-" + consumer
+}
 
 type (
 	ProxyRoute struct {
@@ -98,17 +122,41 @@ func (p *KeyProxy) answered_internal(job string, sent int) {
 	}
 }
 
-// jobOf_internal is the job a request's placeholder key names ("" for the
-// bare placeholder), sent as a Bearer token or, by an Anthropic client, in
-// x-api-key.
-func jobOf_internal(r *http.Request) string {
-	if job, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "+ProxyKey("")); ok {
-		return job
+// keyJob_internal is the job key names and whether key carries this
+// process's proxy token (compared in constant time).
+func keyJob_internal(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, ProxyPlaceholderKey+"-")
+	if !ok || len(rest) < proxyTokenLen_internal+1 || rest[proxyTokenLen_internal] != '-' {
+		return "", false
 	}
-	job, _ := strings.CutPrefix(r.Header.Get("X-Api-Key"), ProxyKey(""))
+	if subtle.ConstantTimeCompare([]byte(rest[:proxyTokenLen_internal]), []byte(proxyToken_internal)) != 1 {
+		return "", false
+	}
+	return rest[proxyTokenLen_internal+1:], true
+}
+
+// authorized_internal is the job a request's key names, and whether the
+// key is this process's (ProxyKey): sent as a Bearer token or, by an
+// Anthropic client, in x-api-key. Either header carrying it is enough.
+func authorized_internal(r *http.Request) (string, bool) {
+	if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		if job, ok := keyJob_internal(bearer); ok {
+			return job, true
+		}
+	}
+	return keyJob_internal(r.Header.Get("X-Api-Key"))
+}
+
+// jobOf_internal is the job a request's key names ("" for none).
+func jobOf_internal(r *http.Request) string {
+	job, _ := authorized_internal(r)
 	return job
 }
 func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := authorized_internal(r); !ok {
+		http.Error(w, "proxy refused: the request's key is not this worker's proxy key (ProxyKey): only the worker's own jobs may use it", http.StatusUnauthorized)
+		return
+	}
 	route, ok := p.resolveRoute_internal(r)
 	if !ok {
 		http.Error(w, "proxy refused: no route for this request: the harness's base URL is /<provider>/v1 for a --providers route", http.StatusBadGateway)
@@ -218,8 +266,8 @@ func ProviderRecord(name, rawURL, api, key string) (Provider, error) {
 
 var (
 	providerName_internal = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	// proxyKey_internal is a placeholder key (ProxyKey): never a real one.
-	proxyKey_internal    = regexp.MustCompile(`^` + regexp.QuoteMeta(ProxyPlaceholderKey) + `-[A-Za-z0-9._@:-]*$`)
+	// proxyKey_internal is a proxy key (ProxyKey, any token): never a real one.
+	proxyKey_internal    = regexp.MustCompile(`^` + regexp.QuoteMeta(ProxyPlaceholderKey) + `-[0-9a-f]{32}-[A-Za-z0-9._@:-]*$`)
 	keyName_internal     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	safeModelID_internal = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*(\/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$`)
 	openAIOnlyProviders  = []string{"deepseek", "inception", "opencode", "openrouter", "openai", "paperinstruments"}
