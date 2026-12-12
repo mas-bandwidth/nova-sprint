@@ -104,7 +104,7 @@ func TestProxiedClaudeCommand(t *testing.T) {
 	if got := strings.Join(argv[:7], " "); got != "claude --print --dangerously-skip-permissions --disallowedTools Task --model qwen3:8b" {
 		t.Fatalf("argv %q", got)
 	}
-	for _, kv := range []string{"ANTHROPIC_BASE_URL=http://127.0.0.1:4000/ollama", "ANTHROPIC_AUTH_TOKEN=" + ProxyKey("p1.w1"), "CLAUDE_CONFIG_DIR=/w/j/home/.claude",
+	for _, kv := range []string{"ANTHROPIC_BASE_URL=http://127.0.0.1:4000/ollama", "ANTHROPIC_AUTH_TOKEN=" + ProxyKey(proxyJob_internal(j)), "CLAUDE_CONFIG_DIR=/w/j/home/.claude",
 		"CLAUDE_CODE_TMPDIR=/w/j/tmp", "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"} {
 		if !slices.Contains(env, kv) {
 			t.Errorf("env lacks %s: %v", kv, env)

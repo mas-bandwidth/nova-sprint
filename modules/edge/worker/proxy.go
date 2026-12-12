@@ -51,6 +51,15 @@ func jobMAC_internal(consumer string) string {
 	return hex.EncodeToString(m.Sum(nil))[:proxyMACLen_internal]
 }
 
+// proxyJob_internal is the name a run of j goes by at the key proxy: its
+// consumer, epoch, generation and attempt. A consumer id is used again (a
+// later gen or attempt, a cleared sprint's next epoch), and each run's key
+// and provider status are its own: a key an earlier run kept (a harness a
+// kill missed) neither spends as the later run nor reaches its status.
+func proxyJob_internal(j Job) string {
+	return fmt.Sprintf("%s@e%d.g%d.a%d", j.Consumer, j.Epoch, j.Gen, j.Attempt)
+}
+
 // ProxyKey is the key a job's harness is given: the placeholder, the job's
 // MAC under this process's secret, and the job. The proxy checks the MAC
 // against the job it names, swaps the key for the route's real one, and

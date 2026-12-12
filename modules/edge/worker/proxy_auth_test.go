@@ -102,8 +102,8 @@ func TestProxyKeyCarriesA128BitToken(t *testing.T) {
 	if !strings.Contains(k, jobMAC_internal("p1.w1")) || !proxyKey_internal.MatchString(k) {
 		t.Errorf("ProxyKey %q does not carry its job's MAC or fails the wall's pattern", k)
 	}
-	if strings.Contains(k, hex.EncodeToString(proxySecret_internal)[:proxyMACLen_internal]) {
-		t.Errorf("ProxyKey carries the proxy secret")
+	if want := ProxyPlaceholderKey + "-" + jobMAC_internal("p1.w1") + "-p1.w1"; k != want || strings.Contains(k, hex.EncodeToString(proxySecret_internal)) {
+		t.Errorf("ProxyKey %q, want exactly %q (placeholder, the job's MAC, the job), never the secret", k, want)
 	}
 	if proxyKey_internal.MatchString(ProxyPlaceholderKey + "-p1.w1") {
 		t.Errorf("the wall's pattern admits the old placeholder")
