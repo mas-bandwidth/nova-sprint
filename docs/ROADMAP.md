@@ -36,6 +36,7 @@ Ideas and future work for nova-sprint. Nothing here is scheduled; the owner deci
 | A card dealt but not taken stays ready, offered to its holder row; it is working only once the holder's take is recorded | ❌ |
 | The worker's loopback key proxy refuses callers without the worker's per-process token: it forwarded any local login's request with the real provider key (closed by PR #879) | ✅ |
 | The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token | ✅ |
+| Each job's proxy key is its own (an HMAC of the job under the worker's secret): a job cannot spend as another job or record or clear another job's provider status | ✅ |
 | complete | 6% |
 
 [Source data](roadmap.sexp)

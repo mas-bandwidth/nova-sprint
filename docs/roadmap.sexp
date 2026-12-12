@@ -36,6 +36,7 @@
      ("dealt-untaken-stays-ready" "A card dealt but not taken stays ready, offered to its holder row; it is working only once the holder's take is recorded")
      ("unauthenticated-key-proxy" "The worker's loopback key proxy refuses callers without the worker's per-process token: it forwarded any local login's request with the real provider key (closed by PR #879)")
      ("job-root-private" "The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token")
+     ("proxy-key-per-job" "Each job's proxy key is its own (an HMAC of the job under the worker's secret): a job cannot spend as another job or record or clear another job's provider status")
      )
    :columns (("done" "done"))
    :cells (
@@ -69,6 +70,7 @@
      ("dealt-untaken-stays-ready" "done" "t-dealt-untaken-stays-ready")
      ("unauthenticated-key-proxy" "done" "t-unauthenticated-key-proxy")
      ("job-root-private" "done" "t-job-root-private")
+     ("proxy-key-per-job" "done" "t-proxy-key-per-job")
      ))
   (:id "resources" :type :roadmap :title "Resources"
    :rows (
@@ -124,6 +126,9 @@
   (:id "t-job-root-private" :type :task :title "The worker's job root and every directory holding a job's files are 0700, so no other login reads a log or env output carrying the key-proxy token" :state :done
    :evidence ("modules/edge/worker/jobroot_private_test.go: TestTakenJobsDirectoriesArePrivate, TestProbeDirectoriesArePrivate, TestServeRowMakesAnOlderWorkersJobRootPrivate, TestServeRowRefusesAJobRootThatIsNotADirectory")
    :note "follow-up (b) of PR #879's cold read, 2026-12-12: live job dirs were 0755 (runner.go initJob, worker.go writeKept), so a harness log or env output could put the proxy token in a world-readable file while the worker runs. Fixed: PrivateDirs (jobs, probes, quarantine, records, retired, remotes) made or tightened to 0700 by ServeRow before the bus hook; job, probe and kept-record directories made 0700")
+  (:id "t-proxy-key-per-job" :type :task :title "Each job's proxy key is its own (an HMAC of the job under the worker's secret): a job cannot spend as another job or record or clear another job's provider status" :state :done
+   :evidence ("modules/edge/worker/proxy_jobkey_test.go: TestKeyProxyRefusesAJobsKeyRenamedToAnotherJob, TestProxyKeysDifferPerJob")
+   :note "follow-up (a) of PR #879's cold read, 2026-12-12: every job of a worker shared the token and the job name was just the text after it, so one job could record or clear provider statuses under another job's name (bench integrity, not key spend). Fixed: ProxyKey is nova-proxy-placeholder-<mac>-<consumer>, <mac> the first 128 bits of HMAC-SHA256 over the consumer under a 256-bit per-process secret no job holds; ServeHTTP checks the MAC against the job named, in constant time")
   (:id "t-resources-defined-across-the-fleet" :type :task :title "The user defines resources across the fleet: CPUs, memory, GPUs, or anything else" :state :todo :note "the owner, 2026-11-15: 'Here the user will define resources, it might be, CPUs, it might be, memory, GPU ... whatever, across the fleet.' An idea, not designed: what a resource is, where it is declared and how much of it each machine has are the owner's to settle")
   (:id "t-cards-acquire-and-release-resources" :type :task :title "A card acquires the resources it needs to do its work, and releases them when it is done" :state :todo :note "the owner, 2026-11-15: 'cards will need to acquire and release resources to do their work.' Today a bench's nova-reserve slots are the only limit on work in flight")
   (:id "t-resource-tags-on-cards-and-runners" :type :task :title "Cards and GitHub runners carry resource tags that say what resources they need to run" :state :todo :note "the owner, 2026-11-15: 'cards and github runners will have resource tags, and these resource tags will say what resources they need to run.' His example: 'a machine might have a ps5 toolchain and a ps5 attached to run. ok, that's a ps5 tag. etc.' So a tag can name a thing a machine has (a toolchain and a device), not only a quantity")

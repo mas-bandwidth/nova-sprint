@@ -2,8 +2,9 @@ package worker
 
 import (
 	"cmp"
+	"crypto/hmac"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -22,30 +23,40 @@ import (
 
 const ProxyPlaceholderKey = "nova-proxy-placeholder"
 
-// proxyToken_internal is this process's proxy secret: 128 random bits, hex,
-// made when the worker starts and never written anywhere. Only the worker
-// and the harnesses it gives ProxyKey to hold it; the proxy refuses (401)
-// every request whose key does not carry it, so another login on the host
-// that reaches the loopback port cannot spend the routes' keys.
-var proxyToken_internal = newProxyToken_internal()
+// proxySecret_internal is this process's proxy secret: 256 random bits,
+// made when the worker starts, never written anywhere and never given to a
+// job. Each job's key carries its own MAC (jobMAC_internal), so a job that
+// holds its key cannot make another job's, and another login on the host
+// that reaches the loopback port cannot spend the routes' keys: the proxy
+// refuses (401) every request whose key's MAC is not its job's.
+var proxySecret_internal = newProxySecret_internal()
 
-// proxyTokenLen_internal is the token's length in hex digits.
-const proxyTokenLen_internal = 32
+// proxyMACLen_internal is a job MAC's length in hex digits (128 bits of
+// HMAC-SHA256).
+const proxyMACLen_internal = 32
 
-func newProxyToken_internal() string {
-	b := make([]byte, proxyTokenLen_internal/2)
+func newProxySecret_internal() []byte {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil { // crypto/rand never fails on a supported OS (Go 1.24+)
-		panic("key proxy: no random token: " + err.Error())
+		panic("key proxy: no random secret: " + err.Error())
 	}
-	return hex.EncodeToString(b)
+	return b
 }
 
-// ProxyKey is the key a job's harness is given: the placeholder, the
-// process's proxy token, and the job. The proxy checks the token, swaps the
-// key for the route's real one, and reads the job from it, so a provider
-// status is the job's that made the request.
+// jobMAC_internal is consumer's MAC under this process's secret:
+// HMAC-SHA256 over the job's name, its first 128 bits in hex.
+func jobMAC_internal(consumer string) string {
+	m := hmac.New(sha256.New, proxySecret_internal)
+	m.Write([]byte("nova-proxy-job\x00" + consumer))
+	return hex.EncodeToString(m.Sum(nil))[:proxyMACLen_internal]
+}
+
+// ProxyKey is the key a job's harness is given: the placeholder, the job's
+// MAC under this process's secret, and the job. The proxy checks the MAC
+// against the job it names, swaps the key for the route's real one, and
+// records a provider status under that job: a job can act only as itself.
 func ProxyKey(consumer string) string {
-	return ProxyPlaceholderKey + "-" + proxyToken_internal + "-" + consumer
+	return ProxyPlaceholderKey + "-" + jobMAC_internal(consumer) + "-" + consumer
 }
 
 type (
@@ -122,21 +133,22 @@ func (p *KeyProxy) answered_internal(job string, sent int) {
 	}
 }
 
-// keyJob_internal is the job key names and whether key carries this
-// process's proxy token (compared in constant time).
+// keyJob_internal is the job key names and whether key carries that job's
+// MAC under this process's secret (compared in constant time).
 func keyJob_internal(key string) (string, bool) {
 	rest, ok := strings.CutPrefix(key, ProxyPlaceholderKey+"-")
-	if !ok || len(rest) < proxyTokenLen_internal+1 || rest[proxyTokenLen_internal] != '-' {
+	if !ok || len(rest) < proxyMACLen_internal+1 || rest[proxyMACLen_internal] != '-' {
 		return "", false
 	}
-	if subtle.ConstantTimeCompare([]byte(rest[:proxyTokenLen_internal]), []byte(proxyToken_internal)) != 1 {
+	job := rest[proxyMACLen_internal+1:]
+	if !hmac.Equal([]byte(rest[:proxyMACLen_internal]), []byte(jobMAC_internal(job))) {
 		return "", false
 	}
-	return rest[proxyTokenLen_internal+1:], true
+	return job, true
 }
 
 // authorized_internal is the job a request's key names, and whether the
-// key is this process's (ProxyKey): sent as a Bearer token or, by an
+// key is that job's own (ProxyKey): sent as a Bearer token or, by an
 // Anthropic client, in x-api-key. Either header carrying it is enough.
 func authorized_internal(r *http.Request) (string, bool) {
 	if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
@@ -154,7 +166,7 @@ func jobOf_internal(r *http.Request) string {
 }
 func (p *KeyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := authorized_internal(r); !ok {
-		http.Error(w, "proxy refused: the request's key is not this worker's proxy key (ProxyKey): only the worker's own jobs may use it", http.StatusUnauthorized)
+		http.Error(w, "proxy refused: the request's key is not a proxy key this worker gave the job it names (ProxyKey): only the worker's own jobs may use it, each as itself", http.StatusUnauthorized)
 		return
 	}
 	route, ok := p.resolveRoute_internal(r)
@@ -266,7 +278,7 @@ func ProviderRecord(name, rawURL, api, key string) (Provider, error) {
 
 var (
 	providerName_internal = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	// proxyKey_internal is a proxy key (ProxyKey, any token): never a real one.
+	// proxyKey_internal is a proxy key (ProxyKey, any MAC): never a real one.
 	proxyKey_internal    = regexp.MustCompile(`^` + regexp.QuoteMeta(ProxyPlaceholderKey) + `-[0-9a-f]{32}-[A-Za-z0-9._@:-]*$`)
 	keyName_internal     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	safeModelID_internal = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]*(\/[A-Za-z0-9][A-Za-z0-9_.:-]*)*$`)

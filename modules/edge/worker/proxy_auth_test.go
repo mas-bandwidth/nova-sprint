@@ -1,6 +1,8 @@
 package worker
 
 import (
+	"bytes"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,16 +20,17 @@ func authProxy_internal(reached *int) *KeyProxy {
 		})}
 }
 
-// The key proxy refuses (401) every request whose key does not carry this
-// process's proxy token, before routing: another login on the host that
-// reaches the loopback port cannot spend the routes' keys. The old fixed
-// placeholder, a wrong token, a truncated one and no key at all are refused
-// and never reach the upstream.
+// The key proxy refuses (401) every request whose key does not carry its
+// job's MAC under this process's secret, before routing: another login on
+// the host that reaches the loopback port cannot spend the routes' keys.
+// The old fixed placeholder, a wrong MAC, a truncated one and no key at all
+// are refused and never reach the upstream.
 func TestKeyProxyRefusesRequestsWithoutTheProcessToken(t *testing.T) {
 	t.Parallel()
-	wrong := strings.Repeat("0", proxyTokenLen_internal)
-	if wrong == proxyToken_internal {
-		wrong = strings.Repeat("1", proxyTokenLen_internal)
+	mac := jobMAC_internal("p1.w1")
+	wrong := strings.Repeat("0", proxyMACLen_internal)
+	if wrong == mac {
+		wrong = strings.Repeat("1", proxyMACLen_internal)
 	}
 	for _, tc := range []struct{ name, header, value string }{
 		{"no key", "", ""},
@@ -36,7 +39,7 @@ func TestKeyProxyRefusesRequestsWithoutTheProcessToken(t *testing.T) {
 		{"old placeholder in x-api-key", "X-Api-Key", ProxyPlaceholderKey + "-p1.w1"},
 		{"wrong token", "Authorization", "Bearer " + ProxyPlaceholderKey + "-" + wrong + "-p1.w1"},
 		{"wrong token in x-api-key", "X-Api-Key", ProxyPlaceholderKey + "-" + wrong + "-p1.w1"},
-		{"short token", "Authorization", "Bearer " + ProxyPlaceholderKey + "-" + proxyToken_internal[:proxyTokenLen_internal-1] + "-p1.w1"},
+		{"short token", "Authorization", "Bearer " + ProxyPlaceholderKey + "-" + mac[:proxyMACLen_internal-1] + "-p1.w1"},
 		{"token without bearer", "Authorization", ProxyKey("p1.w1")},
 		{"a real key", "Authorization", "Bearer sk-live"},
 	} {
@@ -54,8 +57,8 @@ func TestKeyProxyRefusesRequestsWithoutTheProcessToken(t *testing.T) {
 		if reached != 0 {
 			t.Errorf("%s: reached the upstream %d times, want never", tc.name, reached)
 		}
-		if strings.Contains(rec.Body.String(), proxyToken_internal) {
-			t.Errorf("%s: the refusal quotes the proxy token", tc.name)
+		if strings.Contains(rec.Body.String(), mac) || strings.Contains(rec.Body.String(), hex.EncodeToString(proxySecret_internal)) {
+			t.Errorf("%s: the refusal quotes a job's MAC or the proxy secret", tc.name)
 		}
 	}
 }
@@ -84,18 +87,23 @@ func TestKeyProxyForwardsTheProcessTokenAndRecordsTheJob(t *testing.T) {
 	}
 }
 
-// The token is 128 random bits in hex, ProxyKey carries it, and the wall's
-// key pattern admits the key while refusing the bare placeholder.
+// The secret is 256 random bits and never in a key; ProxyKey carries its
+// job's 128-bit MAC, and the wall's key pattern admits the key while
+// refusing the bare placeholder.
 func TestProxyKeyCarriesA128BitToken(t *testing.T) {
 	t.Parallel()
-	if len(proxyToken_internal) != proxyTokenLen_internal || proxyTokenLen_internal*4 < 128 {
-		t.Fatalf("token %d hex digits, want %d (>= 128 bits)", len(proxyToken_internal), proxyTokenLen_internal)
+	if len(proxySecret_internal) < 32 || proxyMACLen_internal*4 < 128 || len(jobMAC_internal("p1.w1")) != proxyMACLen_internal {
+		t.Fatalf("secret %d bytes, MAC %d hex digits: want >= 32 bytes and %d hex digits (>= 128 bits)", len(proxySecret_internal), len(jobMAC_internal("p1.w1")), proxyMACLen_internal)
 	}
-	if newProxyToken_internal() == proxyToken_internal {
-		t.Errorf("two tokens are equal: not random")
+	if bytes.Equal(newProxySecret_internal(), proxySecret_internal) {
+		t.Errorf("two secrets are equal: not random")
 	}
-	if k := ProxyKey("p1.w1"); !strings.Contains(k, proxyToken_internal) || !proxyKey_internal.MatchString(k) {
-		t.Errorf("ProxyKey %q does not carry the token or fails the wall's pattern", k)
+	k := ProxyKey("p1.w1")
+	if !strings.Contains(k, jobMAC_internal("p1.w1")) || !proxyKey_internal.MatchString(k) {
+		t.Errorf("ProxyKey %q does not carry its job's MAC or fails the wall's pattern", k)
+	}
+	if strings.Contains(k, hex.EncodeToString(proxySecret_internal)[:proxyMACLen_internal]) {
+		t.Errorf("ProxyKey carries the proxy secret")
 	}
 	if proxyKey_internal.MatchString(ProxyPlaceholderKey + "-p1.w1") {
 		t.Errorf("the wall's pattern admits the old placeholder")
