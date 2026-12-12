@@ -481,7 +481,8 @@ func TestWorkerForgeTraceWalk(t *testing.T) {
 	t.Parallel()
 	seeds := 12
 	if testing.Short() {
-		seeds = 4
+		// Seed 5 is the first walk with a successful take on a GitHub card.
+		seeds = 5
 	}
 	seen := map[string]bool{}
 	for seed := 1; seed <= seeds; seed++ {
