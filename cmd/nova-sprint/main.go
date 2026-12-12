@@ -85,14 +85,32 @@ func busBinary() string {
 }
 
 // versionString is the stamped version, else a source build's
-// dev+<12 hex> from its VCS stamp, else "dev" (no stamp at all: a backup
-// refuses it, naming the build to make).
+// dev+<12 hex> from its VCS stamp, else the module version of a
+// `go install .../v2/cmd/nova-sprint@<tag>` build (the tag), else "dev"
+// (no stamp at all: a backup refuses it, naming the build to make).
 func versionString() string {
 	if binaryVersion != "dev" {
 		return binaryVersion
 	}
 	if info, ok := debug.ReadBuildInfo(); ok {
-		return sourceVersion(info.Settings)
+		return buildVersion(info.Main.Version, info.Settings)
+	}
+	return "dev"
+}
+
+// buildVersion keeps a source build's VCS answer (a checkout's build info
+// also carries a module version Go derives from its tags, which is not a
+// release), and otherwise answers the module version a build from the
+// module proxy records: that build has no VCS stamp, and its version is
+// the tag it was installed at.
+func buildVersion(module string, settings []debug.BuildSetting) string {
+	for _, s := range settings {
+		if s.Key == "vcs.revision" {
+			return sourceVersion(settings)
+		}
+	}
+	if module != "" && module != "(devel)" {
+		return module
 	}
 	return "dev"
 }
