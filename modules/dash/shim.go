@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
-	"github.com/mas-bandwidth/nova-sprint/modules/usage"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/usage"
 )
 
 type workRow struct {

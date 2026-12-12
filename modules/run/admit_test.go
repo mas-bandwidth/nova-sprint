@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // TestAdmissionProvesOnBaseMove (item 4, 2026-11-08: cards rotted in

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // unseenWorld is the sprint with two open stall judgements, opened at 1000

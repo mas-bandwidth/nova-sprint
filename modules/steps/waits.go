@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // Why the fleet is idle (intent rule 33: nothing sits unexplained; Glenn,

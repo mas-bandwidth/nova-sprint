@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // Request is one per-card verb asked of the engine (LAYER-3 "Requests"; list

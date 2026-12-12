@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // commit is the one way a verb writes: Apply, and on an unknown outcome the

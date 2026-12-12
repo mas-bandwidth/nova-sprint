@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 )
 
 // A gate's red run that says the bench lacks a tool or the network names

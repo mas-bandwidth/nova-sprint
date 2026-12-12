@@ -15,9 +15,9 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 // binaryVersion is set with -ldflags -X main.binaryVersion=<version> by

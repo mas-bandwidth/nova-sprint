@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // runPolicy is the policy verbs: layer 5's logic (package policy) with the

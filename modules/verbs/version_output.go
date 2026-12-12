@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // versionPrefix starts the version verb's one line: "nova-sprint <version>".

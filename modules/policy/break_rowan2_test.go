@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // A policy file whose body holds a NUL byte (or invalid UTF-8, or whose

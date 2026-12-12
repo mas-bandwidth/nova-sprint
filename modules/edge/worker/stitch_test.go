@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // The stitch (drift rows 14, 15, 20): the worker takes deadline, model and

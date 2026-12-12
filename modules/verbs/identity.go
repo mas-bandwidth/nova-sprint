@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/worker"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/worker"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // The sprint's commit identity (store.Identity, round 24). A repository's

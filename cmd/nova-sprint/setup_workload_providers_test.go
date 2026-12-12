@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 // A worker service opens each enabled provider record's key, sorted and

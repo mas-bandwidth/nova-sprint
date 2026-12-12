@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/bus"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // CommandOutput executes nova-tools commands. Arguments never contain secret values.

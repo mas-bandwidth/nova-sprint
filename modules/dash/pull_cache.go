@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 const pullBodyLimit = 8 << 20

@@ -3,7 +3,7 @@ package verbs
 import (
 	"context"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/run"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/run"
 )
 
 // Archive is backup and restore: a backup is returned only after a

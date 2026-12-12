@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // githubStream makes stream s a github stream, so its base's checks are read.

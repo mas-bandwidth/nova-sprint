@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 // tla/Setup.tla's world[9] and world[10], bound to the workload adapter

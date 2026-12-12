@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // At a 2000 px window with a classic (non-overlay) 15 px vertical scrollbar, as desktop

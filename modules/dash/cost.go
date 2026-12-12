@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
-	"github.com/mas-bandwidth/nova-sprint/modules/usage"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/usage"
 )
 
 type tierPart struct {

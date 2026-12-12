@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo/forgejotest"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forgejo"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forgejo/forgejotest"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // The Forgejo instance the tests land on: its API, its clone URL of o/r,

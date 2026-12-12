@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 func TestHandoffStatusRejectsMalformedOrDuplicate(t *testing.T) {

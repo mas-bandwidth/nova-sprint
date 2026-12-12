@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // v1 partitions a stream's rounded-up total into tier cents (internal/sprint/cost_view.go

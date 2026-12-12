@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // TestFunctionalClearWhileWorkersBeat: the live failure of 2026-11-08. A

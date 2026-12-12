@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
 )
 
 func TestFunctionalNovaBusAdapter(t *testing.T) {

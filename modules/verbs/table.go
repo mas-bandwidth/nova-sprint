@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // role is who may run a verb (the role matrix, LAYER-6 section 3): cold

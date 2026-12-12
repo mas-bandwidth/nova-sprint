@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // forgeSprint is a sprint that deals the row the cards in hand and records

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // Admission is the re-proof of add's admission at each stream's base as it

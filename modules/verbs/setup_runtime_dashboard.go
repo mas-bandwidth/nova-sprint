@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/dash"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/dash"
 )
 
 // DashboardProbe checks the actual served health and store epoch. Public mode

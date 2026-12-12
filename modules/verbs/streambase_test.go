@@ -3,7 +3,7 @@ package verbs
 import (
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // stream set --base points an existing stream at another branch at origin:

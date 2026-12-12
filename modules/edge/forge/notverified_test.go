@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // TestNotVerifiedIsNoVerdict: nexus's -everywhere checks end green when a

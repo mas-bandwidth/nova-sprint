@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
 )
 
 // GitHubHost is where a stream whose forge is github clones from.

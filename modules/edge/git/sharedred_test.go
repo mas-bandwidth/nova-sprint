@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
 )
 
 const sharedJob = "https://github.com/o/r/actions/runs/1/job/2"

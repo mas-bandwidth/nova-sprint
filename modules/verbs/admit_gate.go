@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // gatesAtBase refuses a DONE-WHEN that is known to fail at the base before

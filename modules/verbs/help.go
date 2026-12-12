@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/playbooks"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/playbooks"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // runHelp is `help`: the index (every verb by group, with who may run it),

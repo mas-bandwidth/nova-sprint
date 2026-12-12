@@ -1,8 +1,8 @@
 package steps
 
 import (
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // holds is the holds step (LAYER-3 "Holds"): Park for a ready producer of a

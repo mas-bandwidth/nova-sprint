@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forgejo/forgejotest"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forgejo"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forgejo/forgejotest"
 )
 
 // The walk tla/ForgejoLandTrace.tla checks against tla/ForgejoLand.tla

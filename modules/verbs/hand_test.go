@@ -3,7 +3,7 @@ package verbs
 import (
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 )
 
 // TestClosingARowReturnsItsHand: every verb that makes a row held or

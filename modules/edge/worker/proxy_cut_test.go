@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 )
 
 // The key proxy and a provider that fails a job. 2026-11-11: one reset of a

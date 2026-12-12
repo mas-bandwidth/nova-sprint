@@ -3,7 +3,7 @@ package verbs
 import (
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // tcase is one command line against the world: snap edits the sprint

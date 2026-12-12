@@ -5,7 +5,7 @@ import (
 	"log"
 	"sync"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // errNote logs a recurring step's failure (a poll every second) once per

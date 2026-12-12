@@ -4,7 +4,7 @@
 # by .github/workflows/release.yml, stamped with the tag.
 
 VERSION ?= $(shell git describe --always --dirty --tags --match 'v[0-9]*')
-LDFLAGS := -X main.binaryVersion=$(VERSION) -X github.com/mas-bandwidth/nova-sprint/modules/dash.Version=$(VERSION)
+LDFLAGS := -X main.binaryVersion=$(VERSION) -X github.com/mas-bandwidth/nova-sprint/v2/modules/dash.Version=$(VERSION)
 
 .PHONY: build install test lint version
 

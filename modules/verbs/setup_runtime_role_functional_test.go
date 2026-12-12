@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/mas-bandwidth/nova-sprint/modules/pgbin"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/pgbin"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 func TestFunctionalSprintRoleSCRAM(t *testing.T) { // unitlint: serial, it sets the process environment (t.Setenv)
