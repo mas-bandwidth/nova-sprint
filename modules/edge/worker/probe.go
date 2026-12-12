@@ -197,7 +197,7 @@ func (r *Runner) listModels_internal(ctx context.Context, row string, h Harness,
 	}
 	dir := filepath.Join(r.RootDir, "probes", row)
 	for _, sub := range []string{"home", "tmp", "data"} {
-		if err := errors.Join(os.RemoveAll(filepath.Join(dir, sub)), os.MkdirAll(filepath.Join(dir, sub), 0o755)); err != nil {
+		if err := errors.Join(os.RemoveAll(filepath.Join(dir, sub)), os.MkdirAll(filepath.Join(dir, sub), 0o700)); err != nil {
 			return nil, fmt.Errorf("the listing directory %s could not be cleared: %w", filepath.Join(dir, sub), err)
 		}
 	}
@@ -230,7 +230,7 @@ func (r *Runner) probeModel_internal(ctx context.Context, row string, h Harness,
 		return fmt.Errorf("the probe directory %s could not be cleared: %w", dir, err)
 	}
 	for _, sub := range []string{"repo", "home", "tmp", "data"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return fmt.Errorf("the probe directory: %w", err)
 		}
 	}

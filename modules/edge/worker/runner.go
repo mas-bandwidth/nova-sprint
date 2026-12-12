@@ -479,7 +479,9 @@ func (r *Runner) sprintHook_internal(ctx context.Context, row string) error {
 	return nil
 }
 
-// ServeRow is the binary's order: the bus hook and the self-unhook, then
+// ServeRow is the binary's order: the root's job directories made private
+// (privateRoots_internal: 0700, before any job or probe runs), then the bus
+// hook and the self-unhook, then
 // the probe of the harness with every model the row would run (ProbeRow:
 // next --json names a row's models on the bus before its sprint hook),
 // then the sprint hook, then the wake loop. Probing
@@ -491,6 +493,9 @@ func (r *Runner) sprintHook_internal(ctx context.Context, row string) error {
 // nova-config does not name) is tried again after the same backoff, the
 // probe not run again and the process never exiting (hookHeld_internal).
 func (r *Runner) ServeRow(ctx context.Context, row, harness string) error {
+	if err := privateRoots_internal(r.RootDir); err != nil {
+		return err
+	}
 	hook, err := r.busHook_internal(ctx, row)
 	if err != nil {
 		return err
@@ -561,7 +566,7 @@ func (r *Runner) refuseReceipt_internal(ctx context.Context, jobDir string, rowI
 // receipt (for a later pass to go on with it) and its record at taken.
 func (r *Runner) initJob_internal(rowInfo NextResponse, info TakeInfo, jobDir string) (Job, JobRecord, error) {
 	for _, sub := range []string{"home", "tmp", "data"} {
-		if err := os.MkdirAll(filepath.Join(jobDir, sub), 0o755); err != nil && sub == "home" {
+		if err := os.MkdirAll(filepath.Join(jobDir, sub), 0o700); err != nil && sub == "home" {
 			return Job{}, JobRecord{}, err
 		}
 	}

@@ -50,7 +50,7 @@ func writeJobMD_internal(j Job) error {
 		fmt.Fprintf(&b, "\n## The card\n\n%s\n", body)
 	}
 	fmt.Fprintf(&b, "\n## How this card finishes\n\n%s", finishRules_internal(j))
-	if err := os.WriteFile(filepath.Join(j.JobDir, JobMDName), []byte(b.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(j.JobDir, JobMDName), []byte(b.String()), 0o600); err != nil {
 		return fmt.Errorf("write %s for %s: %w", JobMDName, j.Consumer, err)
 	}
 	return nil
