@@ -460,7 +460,7 @@ func TestKeyProxyAllowlistAndKeyInjection(t *testing.T) {
 		}),
 	}
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19999/v1/chat/completions", bytes.NewBufferString(`{}`))
-	req.Header.Set("Authorization", "Bearer "+ProxyPlaceholderKey)
+	req.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1"))
 	rec := httptest.NewRecorder()
 	p.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || seenAuth != "Bearer sk-live-secret-999" || seenHost != "api.deepseek.com" {
@@ -468,6 +468,7 @@ func TestKeyProxyAllowlistAndKeyInjection(t *testing.T) {
 	}
 
 	badReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19999/v1/chat/completions", nil)
+	badReq.Header.Set("Authorization", "Bearer "+ProxyKey("p1.w1"))
 	badReq.Header.Set("X-Target-Host", "evil.example.com")
 	badRec := httptest.NewRecorder()
 	p.ServeHTTP(badRec, badReq)
