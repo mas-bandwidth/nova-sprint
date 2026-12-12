@@ -5,7 +5,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // movingStore is a store a running sprint moves: before the first op of

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // ghClient_internal is a Client whose gh is answer (unit: no process, clock

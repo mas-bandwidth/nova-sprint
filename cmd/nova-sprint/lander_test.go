@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 // handForge is a hand landing's GitHub: the card's PR, open at head, its

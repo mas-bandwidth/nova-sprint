@@ -10,7 +10,7 @@ package card
 import (
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // Card is a row of sprint.cards as the machine reads it: a producer (kind

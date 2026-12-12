@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // unseenFix is the UNSEEN line's fix: the coordinator's pushes reach a bus

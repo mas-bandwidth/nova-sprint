@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // runShow is `show`: the record a refusal named, as JSON (a card's brief

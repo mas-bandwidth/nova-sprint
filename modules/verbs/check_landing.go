@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/run"
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/run"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // checkLandings is one line per stream with producers merging: what its

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // The exact verb list (LAYER-6 section 3); clear is kept beside restore.

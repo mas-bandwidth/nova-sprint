@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // asker is layer 5 as layer 3 asks it (SEAMS section 4): one call per tick

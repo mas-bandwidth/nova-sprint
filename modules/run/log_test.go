@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
 )
 
 // The log says each failure's cause, redacted: a name, never a secret's

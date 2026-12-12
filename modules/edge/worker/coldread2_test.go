@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // Cold read 2, 2026-11-06, at ef4df30c (Rowan's cold reader; probes marked

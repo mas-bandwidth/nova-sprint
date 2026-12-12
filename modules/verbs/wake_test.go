@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // wakeOf runs `wake` as name on one bus line (nova-bus hook --exec's stdin).

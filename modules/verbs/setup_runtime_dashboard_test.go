@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/dash"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/dash"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 type dashboardRoundTrip func(*http.Request) (*http.Response, error)

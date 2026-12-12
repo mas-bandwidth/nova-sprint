@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

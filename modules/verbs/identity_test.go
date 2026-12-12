@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // TestIdentityVerb: the coordinator sets the sprint's commit identity with a

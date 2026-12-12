@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
 )
 
 // Cold read 3, second batch, 2026-11-08, at 032afd657 (modules/edge,

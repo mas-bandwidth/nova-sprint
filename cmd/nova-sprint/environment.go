@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/verbs"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/verbs"
 )
 
 // toolCommand keeps database credentials out of fleet and bus subprocesses.

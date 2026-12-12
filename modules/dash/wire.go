@@ -6,7 +6,7 @@ import (
 	"math/big"
 	"strconv"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/usage"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/usage"
 )
 
 func integer(n int) string { return strconv.Itoa(n) }

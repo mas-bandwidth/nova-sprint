@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/bus"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // WorkerUnit is one worker bench's service as the doctor reads it: the

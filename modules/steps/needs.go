@@ -1,8 +1,8 @@
 package steps
 
 import (
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // needs is the sentinels and needs step (LAYER-3 "Sentinels and needs"; the

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 )
 
 // The worker's live defects of 2026-11-07 (items 61, 66-73): passes apart

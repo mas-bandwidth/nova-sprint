@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/policy"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/policy"
 )
 
 // The walk tla/HookTrace.tla checks against tla/Hook.tla (tla/make-traces.sh,

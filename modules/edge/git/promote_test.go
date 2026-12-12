@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
 )
 
 // promoteWorld_internal is main at root and a workstream base sprint/w one

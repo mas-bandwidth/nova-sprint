@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // TestAllFinalStreamWithFailuresIsWaiting: a stream has no fail status. Stream

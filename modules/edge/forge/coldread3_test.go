@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // Both callers of OpenPR (the landing and nova-sprint land) look the PR up

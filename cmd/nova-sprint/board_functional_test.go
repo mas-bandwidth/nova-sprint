@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/dash"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/dash"
 )
 
 func TestFunctionalPublicDashboardRealHTTPAndShutdown(t *testing.T) {

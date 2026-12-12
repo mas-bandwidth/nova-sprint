@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
 )
 
 // TestBriefAIEffortLint: a brief may name one AI row and one EFFORT level;

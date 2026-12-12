@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // FakeWorld is GitHub as the fake forge sees it: PRs, check rollups, and

@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge"
 )
 
 // Records are what nova-config holds for a worker: its enabled provider

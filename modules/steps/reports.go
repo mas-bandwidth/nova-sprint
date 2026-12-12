@@ -3,7 +3,7 @@ package steps
 import (
 	"fmt"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/card"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/card"
 )
 
 // reports is the reports step (LAYER-3 "Reports"): inbox items of kind

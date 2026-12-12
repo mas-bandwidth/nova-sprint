@@ -3,7 +3,7 @@ package dash
 import (
 	"fmt"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/roster"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/roster"
 )
 
 // testRoster is the roster the tests' rows come from (round 22: a row's kind

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
 )
 
 func group_internal(c1, c2 string) LandRequest {

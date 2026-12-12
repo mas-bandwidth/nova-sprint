@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/bus"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/bus"
 	"github.com/stretchr/testify/require"
 )
 

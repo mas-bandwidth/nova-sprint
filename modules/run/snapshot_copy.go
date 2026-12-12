@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // snapshotCopy isolates the planner from the engine's retained state.

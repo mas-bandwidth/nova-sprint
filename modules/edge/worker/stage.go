@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
 )
 
 // Staging fetches shallow (Glenn, 2026-11-08: "We should be cloning shallow

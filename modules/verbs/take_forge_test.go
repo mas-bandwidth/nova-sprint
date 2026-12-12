@@ -3,8 +3,8 @@ package verbs
 import (
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/steps"
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/steps"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 // githubSprint is the fixture sprint with its stream on forge github and the

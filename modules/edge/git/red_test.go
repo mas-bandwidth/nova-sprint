@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/forge"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/forge"
 )
 
 // redPass_internal is one rung-1 pass with the gated head's rollup r and,

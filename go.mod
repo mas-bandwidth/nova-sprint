@@ -1,4 +1,4 @@
-module github.com/mas-bandwidth/nova-sprint
+module github.com/mas-bandwidth/nova-sprint/v2
 
 go 1.26.11
 

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/edge/git"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/edge/git"
 )
 
 // A repository's SIBLINGS file names the checkouts its build reads beside

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/store"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/store"
 )
 
 func TestRowan2UnknownProducerCountsAndAlarms(t *testing.T) { // unitlint: serial, it captures the process's log output (log.SetOutput)

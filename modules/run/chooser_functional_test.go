@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mas-bandwidth/nova-sprint/modules/pgbin"
+	"github.com/mas-bandwidth/nova-sprint/v2/modules/pgbin"
 	"github.com/stretchr/testify/require"
 )
 
