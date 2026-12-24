@@ -130,7 +130,7 @@ func TestKeyProxyAProviderFailureThatEndsARunIsAFaultNeverTheCardsFail(t *testin
 			p := cutProxy_internal(nil, c.answers...)
 			dies := &liveWall{fn: func(ctx context.Context, j Job) (WallRunResult, error) {
 				for range c.requests {
-					serveCut_internal(ctx, p, httptest.NewRecorder(), j.Consumer)
+					serveCut_internal(ctx, p, httptest.NewRecorder(), proxyJob_internal(j))
 				}
 				return WallRunResult{ExitCode: 1, Elapsed: 20 * time.Minute, Output: []byte("ZstdDecompressionError fetching http://127.0.0.1:56931/deepseek/v1/chat/completions")}, nil
 			}}

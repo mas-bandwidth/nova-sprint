@@ -41,7 +41,7 @@ func TestProxiedClaudeInkyCommandAndWall(t *testing.T) {
 	}
 	for _, kv := range []string{
 		"ANTHROPIC_BASE_URL=http://127.0.0.1:7000/inky",
-		"ANTHROPIC_AUTH_TOKEN=" + ProxyKey("p1.w1"),
+		"ANTHROPIC_AUTH_TOKEN=" + ProxyKey(proxyJob_internal(j)),
 		"ANTHROPIC_MODEL=inkling-2-mini",
 		"ANTHROPIC_SMALL_FAST_MODEL=inkling-2-mini",
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "home", ".claude"),

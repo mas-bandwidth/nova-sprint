@@ -53,7 +53,7 @@ func TestOpenCodeConfigDeclaresTheJobsModelThroughTheProxy(t *testing.T) {
 	if !ok || len(cfg.Provider) != 1 {
 		t.Fatalf("want one provider, deepseek: %+v", cfg)
 	}
-	if p.NPM != "@ai-sdk/openai-compatible" || p.Options.BaseURL != "http://127.0.0.1:7000/deepseek/v1" || p.Options.APIKey != ProxyKey("c1") {
+	if p.NPM != "@ai-sdk/openai-compatible" || p.Options.BaseURL != "http://127.0.0.1:7000/deepseek/v1" || p.Options.APIKey != ProxyKey(proxyJob_internal(Job{Consumer: "c1"})) {
 		t.Fatalf("deepseek is not the proxy's route with the placeholder key: %+v", p)
 	}
 	if _, ok := p.Models["deepseek-flash"]; !ok || len(p.Models) != 1 {
